@@ -314,6 +314,23 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
+    ButterflyMatrix<scalar_t>::compress_schur
+    (const ButterflyMatrix<scalar_t>& F21, const HODLRMatrix<scalar_t>& F11,
+     const ButterflyMatrix<scalar_t>& F12) {
+      F2Cptr bf21 = F21.lr_bf_, bf12 = F12.lr_bf_, ho_bf11 = F11.ho_bf_,
+        options11 = F11.options_, stats11 = F11.stats_, ptree11 = F11.ptree_;
+      LRBF_schur_deterministic<scalar_t>
+        (bf21, bf12, ho_bf11, options11, stats11, ptree11,
+         lr_bf_, options_, stats_, ptree_);
+    }
+
+    template<typename scalar_t> void
+    ButterflyMatrix<scalar_t>::add_to_entries(HODLRMatrix<scalar_t>& H) const {
+      F2Cptr bf = lr_bf_, ptree = ptree_;
+      HODLR_set_entry_addend<scalar_t>(H.kerquant_, bf, ptree);
+    }
+
+    template<typename scalar_t> void
     ButterflyMatrix<scalar_t>::compress(const delem_blocks_t& Aelem) {
       BLACSGrid gloc(MPIComm(MPI_COMM_SELF), 1),
         gnull(MPIComm(MPI_COMM_NULL), 1);

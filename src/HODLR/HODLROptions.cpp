@@ -90,6 +90,7 @@ namespace strumpack {
          {"hodlr_enable_less_adapt",     no_argument, 0, 16},
          {"hodlr_disable_less_adapt",    no_argument, 0, 17},
          {"hodlr_BF_entry_n15",          required_argument, 0, 18},
+         {"hodlr_use_gpu",               required_argument, 0, 19},
          {"hodlr_verbose",               no_argument, 0, 'v'},
          {"hodlr_quiet",                 no_argument, 0, 'q'},
          {"help",                        no_argument, 0, 'h'},
@@ -183,6 +184,11 @@ namespace strumpack {
           iss >> BF_entry_n15_;
           set_BF_entry_n15(BF_entry_n15_); 
         }break;
+        case 19: {
+          std::istringstream iss(optarg);
+          iss >> use_gpu_;
+          set_use_gpu(use_gpu_);
+        } break;
         case 'v': this->set_verbose(true); break;
         case 'q': this->set_verbose(false); break;
         case 'h': describe_options(); break;
@@ -235,6 +241,10 @@ namespace strumpack {
                 << !less_adapt() << ")" << std::endl
                 << "#   --hodlr_BF_entry_n15 (default "
                 << BF_entry_n15() << ")" << std::endl
+                << "#   --hodlr_use_gpu [0|1|2] (default "
+                << use_gpu() << ")" << std::endl
+                << "#          0 CPU, 1 GPU, 2 GPU with tensor-core GEMMs;"
+                << " all blocks of the HODLR fronts" << std::endl
                 << "#   --hodlr_verbose or -v (default "
                 << this->verbose() << ")" << std::endl
                 << "#   --hodlr_quiet or -q (default "

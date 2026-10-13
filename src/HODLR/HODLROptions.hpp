@@ -247,6 +247,17 @@ namespace strumpack {
       void set_BF_entry_n15(int l) { BF_entry_n15_ = l; }
 
       /**
+       * Construct, factor and solve the HODLR matrix on the GPU
+       * (ButterflyPACK's HODLR_use_gpu: 0 CPU, 1 GPU, 2 GPU with FP64
+       * tensor-core GEMMs).  Requires a ButterflyPACK built with its
+       * GPU backend, and butterfly_levels 0.  The sparse solver uses
+       * it for F11, F12, F21, the Schur update and F22 of every HODLR
+       * front, except the fronts factored in the OpenMP tasks of a
+       * dense ancestor (the GPU HODLR is not thread safe).
+       */
+      void set_use_gpu(int g) { use_gpu_ = g; }
+
+      /**
        * Get the initial guess for the rank.
        */
       int rank_guess() const { return rank_guess_; }
@@ -326,6 +337,11 @@ namespace strumpack {
       int BF_entry_n15() const { return BF_entry_n15_; }
 
       /**
+       * Returns ButterflyPACK's HODLR_use_gpu (0: CPU).
+       */
+      int use_gpu() const { return use_gpu_; }
+
+      /**
        * Parse the command line options given by argc and argv.  The
        * options will not be modified. Run with --help to see an
        * overview of available options, or call describe_options().
@@ -355,6 +371,7 @@ namespace strumpack {
       int knn_lrbf_ = 128;
       bool less_adapt_ = true;
       int BF_entry_n15_ = 0;
+      int use_gpu_ = 0;
 
       void set_defaults() {
         this->type_ = structured::Type::HODLR;

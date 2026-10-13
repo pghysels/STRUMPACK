@@ -142,6 +142,10 @@ namespace strumpack {
     HODLR::HODLRMatrix<scalar_t> F11_;
     HODLR::ButterflyMatrix<scalar_t> F12_, F21_;
     std::unique_ptr<HODLR::HODLRMatrix<scalar_t>> F22_;
+    bool F22_gpu_ = false;  // F22 built by the GPU HODLR
+    // seconds spent by compress_extraction in the compression of F11,
+    // its factorization, F12, F21, the Schur update and F22
+    double step_time_[6] = {0., 0., 0., 0., 0., 0.};
     MPIComm commself_;
     structured::ClusterTree sep_tree_;
 #if defined(STRUMPACK_PERMUTE_CB)

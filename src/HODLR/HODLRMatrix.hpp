@@ -406,6 +406,12 @@ namespace strumpack {
       void compress(const elem_blocks_t& Aelem);
 
       /**
+       * Remove the low-rank term added to the entries of the
+       * compression (ButterflyMatrix::add_to_entries).
+       */
+      void clear_entry_addend();
+
+      /**
        * Multiply this HODLR matrix with a dense matrix: Y =
        * op(this)*X, where op can be none, transpose or complex
        * conjugate. X and Y are the local parts of block-row

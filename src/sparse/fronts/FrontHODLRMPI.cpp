@@ -265,6 +265,9 @@ namespace strumpack {
         F22nnzH = F22_->get_stat("Mem_Fill") * perbyte;
       } else F22nnzH = 0.;
       Comm().reduce(tmp, 5, MPI_SUM);
+      double steps[6];
+      std::copy(step_time_, step_time_+6, steps);
+      Comm().reduce(steps, 6, MPI_MAX);
       if (Comm().is_root()) {
         std::cout << "#   - HODLRMPI front: Nsep= " << dim_sep()
                   << " , Nupd= " << dim_upd()
@@ -278,6 +281,16 @@ namespace strumpack {
                       / (float(dim_blk())*dim_blk()) * 100.)
                   << " %compression, time= " << time
                   << " sec" << std::endl;
+        if (opts.HODLR_options().compression_algorithm() ==
+            HODLR::CompressionAlgorithm::ELEMENT_EXTRACTION) {
+          std::ostringstream os;
+          os << "#   - HODLRMPI front: Nsep= " << dim_sep() << " , Nupd= " << dim_upd()
+             << " level= " << etree_level << " time (max over ranks): F11 compress= "
+             << steps[0] << " , F11 factor= " << steps[1] << " , F12= " << steps[2]
+             << " , F21= " << steps[3] << " , Schur= " << steps[4]
+             << " , F22= " << steps[5] << " sec\n";
+          std::cout << os.str() << std::flush;
+        }
 #if defined(STRUMPACK_COUNT_FLOPS)
         std::cout << "#        total memory: "
                   << double(strumpack::params::memory) / 1.0e6 << " MB"
@@ -295,6 +308,10 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontHODLRMPI<scalar_t,integer_t>::compress_extraction
   (const SpMat_t& A, const Opts_t& opts) {
+    TaskTimer t("");
+    t.start();
+    double tlast = 0.;
+    auto lap = [&]() { double e = t.elapsed(), d = e - tlast; tlast = e; return d; };
     F11_.set_sampling_parameter(1.2);
     auto extract_F11 =
       [&](VecVec_t& I, VecVec_t& J, std::vector<DistMW_t>& B,
@@ -305,8 +322,10 @@ namespace strumpack {
       };
     { TIMER_TIME(TaskType::HSS_COMPRESS, 0, t_f11_compress);
       F11_.compress(extract_F11); }
+    step_time_[0] = lap();
     { TIMER_TIME(TaskType::HSS_FACTOR, 0, t_fact);
       F11_.factor(); }
+    step_time_[1] = lap();
     compress_flops_F11();
     if (dim_upd()) {
       // F12_.set_sampling_parameter(2.0);
@@ -337,13 +356,15 @@ namespace strumpack {
         // int bsize = std::min(64.0,ceil(F11_.get_stat("Rank_max")/2.0));
         // F12_.set_BACA_block(bsize);
         F12_.compress(extract_F12);
+        step_time_[2] = lap();
         // bsize = std::min(64.0,ceil(F12_.get_stat("Rank_max")/2.0));
         // F21_.set_BACA_block(bsize);
-        F21_.compress(extract_F21); }
+        F21_.compress(extract_F21);
+        step_time_[3] = lap(); }
       compress_flops_F12_F21();
 
-      // first construct S=-F21*inv(F11)*F12 using matvecs, then
-      // construct F22+S using element extraction
+      // first construct S=-F21*inv(F11)*F12, then construct F22+S
+      // using element extraction
       long long int invf11_mult_flops = 0;
       auto sample_Schur =
         [&](Trans op, scalar_t a, const DenseM_t& R, scalar_t b, DenseM_t& S) {
@@ -368,9 +389,20 @@ namespace strumpack {
           compress_flops_Schur(invf11_mult_flops);
         };
       HODLR::ButterflyMatrix<scalar_t> Schur(*F22_, *F22_);
+      // S from the factors of F12 and F21 when they are low rank; its
+      // entries computed by ButterflyPACK when F22 is built on the GPU
+      // (on the device, from the rows of S each rank holds), else
+      // extracted with the children's (Schur.extract_add_elements)
+      bool lr = opts.HODLR_options().butterfly_levels() == 0;
+      bool schur_added = lr && F22_gpu_;
       { TIMER_TIME(TaskType::HSS_COMPUTE_SCHUR, 0, t_schur_compress);
-        Schur.compress(sample_Schur);
+        if (lr) {
+          Schur.compress_schur(F21_, F11_, F12_);
+          compress_flops_Schur(F11_.get_stat("Flop_C_Mult"));
+        } else Schur.compress(sample_Schur);
       }
+      if (schur_added) Schur.add_to_entries(*F22_);
+      step_time_[4] = lap();
       auto extract_F22 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DistMW_t>& B,
             HODLR::ExtractionMeta& e) {
@@ -383,12 +415,14 @@ namespace strumpack {
 #endif
           this->extract_2d(A, I, J, B, true);
           TIMER_TIME(TaskType::HSS_EXTRACT_SCHUR, 3, t_ex_schur);
-          Schur.extract_add_elements(e, B);
+          if (!schur_added) Schur.extract_add_elements(e, B);
         };
       TIMER_TIME(TaskType::HSS_COMPRESS_22, 0, t_f22_compress);
       // int bsize = std::min(64.0,ceil(Schur.get_stat("Rank_max")/2.0));
       // F22_->set_BACA_block(bsize);
       F22_->compress(extract_F22);
+      if (schur_added) F22_->clear_entry_addend();
+      step_time_[5] = lap();
       compress_flops_F22();
     }
   }
@@ -677,6 +711,9 @@ namespace strumpack {
     auto g = A.extract_graph
       (opts.separator_ordering_level(), sep_begin_, sep_end_);
     TIMER_STOP(t_graph_11);
+    // the GPU HODLR (--hodlr_use_gpu) for F11 and F22 (a HODLR built
+    // from matvecs, by compress_sampling, stays on the CPU)
+    F22_gpu_ = opts.HODLR_options().use_gpu() > 0;
     F11_ = HODLR::HODLRMatrix<scalar_t>
       (Comm(), sep_tree_, g, opts.HODLR_options());
     if (dim_upd()) {

@@ -383,6 +383,10 @@ namespace strumpack {
       HODLR_set_D_option<scalar_t>(options_, "tol_comp", opts.rel_tol());
       HODLR_set_D_option<scalar_t>(options_, "tol_rand", opts.rel_tol());
       HODLR_set_D_option<scalar_t>(options_, "tol_Rdetect", 0.1*opts.rel_tol());
+      // (set only when used: ButterflyPACK without its GPU backend
+      // does not know the option)
+      if (opts.use_gpu() > 0)
+        HODLR_set_I_option<scalar_t>(options_, "HODLR_use_gpu", opts.use_gpu());
     }
 
     template<typename scalar_t> void
@@ -539,6 +543,11 @@ namespace strumpack {
       flops += get_stat("Flop_C_Mult");
 #endif
       return flops;
+    }
+
+    template<typename scalar_t> void
+    HODLRMatrix<scalar_t>::clear_entry_addend() {
+      if (kerquant_) HODLR_clear_entry_addend<scalar_t>(kerquant_);
     }
 
     template<typename scalar_t> void

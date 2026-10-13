@@ -134,6 +134,16 @@ namespace strumpack {
      (const char*, int*, int*, int*, const scalar_t*,
       scalar_t*, C2Fptr, scalar_t*, scalar_t*), C2Fptr fdata);
 
+    template<typename scalar_t> void HODLR_set_entry_addend
+    (F2Cptr& kerquant, F2Cptr& lr_bf, F2Cptr& ptree);
+
+    template<typename scalar_t> void HODLR_clear_entry_addend(F2Cptr& kerquant);
+
+    template<typename scalar_t> void LRBF_schur_deterministic
+    (F2Cptr& lr_bf21, F2Cptr& lr_bf12, F2Cptr& ho_bf11, F2Cptr& options11,
+     F2Cptr& stats11, F2Cptr& ptree11, F2Cptr& lr_bf, F2Cptr& options,
+     F2Cptr& stats, F2Cptr& ptree);
+
     template<typename scalar_t> void LRBF_construct_element_compute
     (F2Cptr& lr_bf, F2Cptr& options, F2Cptr& stats, F2Cptr& msh,
      F2Cptr& kerquant, F2Cptr& ptree, void (*element)

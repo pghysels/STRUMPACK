@@ -123,6 +123,28 @@ namespace strumpack {
       void compress(const delem_blocks_t& Aelem);
       void compress(const elem_blocks_t& Aelem);
 
+      /**
+       * Construct this block as the Schur update -F21*inv(F11)*F12,
+       * from the low-rank factors of F21 and F12 and one solve with
+       * the factored F11 (no random sampling). F21 and F12 have to be
+       * low rank (HODLR butterfly_levels 0), this block is defined on
+       * the rows of F21 and the columns of F12.
+       */
+      void compress_schur(const ButterflyMatrix<scalar_t>& F21,
+                          const HODLRMatrix<scalar_t>& F11,
+                          const ButterflyMatrix<scalar_t>& F12);
+
+      /**
+       * Add this low-rank block to every entry the next compressions
+       * of H take (H on the rows and columns of this block), until
+       * H.clear_entry_addend(): ButterflyPACK computes them, on the
+       * GPU when H is built there, from the rows of this block's
+       * factors each rank holds (those of other ranks fetched as
+       * needed, not replicated), and the extraction routine passed
+       * to H.compress leaves this block out.
+       */
+      void add_to_entries(HODLRMatrix<scalar_t>& H) const;
+
       void mult(Trans op, const DenseM_t& X, DenseM_t& Y) const override;
 
       /**

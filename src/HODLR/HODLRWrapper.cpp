@@ -528,6 +528,68 @@ namespace strumpack {
           _Complex double*)>(matvec), fdata);
     }
 
+    template<> void HODLR_set_entry_addend<float>
+    (F2Cptr& kerquant, F2Cptr& lr_bf, F2Cptr& ptree) {
+      s_c_bpack_set_entry_addend(&kerquant, &lr_bf, &ptree);
+    }
+    template<> void HODLR_clear_entry_addend<float>(F2Cptr& kerquant) {
+      s_c_bpack_clear_entry_addend(&kerquant);
+    }
+    template<> void HODLR_set_entry_addend<double>
+    (F2Cptr& kerquant, F2Cptr& lr_bf, F2Cptr& ptree) {
+      d_c_bpack_set_entry_addend(&kerquant, &lr_bf, &ptree);
+    }
+    template<> void HODLR_clear_entry_addend<double>(F2Cptr& kerquant) {
+      d_c_bpack_clear_entry_addend(&kerquant);
+    }
+    template<> void HODLR_set_entry_addend<std::complex<float>>
+    (F2Cptr& kerquant, F2Cptr& lr_bf, F2Cptr& ptree) {
+      c_c_bpack_set_entry_addend(&kerquant, &lr_bf, &ptree);
+    }
+    template<> void HODLR_clear_entry_addend<std::complex<float>>(F2Cptr& kerquant) {
+      c_c_bpack_clear_entry_addend(&kerquant);
+    }
+    template<> void HODLR_set_entry_addend<std::complex<double>>
+    (F2Cptr& kerquant, F2Cptr& lr_bf, F2Cptr& ptree) {
+      z_c_bpack_set_entry_addend(&kerquant, &lr_bf, &ptree);
+    }
+    template<> void HODLR_clear_entry_addend<std::complex<double>>(F2Cptr& kerquant) {
+      z_c_bpack_clear_entry_addend(&kerquant);
+    }
+
+    template<> void LRBF_schur_deterministic<float>
+    (F2Cptr& lr_bf21, F2Cptr& lr_bf12, F2Cptr& ho_bf11, F2Cptr& options11,
+     F2Cptr& stats11, F2Cptr& ptree11, F2Cptr& lr_bf, F2Cptr& options,
+     F2Cptr& stats, F2Cptr& ptree) {
+      s_c_bf_schur_deterministic
+        (&lr_bf21, &lr_bf12, &ho_bf11, &options11, &stats11, &ptree11,
+         &lr_bf, &options, &stats, &ptree);
+    }
+    template<> void LRBF_schur_deterministic<double>
+    (F2Cptr& lr_bf21, F2Cptr& lr_bf12, F2Cptr& ho_bf11, F2Cptr& options11,
+     F2Cptr& stats11, F2Cptr& ptree11, F2Cptr& lr_bf, F2Cptr& options,
+     F2Cptr& stats, F2Cptr& ptree) {
+      d_c_bf_schur_deterministic
+        (&lr_bf21, &lr_bf12, &ho_bf11, &options11, &stats11, &ptree11,
+         &lr_bf, &options, &stats, &ptree);
+    }
+    template<> void LRBF_schur_deterministic<std::complex<float>>
+    (F2Cptr& lr_bf21, F2Cptr& lr_bf12, F2Cptr& ho_bf11, F2Cptr& options11,
+     F2Cptr& stats11, F2Cptr& ptree11, F2Cptr& lr_bf, F2Cptr& options,
+     F2Cptr& stats, F2Cptr& ptree) {
+      c_c_bf_schur_deterministic
+        (&lr_bf21, &lr_bf12, &ho_bf11, &options11, &stats11, &ptree11,
+         &lr_bf, &options, &stats, &ptree);
+    }
+    template<> void LRBF_schur_deterministic<std::complex<double>>
+    (F2Cptr& lr_bf21, F2Cptr& lr_bf12, F2Cptr& ho_bf11, F2Cptr& options11,
+     F2Cptr& stats11, F2Cptr& ptree11, F2Cptr& lr_bf, F2Cptr& options,
+     F2Cptr& stats, F2Cptr& ptree) {
+      z_c_bf_schur_deterministic
+        (&lr_bf21, &lr_bf12, &ho_bf11, &options11, &stats11, &ptree11,
+         &lr_bf, &options, &stats, &ptree);
+    }
+
     template<> void LRBF_construct_element_compute<float>
     (F2Cptr& lr_bf, F2Cptr& options, F2Cptr& stats, F2Cptr& msh,
      F2Cptr& kerquant, F2Cptr& ptree, void (*C_FuncZmnBlock)

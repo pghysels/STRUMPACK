@@ -673,11 +673,16 @@ if(SZ3_FOUND)
 endif()
 
 if(ButterflyPACK_FOUND)
-  target_link_libraries(strumpack PUBLIC
-    ButterflyPACK::sbutterflypack
-    ButterflyPACK::dbutterflypack
-    ButterflyPACK::cbutterflypack
-    ButterflyPACK::zbutterflypack)
+  if(TARGET ButterflyPACK::butterflypack)
+    # (ButterflyPACK built as one library of all precisions)
+    target_link_libraries(strumpack PUBLIC ButterflyPACK::butterflypack)
+  else()
+    target_link_libraries(strumpack PUBLIC
+      ButterflyPACK::sbutterflypack
+      ButterflyPACK::dbutterflypack
+      ButterflyPACK::cbutterflypack
+      ButterflyPACK::zbutterflypack)
+  endif()
 endif()
 
 if(slate_FOUND)
