@@ -436,12 +436,12 @@ namespace strumpack {
         // separator can be smaller than the leaf size the options ask for
         HODLR_set_I_option<scalar_t>
           (options_, "Nmin_leaf", std::min(opts.leaf_size(), rows_));
-        // 2, a local block callback called from every thread as entries are
-        // needed.  1 would serialise it into collective rounds, but
-        // ButterflyPACK only drives those for a factored H2, not for a
-        // compression-only one (h2_backend_dispatch.hpp), and a front's F22
-        // is compression-only; the caller serialises instead.
-        HODLR_set_I_option<scalar_t>(options_, "elem_extract", 2);
+        // 1: the blocks are fetched in rounds, one collective callback call
+        // each, as the HODLR path does.  With 2 an H2 calls the callback from
+        // every thread as it needs an entry, and this caller's is not
+        // re-entrant: it extracts from the children's contribution blocks
+        // and, for F22, from the Schur complement, both through ButterflyPACK.
+        HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1);
         HODLR_set_I_option<scalar_t>(options_, "precon",
                                      opts.compression_only() ? 2 : 1);
         if (opts.use_gpu() > 0)

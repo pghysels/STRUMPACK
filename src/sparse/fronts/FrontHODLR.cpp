@@ -27,8 +27,6 @@
  *
  */
 
-#include <mutex>
-
 #include "FrontHODLR.hpp"
 #include "ExtendAdd.hpp"
 
@@ -661,24 +659,9 @@ namespace strumpack {
     double tlast = 0.;
     auto lap = [&]() { double e = t.elapsed(), d = e - tlast; tlast = e; return d; };
     F11_.set_sampling_parameter(1.2);
-    // An H2 calls its block callback from every thread as it needs entries
-    // (elem_extract 2; the collective rounds that would serialise it only
-    // drive a factored H2, not a compression-only F22).  These callbacks are
-    // not re-entrant: they extract from the children's compressed
-    // contribution blocks and, for F22, from the Schur complement, both
-    // through ButterflyPACK itself.
-    const bool serialize_extract =
-      opts.compression() == CompressionType::H2;
-    std::mutex extract_mutex;
-    auto extract_lock = [&]() {
-      return serialize_extract
-        ? std::unique_lock<std::mutex>(extract_mutex)
-        : std::unique_lock<std::mutex>();
-    };
     auto extract_F11 =
       [&](VecVec_t& I, VecVec_t& J, std::vector<DenseMW_t>& B,
           HODLR::ExtractionMeta& e) {
-          auto guard = extract_lock();
         for (auto& Ik : I) for (auto& i : Ik) i += this->sep_begin_;
         for (auto& Jk : J) for (auto& j : Jk) j += this->sep_begin_;
         element_extraction(A, I, J, B, task_depth);
@@ -696,7 +679,6 @@ namespace strumpack {
       auto extract_F12 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DenseMW_t>& B,
             HODLR::ExtractionMeta& e) {
-          auto guard = extract_lock();
           for (auto& Ik : I) for (auto& i : Ik) i += this->sep_begin_;
 #if defined(STRUMPACK_PERMUTE_CB)
           for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[CB_iperm_[j]];
@@ -708,7 +690,6 @@ namespace strumpack {
       auto extract_F21 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DenseMW_t>& B,
             HODLR::ExtractionMeta& e) {
-          auto guard = extract_lock();
 #if defined(STRUMPACK_PERMUTE_CB)
           for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[CB_iperm_[i]];
 #else
@@ -762,7 +743,6 @@ namespace strumpack {
       auto extract_F22 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DenseMW_t>& B,
             HODLR::ExtractionMeta& e) {
-          auto guard = extract_lock();
 #if defined(STRUMPACK_PERMUTE_CB)
           for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[CB_iperm_[i]];
           for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[CB_iperm_[j]];
