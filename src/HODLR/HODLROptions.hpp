@@ -349,6 +349,36 @@ namespace strumpack {
        * \param argc Number of elements in argv
        * \param argv Array with options
        */
+      /**
+       * ButterflyPACK's matrix format: 1 for HODLR/HODBF, the default, and
+       * 7 for H2.  An H2 builds its own cluster tree from point
+       * coordinates, so a caller must pass them; with sym=0 it runs
+       * ButterflyPACK's unstructured Color backend.
+       */
+      void set_format(int format) { format_ = format; }
+
+      /**
+       * \see set_format
+       */
+      int format() const { return format_; }
+
+      /**
+       * Whether this matrix is an H2 (format 7).
+       */
+      bool use_h2() const { return format_ == 7; }
+
+      /**
+       * Compress without factoring (ButterflyPACK's precon=2), for a matrix
+       * that only has to serve its entries and products, such as a front's
+       * contribution block.  Only used by H2.
+       */
+      void set_compression_only(bool c) { compression_only_ = c; }
+
+      /**
+       * \see set_compression_only
+       */
+      bool compression_only() const { return compression_only_; }
+
       void set_from_command_line(int argc, const char* const* cargv) override;
 
       /**
@@ -358,6 +388,8 @@ namespace strumpack {
       void describe_options() const override;
 
     private:
+      int format_ = 1;
+      bool compression_only_ = false;
       int rank_guess_ = 128;
       double rank_rate_ = 2.;
       ClusteringAlgorithm clustering_algo_ = ClusteringAlgorithm::COBBLE;

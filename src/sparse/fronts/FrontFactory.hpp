@@ -97,10 +97,23 @@ namespace strumpack {
        dsep + dupd >= opts.compression_min_front_size(l));
   }
 
+  // An H2 front is a FrontHODLR whose blocks are built with ButterflyPACK's
+  // format 7 (HODLROptions::set_format): the front scheme is the same, only
+  // F11 and F22 change format.
+  template<typename scalar_t> bool is_H2
+  (const SPOptions<scalar_t>& opts) {
+#if defined(STRUMPACK_USE_BPACK)
+    return opts.compression() == CompressionType::H2;
+#else
+    return false;
+#endif
+  }
+
   template<typename scalar_t> bool is_HODLR
   (int dsep, int dupd, const SPOptions<scalar_t>& opts, int l=0) {
 #if defined(STRUMPACK_USE_BPACK)
     return (opts.compression() == CompressionType::HODLR ||
+            opts.compression() == CompressionType::H2 ||
             opts.compression() == CompressionType::BLR_HODLR ||
             opts.compression() == CompressionType::ZFP_BLR_HODLR) &&
       (dsep >= opts.compression_min_sep_size(l) ||

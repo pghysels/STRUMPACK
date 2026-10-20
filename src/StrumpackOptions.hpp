@@ -34,6 +34,8 @@
 
 #include <limits>
 #include <cstdlib>
+#include <functional>
+#include <vector>
 
 #include "dense/BLASLAPACKWrapper.hpp"
 #include "HSS/HSSOptions.hpp"
@@ -95,6 +97,8 @@ namespace strumpack {
     BLR,       /*!< Block low-rank compression of fronts  */
     HODLR,     /*!< Hierarchically Off-diagonal Low-Rank
                     compression of frontal matrices       */
+    H2,        /*!< H2 compression of frontal matrices,
+                    through ButterflyPACK's format 7      */
     BLR_HODLR, /*!< Block low-rank compression of medium
                     fronts and Hierarchically Off-diagonal
                     Low-Rank compression of large fronts  */
@@ -888,6 +892,37 @@ namespace strumpack {
     int nx() const { return nx_; }
 
     /**
+     * Coordinates of degrees of freedom, by their index in the reordered
+     * matrix: the callback writes dim doubles per index, point-major, into
+     * xyz.  An H2 front needs geometry, which the frontal matrices
+     * otherwise never see.  The sparse solver installs this itself after a
+     * GEOMETRIC reordering, where the grid position of every index follows
+     * from the permutation; an application with its own coordinates can set
+     * it instead.
+     */
+    using coordinate_t =
+      std::function<void(std::size_t n, const std::size_t* idx, double* xyz)>;
+
+    /**
+     * \see coordinate_t
+     */
+    void set_coordinates(coordinate_t c, int dim) {
+      coordinates_ = std::move(c);
+      coordinate_dim_ = dim;
+    }
+
+    /**
+     * \see coordinate_t
+     */
+    const coordinate_t& coordinates() const { return coordinates_; }
+
+    /**
+     * Spatial dimension of the coordinates, 0 when none are set.
+     * \see coordinate_t
+     */
+    int coordinate_dim() const { return coordinates_ ? coordinate_dim_ : 0; }
+
+    /**
      * Get the specified ny mesh dimension.
      * \see set_ny()
      */
@@ -969,6 +1004,7 @@ namespace strumpack {
         return hss_opts_.rel_tol();
       case CompressionType::BLR:
         return blr_opts_.rel_tol();
+      case CompressionType::H2:
       case CompressionType::HODLR:
         return hodlr_opts_.rel_tol();
       case CompressionType::BLR_HODLR:
@@ -998,6 +1034,7 @@ namespace strumpack {
         return hss_opts_.abs_tol();
       case CompressionType::BLR:
         return blr_opts_.abs_tol();
+      case CompressionType::H2:
       case CompressionType::HODLR:
         return hodlr_opts_.abs_tol();
       case CompressionType::BLR_HODLR:
@@ -1026,6 +1063,7 @@ namespace strumpack {
         return hss_min_sep_size_;
       case CompressionType::BLR:
         return blr_min_sep_size_;
+      case CompressionType::H2:
       case CompressionType::HODLR:
         return hodlr_min_sep_size_;
       case CompressionType::BLR_HODLR:
@@ -1069,6 +1107,7 @@ namespace strumpack {
         return hss_min_front_size_;
       case CompressionType::BLR:
         return blr_min_front_size_;
+      case CompressionType::H2:
       case CompressionType::HODLR:
         return hodlr_min_front_size_;
       case CompressionType::BLR_HODLR:
@@ -1113,6 +1152,7 @@ namespace strumpack {
         return hss_opts_.leaf_size();
       case CompressionType::BLR:
         return blr_opts_.leaf_size();
+      case CompressionType::H2:
       case CompressionType::HODLR:
         return hodlr_opts_.leaf_size();
       case CompressionType::BLR_HODLR:
@@ -1311,6 +1351,8 @@ namespace strumpack {
     ReorderingStrategy reordering_method_ = ReorderingStrategy::METIS;
     int nd_planar_levels_ = 0;
     int nd_param_ = 8;
+    coordinate_t coordinates_;
+    int coordinate_dim_ = 0;
     int nx_ = 1;
     int ny_ = 1;
     int nz_ = 1;

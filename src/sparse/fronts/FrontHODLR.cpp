@@ -27,6 +27,8 @@
  *
  */
 
+#include <mutex>
+
 #include "FrontHODLR.hpp"
 #include "ExtendAdd.hpp"
 
@@ -512,6 +514,36 @@ namespace strumpack {
     return err_code;
   }
 
+  // The coordinates of a set of reordered indices, for an H2 block.  The
+  // directions the points do not spread over are dropped: a separator is a
+  // slab, so one of the three is constant over it and the bounding box an H2
+  // builds from them would be degenerate.  Returns the dimension kept.
+  template<typename scalar_t> int
+  front_points(const SPOptions<scalar_t>& opts,
+               const std::vector<std::size_t>& idx,
+               std::vector<typename RealType<scalar_t>::value_type>& points) {
+    const int d = opts.coordinate_dim();
+    std::vector<double> xyz(std::size_t(d) * idx.size());
+    opts.coordinates()(idx.size(), idx.data(), xyz.data());
+    std::vector<int> keep;
+    for (int c=0; c<d; c++) {
+      double lo = xyz[c], hi = xyz[c];
+      for (std::size_t k=1; k<idx.size(); k++) {
+        const double v = xyz[d*k + c];
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+      }
+      if (hi > lo) keep.push_back(c);
+    }
+    if (keep.empty()) keep.push_back(0);
+    const int dk = int(keep.size());
+    points.resize(std::size_t(dk) * idx.size());
+    for (std::size_t k=0; k<idx.size(); k++)
+      for (int c=0; c<dk; c++)
+        points[dk*k + c] = xyz[d*k + keep[c]];
+    return dk;
+  }
+
   template<typename scalar_t,typename integer_t> void
   FrontHODLR<scalar_t,integer_t>::construct_hierarchy
   (const SpMat_t& A, const Opts_t& opts, int task_depth) {
@@ -528,8 +560,38 @@ namespace strumpack {
     auto hopts = opts.HODLR_options();
     if (task_depth) hopts.set_use_gpu(0);
     F22_gpu_ = hopts.use_gpu() > 0;
-    F11_ = HODLR::HODLRMatrix<scalar_t>
-      (commself_, sep_tree_, g, hopts);
+    // --sp_compression h2: F11 becomes an H2 (ButterflyPACK's format 7) and
+    // the other blocks stay as they are, so F12 and F21 are built on the
+    // H2's mesh and the Schur complement goes through its inverse.  An H2
+    // clusters its own points, so it takes geometry instead of the
+    // separator tree and the graph.
+    const bool h2 = opts.compression() == CompressionType::H2;
+    // c_bpack_set_entry_addend writes a kernelquant term that only the
+    // Fortran entry path and the HODLR GPU fill read; an H2 would ignore it
+    // without saying so, and the Schur complement would be left out of F22.
+    // Until that is implemented, an H2 F22 takes the Schur's entries through
+    // Schur.extract_add_elements, which is what F22_gpu_ false selects.
+    if (h2) F22_gpu_ = false;
+    auto h11opts = hopts;
+    if (h2) {
+      if (!opts.coordinates())
+        throw std::invalid_argument
+          ("--sp_compression h2 needs the coordinates of the degrees of "
+           "freedom: the sparse solver sets them itself after a GEOMETRIC "
+           "reordering, and an application can set its own with "
+           "SPOptions::set_coordinates");
+      h11opts.set_format(7);
+      h11opts.set_use_gpu(0);
+      std::vector<std::size_t> idx(dim_sep());
+      for (integer_t i=0; i<dim_sep(); i++)
+        idx[i] = std::size_t(sep_begin_) + i;
+      std::vector<typename RealType<scalar_t>::value_type> points;
+      const int dk = front_points(opts, idx, points);
+      F11_ = HODLR::HODLRMatrix<scalar_t>
+        (commself_, int(dim_sep()), points.data(), dk, h11opts);
+    } else
+      F11_ = HODLR::HODLRMatrix<scalar_t>
+        (commself_, sep_tree_, g, hopts);
     if (dim_upd()) {
       if (opts.HODLR_options().compression_algorithm() ==
           HODLR::CompressionAlgorithm::ELEMENT_EXTRACTION) {
@@ -553,9 +615,25 @@ namespace strumpack {
         CB_tree.refine(opts.HODLR_options().leaf_size());
 #endif
         TIMER_STOP(t_graph_22);
-        F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
-          (new HODLR::HODLRMatrix<scalar_t>
-           (commself_, CB_tree, gCB, hopts));
+        if (h2) {
+          // F22 is a compression-only H2 (ButterflyPACK's precon 2): its
+          // entries are only served to the parent, never factored.
+          auto h22opts = hopts;
+          h22opts.set_format(7);
+          h22opts.set_use_gpu(0);
+          h22opts.set_compression_only(true);
+          std::vector<std::size_t> idx22(dim_upd());
+          for (integer_t i=0; i<dim_upd(); i++)
+            idx22[i] = std::size_t(this->upd_[i]);
+          std::vector<typename RealType<scalar_t>::value_type> p22;
+          const int d22 = front_points(opts, idx22, p22);
+          F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
+            (new HODLR::HODLRMatrix<scalar_t>
+             (commself_, int(dim_upd()), p22.data(), d22, h22opts));
+        } else
+          F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
+            (new HODLR::HODLRMatrix<scalar_t>
+             (commself_, CB_tree, gCB, hopts));
         auto knn = opts.HODLR_options().knn_lrbf();
         auto nns12 = HODLR::get_odiag_neighbors(knn, g12, g, gCB);
         auto nns21 = HODLR::get_odiag_neighbors(knn, g21, gCB, g);
@@ -583,9 +661,24 @@ namespace strumpack {
     double tlast = 0.;
     auto lap = [&]() { double e = t.elapsed(), d = e - tlast; tlast = e; return d; };
     F11_.set_sampling_parameter(1.2);
+    // An H2 calls its block callback from every thread as it needs entries
+    // (elem_extract 2; the collective rounds that would serialise it only
+    // drive a factored H2, not a compression-only F22).  These callbacks are
+    // not re-entrant: they extract from the children's compressed
+    // contribution blocks and, for F22, from the Schur complement, both
+    // through ButterflyPACK itself.
+    const bool serialize_extract =
+      opts.compression() == CompressionType::H2;
+    std::mutex extract_mutex;
+    auto extract_lock = [&]() {
+      return serialize_extract
+        ? std::unique_lock<std::mutex>(extract_mutex)
+        : std::unique_lock<std::mutex>();
+    };
     auto extract_F11 =
       [&](VecVec_t& I, VecVec_t& J, std::vector<DenseMW_t>& B,
           HODLR::ExtractionMeta& e) {
+          auto guard = extract_lock();
         for (auto& Ik : I) for (auto& i : Ik) i += this->sep_begin_;
         for (auto& Jk : J) for (auto& j : Jk) j += this->sep_begin_;
         element_extraction(A, I, J, B, task_depth);
@@ -603,6 +696,7 @@ namespace strumpack {
       auto extract_F12 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DenseMW_t>& B,
             HODLR::ExtractionMeta& e) {
+          auto guard = extract_lock();
           for (auto& Ik : I) for (auto& i : Ik) i += this->sep_begin_;
 #if defined(STRUMPACK_PERMUTE_CB)
           for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[CB_iperm_[j]];
@@ -614,6 +708,7 @@ namespace strumpack {
       auto extract_F21 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DenseMW_t>& B,
             HODLR::ExtractionMeta& e) {
+          auto guard = extract_lock();
 #if defined(STRUMPACK_PERMUTE_CB)
           for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[CB_iperm_[i]];
 #else
@@ -667,6 +762,7 @@ namespace strumpack {
       auto extract_F22 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DenseMW_t>& B,
             HODLR::ExtractionMeta& e) {
+          auto guard = extract_lock();
 #if defined(STRUMPACK_PERMUTE_CB)
           for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[CB_iperm_[i]];
           for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[CB_iperm_[j]];

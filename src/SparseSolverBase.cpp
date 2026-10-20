@@ -406,6 +406,10 @@ namespace strumpack {
           std::cout << "#   - nr of HODLR Frontal matrices = "
                     << number_format_with_commas(fc.HODLR) << std::endl;
           break;
+        case CompressionType::H2:
+          std::cout << "#   - nr of H2 Frontal matrices = "
+                    << number_format_with_commas(fc.HODLR) << std::endl;
+          break;
         case CompressionType::BLR_HODLR:
           std::cout << "#   - nr of HODLR Frontal matrices = "
                     << number_format_with_commas(fc.HODLR) << std::endl;
@@ -461,6 +465,37 @@ namespace strumpack {
         std::cout << "#   - sep-reorder time = "
                   << t4.elapsed() << std::endl;
       perf_counters_stop("separator reordering");
+    }
+
+    // Coordinates for the formats that need geometry (an H2 front).  After
+    // a GEOMETRIC reordering every index has an exact grid position: the
+    // permutation is built from ind = comps*(x + y*nx + z*nx*ny) with the
+    // leading dimensions fixed through the recursion, and iperm maps a
+    // reordered index back to that ind.  separator_reordering has already
+    // been composed into it by this point.
+    if (!opts_.coordinates() &&
+        opts_.reordering_method() == ReorderingStrategy::GEOMETRIC &&
+        reordering()) {
+      // as geometric_ND: the call's grid, or the options' when it does not
+      // describe the matrix
+      int gx = nx, gy = ny, gz = nz, gc = components;
+      if (std::size_t(gx) * gy * gz * gc != std::size_t(matrix()->size())) {
+        gx = opts_.nx(); gy = opts_.ny(); gz = opts_.nz();
+        gc = opts_.components();
+      }
+      if (std::size_t(gx) * gy * gz * gc == std::size_t(matrix()->size())) {
+        const auto* ip = reordering()->iperm().data();
+        opts_.set_coordinates
+          ([ip, gx, gy, gc]
+           (std::size_t n, const std::size_t* idx, double* xyz) {
+            for (std::size_t k=0; k<n; k++) {
+              const std::size_t g = std::size_t(ip[idx[k]]) / gc;
+              xyz[3*k  ] = double(g % gx);
+              xyz[3*k+1] = double((g / gx) % gy);
+              xyz[3*k+2] = double(g / (std::size_t(gx) * gy));
+            }
+          }, 3);
+      }
     }
 
     reordered_ = true;

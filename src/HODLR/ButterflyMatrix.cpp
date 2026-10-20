@@ -59,6 +59,11 @@ namespace strumpack {
       HODLR_createstats<scalar_t>(stats_);
       F2Cptr Aoptions = const_cast<F2Cptr>(A.options_);
       HODLR_copyoptions<scalar_t>(Aoptions, options_);
+      // A low-rank or butterfly block is a block, whatever A is: undo the
+      // settings that only belong to an H2 A (HODLROptions::use_h2), which
+      // are the values a HODLR A would have had.
+      HODLR_set_I_option<scalar_t>(options_, "format", 1);
+      HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1);
       HODLR_set_I_option<scalar_t>(options_, "nogeo", 1);
       HODLR_set_I_option<scalar_t>(options_, "knn", 0);
       LRBF_construct_init<scalar_t>
@@ -227,6 +232,11 @@ namespace strumpack {
       HODLR_createstats<scalar_t>(stats_);
       F2Cptr Aoptions = const_cast<F2Cptr>(A.options_);
       HODLR_copyoptions<scalar_t>(Aoptions, options_);
+      // A low-rank or butterfly block is a block, whatever A is: undo the
+      // settings that only belong to an H2 A (HODLROptions::use_h2), which
+      // are the values a HODLR A would have had.
+      HODLR_set_I_option<scalar_t>(options_, "format", 1);
+      HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1);
       assert(neighbors_rows.rows() == std::size_t(opts.knn_lrbf()) &&
              neighbors_rows.cols() == rows() &&
              neighbors_cols.rows() == std::size_t(opts.knn_lrbf()) &&

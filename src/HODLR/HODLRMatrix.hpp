@@ -201,6 +201,24 @@ namespace strumpack {
                   const opts_t& opts);
 
       /**
+       * Build an H2 matrix (ButterflyPACK's format 7, opts.use_h2()) over n
+       * points.  Unlike the HODLR constructors this one takes geometry
+       * rather than a cluster tree: an H2 clusters the points itself and
+       * returns the permutation it chose, in perm().  The matrix is empty
+       * until compress() registers an element callback; for an H2 the
+       * entries are only read later, by factor() or, with
+       * opts.compression_only(), by compress() itself.
+       *
+       * \param c MPI communicator
+       * \param n number of points, the dimension of the matrix
+       * \param coords n*d coordinates, point-major, 1 <= d <= 3
+       * \param d spatial dimension of the points
+       * \param opts options, with use_h2() set
+       */
+      HODLRMatrix(const MPIComm& c, int n, const real_t* coords, int d,
+                  const opts_t& opts);
+
+      /**
        * Construct an HODLR matrix using a specified HODLR tree. After
        * construction, the HODLR matrix will be empty, and can be filled
        * by calling one of the compress member routines.
@@ -585,9 +603,19 @@ namespace strumpack {
       std::vector<int> dist_;         // begin rows of each rank
       std::vector<int> leafs_;        // leaf sizes of the tree
 
+      // An H2 (format 7).  Its vectors are in the tree's order, not the
+      // caller's, and its entries are read by factor() rather than by
+      // compress(), so the element callback has to outlive the compress()
+      // call that registers it.
+      bool h2_ = false;
+      bool h2_compression_only_ = false;
+      elem_blocks_t h2_elem_;
+
       void options_init(const opts_t& opts);
       void perm_init();
       void dist_init();
+      void h2_to_tree(const DenseM_t& X, DenseM_t& T) const;
+      void h2_from_tree(const DenseM_t& T, DenseM_t& X) const;
 
       template<typename S> friend class ButterflyMatrix;
     };

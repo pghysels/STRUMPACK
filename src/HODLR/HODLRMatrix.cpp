@@ -269,6 +269,40 @@ namespace strumpack {
       dist_init();
     }
 
+    template<typename scalar_t> HODLRMatrix<scalar_t>::HODLRMatrix
+    (const MPIComm& c, int n, const real_t* coords, int d,
+     const opts_t& opts) {
+      if (!opts.use_h2())
+        throw std::invalid_argument
+          ("HODLRMatrix: the coordinate constructor needs opts.use_h2()");
+      if (d < 1 || d > 3)
+        throw std::invalid_argument
+          ("HODLRMatrix: an H2 takes 1 to 3 dimensional points");
+      rows_ = cols_ = n;
+      h2_ = true;
+      h2_compression_only_ = opts.compression_only();
+      c_ = &c;
+      if (c_->is_null()) return;
+      if (c_->size() > 1)
+        throw std::invalid_argument
+          ("HODLRMatrix: an H2 on more than one rank is not supported yet; "
+           "its vectors would have to be redistributed into the tree's order, "
+           "not just permuted");
+      Fcomm_ = MPI_Comm_c2f(c_->comm());
+      options_init(opts);
+      perm_.resize(rows_);
+      // format 7 reads the points and ignores nlevel and the tree: it builds
+      // its own Morton tree and hands back the permutation and this rank's
+      // row count
+      int root_size = rows_;
+      HODLR_construct_init<scalar_t,real_t>
+        (rows_, d, const_cast<real_t*>(coords), nullptr, 0, &root_size,
+         perm_.data(), lrows_, ho_bf_, options_, stats_, msh_, kerquant_,
+         ptree_, nullptr, nullptr, nullptr);
+      perm_init();
+      dist_init();
+    }
+
     template<typename integer_t> struct AdmInfo {
       std::pair<std::vector<int>,std::vector<int>> maps;
       const DenseMatrix<bool>* adm;
@@ -387,6 +421,32 @@ namespace strumpack {
       // does not know the option)
       if (opts.use_gpu() > 0)
         HODLR_set_I_option<scalar_t>(options_, "HODLR_use_gpu", opts.use_gpu());
+      if (opts.use_h2()) {
+        // H2 (format 7) overrides what does not apply to it.  It clusters the
+        // points itself, so Nmin_leaf is a real leaf size here rather than
+        // rows_, and nogeo stays 0; sym=0 needs the unstructured backend;
+        // entries come through the block callback (elem_extract 2), and
+        // c_bpack_factor does the compression, either alone (precon 2) or
+        // with the factorization.
+        HODLR_set_I_option<scalar_t>(options_, "format", 7);
+        HODLR_set_I_option<scalar_t>(options_, "sym", 0);
+        HODLR_set_I_option<scalar_t>(options_, "H2_unstructured", 1);
+        HODLR_set_I_option<scalar_t>(options_, "nogeo", 0);
+        // an H2 refuses a leaf larger than the matrix, and a front's
+        // separator can be smaller than the leaf size the options ask for
+        HODLR_set_I_option<scalar_t>
+          (options_, "Nmin_leaf", std::min(opts.leaf_size(), rows_));
+        // 2, a local block callback called from every thread as entries are
+        // needed.  1 would serialise it into collective rounds, but
+        // ButterflyPACK only drives those for a factored H2, not for a
+        // compression-only one (h2_backend_dispatch.hpp), and a front's F22
+        // is compression-only; the caller serialises instead.
+        HODLR_set_I_option<scalar_t>(options_, "elem_extract", 2);
+        HODLR_set_I_option<scalar_t>(options_, "precon",
+                                     opts.compression_only() ? 2 : 1);
+        if (opts.use_gpu() > 0)
+          HODLR_set_I_option<scalar_t>(options_, "H2_use_gpu", opts.use_gpu());
+      }
     }
 
     template<typename scalar_t> void
@@ -400,6 +460,22 @@ namespace strumpack {
       HODLR_set_I_option<scalar_t>(options_, "BACA_Batch", bsize);
     }
 
+
+    // perm_ is ButterflyPACK's new2old, 1-based: perm_[tree] = caller.  On
+    // one rank the tree's local rows are all of them, so this is a gather.
+    template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_to_tree
+    (const DenseM_t& X, DenseM_t& T) const {
+      for (std::size_t j=0; j<X.cols(); j++)
+        for (int i=0; i<lrows_; i++)
+          T(i, j) = X(perm_[i]-1, j);
+    }
+
+    template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_from_tree
+    (const DenseM_t& T, DenseM_t& X) const {
+      for (std::size_t j=0; j<T.cols(); j++)
+        for (int i=0; i<lrows_; i++)
+          X(perm_[i]-1, j) = T(i, j);
+    }
 
     template<typename scalar_t> void HODLRMatrix<scalar_t>::perm_init() {
       iperm_.resize(rows_);
@@ -439,9 +515,14 @@ namespace strumpack {
       rows_ = h.rows_;
       cols_ = h.cols_;
       lrows_ = h.lrows_;
+      lvls_ = h.lvls_;
+      h2_ = h.h2_;
+      h2_compression_only_ = h.h2_compression_only_;
+      std::swap(h2_elem_, h.h2_elem_);
       std::swap(perm_, h.perm_);
       std::swap(iperm_, h.iperm_);
       std::swap(dist_, h.dist_);
+      std::swap(leafs_, h.leafs_);
       return *this;
     }
 
@@ -495,11 +576,22 @@ namespace strumpack {
 
     template<typename scalar_t> void
     HODLRMatrix<scalar_t>::compress(const elem_blocks_t& Aelem) {
-      C2Fptr f = static_cast<void*>(const_cast<elem_blocks_t*>(&Aelem));
+      // An H2 only stores the callback here and reads the entries in
+      // c_bpack_factor, so it keeps its own copy: the caller's lambda is
+      // usually a local of the routine that compresses and factors.
+      const elem_blocks_t* A = &Aelem;
+      if (h2_) {
+        h2_elem_ = Aelem;
+        A = &h2_elem_;
+      }
+      C2Fptr f = static_cast<void*>(const_cast<elem_blocks_t*>(A));
       HODLR_construct_element_compute<scalar_t>
         (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
          &(HODLR_element_evaluation<scalar_t>),
          &(HODLR_block_evaluation_seq<scalar_t>), f);
+      // compression-only (precon 2): nothing else will call factor()
+      if (h2_ && h2_compression_only_)
+        HODLR_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
     }
 
     template<typename scalar_t> void
@@ -513,6 +605,14 @@ namespace strumpack {
         DenseM_t Xc(X), Yc(Y.rows(), Y.cols());
         mult(op, Xc, Yc);
         Y.copy(Yc);
+        return;
+      }
+      if (h2_) {
+        DenseM_t Xt(lrows_, X.cols()), Yt(lrows_, X.cols());
+        h2_to_tree(X, Xt);
+        HODLR_mult(char(op), Xt.data(), Yt.data(), lrows_, lrows_, X.cols(),
+                   ho_bf_, options_, stats_, ptree_);
+        h2_from_tree(Yt, Y);
         return;
       }
       HODLR_mult(char(op), X.data(), Y.data(), lrows_, lrows_, X.cols(),
@@ -543,6 +643,15 @@ namespace strumpack {
         auto flops = inv_mult(op, Xc, Yc);
         Y.copy(Yc);
         return flops;
+      }
+      if (h2_) {
+        DenseM_t Xt(lrows_, X.cols()), Yt(lrows_, X.cols());
+        h2_to_tree(X, Xt);
+        HODLR_inv_mult
+          (char(op), Xt.data(), Yt.data(), lrows_, lrows_, X.cols(),
+           ho_bf_, options_, stats_, ptree_);
+        h2_from_tree(Yt, Y);
+        return get_stat("Flop_C_Mult");
       }
       HODLR_inv_mult
         (char(op), X.data(), Y.data(), lrows_, lrows_, X.cols(),
