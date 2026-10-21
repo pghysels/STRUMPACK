@@ -28,6 +28,7 @@
  */
 #include "StrumpackParameters.hpp"
 #include "FrontHODLRMPI.hpp"
+#include "FrontHODLR.hpp"
 #include "FrontBLRMPI.hpp"
 #include "ExtendAdd.hpp"
 #include "BLR/BLRExtendAdd.hpp"
@@ -714,8 +715,37 @@ namespace strumpack {
     // the GPU HODLR (--hodlr_use_gpu) for F11 and F22 (a HODLR built
     // from matvecs, by compress_sampling, stays on the CPU)
     F22_gpu_ = opts.HODLR_options().use_gpu() > 0;
-    F11_ = HODLR::HODLRMatrix<scalar_t>
-      (Comm(), sep_tree_, g, opts.HODLR_options());
+    // --sp_compression h2: as in the sequential front, F11 and F22 become
+    // H2 matrices (ButterflyPACK's format 7) built from geometry rather than
+    // the separator tree and the graph, while F12 and F21 stay butterflies
+    // on their meshes.  An H2 spanning the front's ranks reaches its
+    // entries through the collective rounds (elem_extract 1), which hand
+    // every rank the same block list with one owner each, so the extraction
+    // callbacks below are called in lockstep and may stay collective.
+    const bool h2 = opts.compression() == CompressionType::H2;
+    // as in the sequential front: an H2 ignores c_bpack_set_entry_addend,
+    // so the Schur complement has to reach F22 through extract_add_elements
+    if (h2) F22_gpu_ = false;
+    auto h11opts = opts.HODLR_options();
+    if (h2) {
+      if (!opts.coordinates())
+        throw std::invalid_argument
+          ("--sp_compression h2 needs the coordinates of the degrees of "
+           "freedom: the sparse solver sets them itself after a GEOMETRIC "
+           "reordering, and an application can set its own with "
+           "SPOptions::set_coordinates");
+      h11opts.set_format(7);
+      h11opts.set_use_gpu(0);
+      std::vector<std::size_t> idx(dim_sep());
+      for (integer_t i=0; i<dim_sep(); i++)
+        idx[i] = std::size_t(sep_begin_) + i;
+      std::vector<typename RealType<scalar_t>::value_type> points;
+      const int dk = front_points(opts, idx, points);
+      F11_ = HODLR::HODLRMatrix<scalar_t>
+        (Comm(), int(dim_sep()), points.data(), dk, h11opts);
+    } else
+      F11_ = HODLR::HODLRMatrix<scalar_t>
+        (Comm(), sep_tree_, g, opts.HODLR_options());
     if (dim_upd()) {
       if (opts.HODLR_options().compression_algorithm() ==
           HODLR::CompressionAlgorithm::ELEMENT_EXTRACTION) {
@@ -740,9 +770,25 @@ namespace strumpack {
         CB_tree.refine(opts.HODLR_options().leaf_size());
 #endif
         TIMER_STOP(t_graph_22);
-        F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
-          (new HODLR::HODLRMatrix<scalar_t>
-           (Comm(), CB_tree, gCB, opts.HODLR_options()));
+        if (h2) {
+          // F22 is a compression-only H2 (ButterflyPACK's precon 2): its
+          // entries are only served to the parent, never factored.
+          auto h22opts = opts.HODLR_options();
+          h22opts.set_format(7);
+          h22opts.set_use_gpu(0);
+          h22opts.set_compression_only(true);
+          std::vector<std::size_t> idx22(dim_upd());
+          for (integer_t i=0; i<dim_upd(); i++)
+            idx22[i] = std::size_t(this->upd_[i]);
+          std::vector<typename RealType<scalar_t>::value_type> p22;
+          const int d22 = front_points(opts, idx22, p22);
+          F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
+            (new HODLR::HODLRMatrix<scalar_t>
+             (Comm(), int(dim_upd()), p22.data(), d22, h22opts));
+        } else
+          F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
+            (new HODLR::HODLRMatrix<scalar_t>
+             (Comm(), CB_tree, gCB, opts.HODLR_options()));
         auto knn = opts.HODLR_options().knn_lrbf();
         auto nns12 = HODLR::get_odiag_neighbors(knn, g12, g, gCB);
         auto nns21 = HODLR::get_odiag_neighbors(knn, g21, gCB, g);

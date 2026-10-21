@@ -76,6 +76,8 @@ namespace strumpack {
      *
      * \see HSS::HSSMatrix
      */
+    template<typename scalar_t> struct AelemCommPtrs;
+
     template<typename scalar_t> class HODLRMatrix
       : public structured::StructuredMatrix<scalar_t> {
       using DenseM_t = DenseMatrix<scalar_t>;
@@ -610,10 +612,26 @@ namespace strumpack {
       bool h2_ = false;
       bool h2_compression_only_ = false;
       elem_blocks_t h2_elem_;
+      // The permutation between the caller's order and the tree's, as an
+      // exchange: on more than one rank a tree row's value usually lives on
+      // another rank.  h2_send_[q] holds the local caller rows whose tree row
+      // belongs to q, h2_recv_[p] the local tree rows whose caller row
+      // belongs to p; the two are each other's transpose, so one pair serves
+      // both directions (see h2_redist_init).
+      std::vector<std::vector<int>> h2_send_, h2_recv_;
+      // What the distributed element-block callback needs kept alive until
+      // factor() reads the entries: the callback, the one-rank and null grids
+      // the blocks are wrapped on, and the struct handed to ButterflyPACK.
+      delem_blocks_t h2_delem_;
+      std::unique_ptr<BLACSGrid> h2_gloc_, h2_gnull_;
+      std::unique_ptr<AelemCommPtrs<scalar_t>> h2_delem_ptrs_;
 
       void options_init(const opts_t& opts);
       void perm_init();
       void dist_init();
+      void h2_redist_init();
+      void h2_extract_2d(const VecVec_t& I, const VecVec_t& J,
+                         std::vector<DistM_t>& B);
       void h2_to_tree(const DenseM_t& X, DenseM_t& T) const;
       void h2_from_tree(const DenseM_t& T, DenseM_t& X) const;
 

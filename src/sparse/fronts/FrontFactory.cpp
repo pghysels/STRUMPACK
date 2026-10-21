@@ -244,6 +244,7 @@ namespace strumpack {
         if (root) fc.BLR++;
       }
     } break;
+    case CompressionType::H2:
     case CompressionType::HODLR: {
 #if defined(STRUMPACK_USE_BPACK)
       if (is_HODLR(dsep, dupd, opts)) {

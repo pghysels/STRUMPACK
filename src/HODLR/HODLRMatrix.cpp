@@ -283,11 +283,6 @@ namespace strumpack {
       h2_compression_only_ = opts.compression_only();
       c_ = &c;
       if (c_->is_null()) return;
-      if (c_->size() > 1)
-        throw std::invalid_argument
-          ("HODLRMatrix: an H2 on more than one rank is not supported yet; "
-           "its vectors would have to be redistributed into the tree's order, "
-           "not just permuted");
       Fcomm_ = MPI_Comm_c2f(c_->comm());
       options_init(opts);
       perm_.resize(rows_);
@@ -301,6 +296,7 @@ namespace strumpack {
          ptree_, nullptr, nullptr, nullptr);
       perm_init();
       dist_init();
+      h2_redist_init();
     }
 
     template<typename integer_t> struct AdmInfo {
@@ -461,20 +457,80 @@ namespace strumpack {
     }
 
 
-    // perm_ is ButterflyPACK's new2old, 1-based: perm_[tree] = caller.  On
-    // one rank the tree's local rows are all of them, so this is a gather.
+    // perm_ is ButterflyPACK's new2old, 1-based: perm_[tree] = caller.  Both
+    // orders are distributed by dist_, so rank r holds caller rows and tree
+    // rows [dist_[r], dist_[r+1]); the value a tree row needs is generally
+    // on another rank.  perm_ and dist_ are known in full everywhere, so both
+    // ends derive the exchange without communicating: for the tree rows of q,
+    // in increasing order, the rank owning the caller row sends it, and q
+    // receives those in that same order.  Reversing the two lists gives the
+    // opposite direction, so one pair covers both.
+    template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_redist_init() {
+      auto P = c_->size();
+      if (P == 1) return;
+      auto rank = c_->rank();
+      h2_send_.assign(P, {});
+      h2_recv_.assign(P, {});
+      auto caller_owner = [&](int row) {
+        return int(std::distance
+                   (dist_.begin(),
+                    std::upper_bound(dist_.begin(), dist_.end(), row)) - 1);
+      };
+      for (int q=0; q<P; q++)
+        for (int t=dist_[q]; t<dist_[q+1]; t++) {
+          auto caller = perm_[t] - 1;
+          auto p = caller_owner(caller);
+          if (p == rank) h2_send_[q].push_back(caller - dist_[rank]);
+          if (q == rank) h2_recv_[p].push_back(t - dist_[rank]);
+        }
+    }
+
     template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_to_tree
     (const DenseM_t& X, DenseM_t& T) const {
-      for (std::size_t j=0; j<X.cols(); j++)
-        for (int i=0; i<lrows_; i++)
-          T(i, j) = X(perm_[i]-1, j);
+      auto P = c_->size();
+      if (P == 1) {
+        for (std::size_t j=0; j<X.cols(); j++)
+          for (int i=0; i<lrows_; i++)
+            T(i, j) = X(perm_[i]-1, j);
+        return;
+      }
+      auto nc = X.cols();
+      std::vector<std::vector<scalar_t>> sbuf(P);
+      for (int q=0; q<P; q++) {
+        sbuf[q].reserve(h2_send_[q].size() * nc);
+        for (auto i : h2_send_[q])
+          for (std::size_t j=0; j<nc; j++) sbuf[q].push_back(X(i, j));
+      }
+      std::vector<scalar_t> rbuf;
+      std::vector<scalar_t*> pbuf;
+      c_->all_to_all_v(sbuf, rbuf, pbuf);
+      for (int p=0; p<P; p++)
+        for (auto i : h2_recv_[p])
+          for (std::size_t j=0; j<nc; j++) T(i, j) = *pbuf[p]++;
     }
 
     template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_from_tree
     (const DenseM_t& T, DenseM_t& X) const {
-      for (std::size_t j=0; j<T.cols(); j++)
-        for (int i=0; i<lrows_; i++)
-          X(perm_[i]-1, j) = T(i, j);
+      auto P = c_->size();
+      if (P == 1) {
+        for (std::size_t j=0; j<T.cols(); j++)
+          for (int i=0; i<lrows_; i++)
+            X(perm_[i]-1, j) = T(i, j);
+        return;
+      }
+      auto nc = T.cols();
+      std::vector<std::vector<scalar_t>> sbuf(P);
+      for (int p=0; p<P; p++) {
+        sbuf[p].reserve(h2_recv_[p].size() * nc);
+        for (auto i : h2_recv_[p])
+          for (std::size_t j=0; j<nc; j++) sbuf[p].push_back(T(i, j));
+      }
+      std::vector<scalar_t> rbuf;
+      std::vector<scalar_t*> pbuf;
+      c_->all_to_all_v(sbuf, rbuf, pbuf);
+      for (int q=0; q<P; q++)
+        for (auto i : h2_send_[q])
+          for (std::size_t j=0; j<nc; j++) X(i, j) = *pbuf[q]++;
     }
 
     template<typename scalar_t> void HODLRMatrix<scalar_t>::perm_init() {
@@ -519,10 +575,20 @@ namespace strumpack {
       h2_ = h.h2_;
       h2_compression_only_ = h.h2_compression_only_;
       std::swap(h2_elem_, h.h2_elem_);
+      std::swap(h2_send_, h.h2_send_);
+      std::swap(h2_recv_, h.h2_recv_);
+      std::swap(h2_delem_, h.h2_delem_);
+      std::swap(h2_gloc_, h.h2_gloc_);
+      std::swap(h2_gnull_, h.h2_gnull_);
+      std::swap(h2_delem_ptrs_, h.h2_delem_ptrs_);
       std::swap(perm_, h.perm_);
       std::swap(iperm_, h.iperm_);
       std::swap(dist_, h.dist_);
       std::swap(leafs_, h.leafs_);
+      // the struct handed to ButterflyPACK points at this object's copy of
+      // the callback, so it has to follow the swap
+      if (h2_delem_ptrs_) h2_delem_ptrs_->Aelem = &h2_delem_;
+      if (h.h2_delem_ptrs_) h.h2_delem_ptrs_->Aelem = &h.h2_delem_;
       return *this;
     }
 
@@ -567,6 +633,23 @@ namespace strumpack {
     HODLRMatrix<scalar_t>::compress(const delem_blocks_t& Aelem) {
       BLACSGrid gloc(MPIComm(MPI_COMM_SELF), 1),
         gnull(MPIComm(MPI_COMM_NULL), 1);
+      // An H2 reads its entries in c_bpack_factor, not here, so the callback
+      // has to outlive this call; the grids do too, as the blocks handed to
+      // it are wrappers on them (see the elem_blocks_t overload).
+      if (h2_) {
+        h2_delem_ = Aelem;
+        h2_gloc_.reset(new BLACSGrid(MPIComm(MPI_COMM_SELF), 1));
+        h2_gnull_.reset(new BLACSGrid(MPIComm(MPI_COMM_NULL), 1));
+        h2_delem_ptrs_.reset(new AelemCommPtrs<scalar_t>
+                             {&h2_delem_, c_, h2_gloc_.get(), h2_gnull_.get()});
+        HODLR_construct_element_compute<scalar_t>
+          (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
+           &(HODLR_element_evaluation<scalar_t>),
+           &(HODLR_block_evaluation<scalar_t>), h2_delem_ptrs_.get());
+        if (h2_compression_only_)
+          HODLR_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
+        return;
+      }
       AelemCommPtrs<scalar_t> AC{&Aelem, c_, &gloc, &gnull};
       HODLR_construct_element_compute<scalar_t>
         (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
@@ -626,8 +709,12 @@ namespace strumpack {
       DenseM_t Y1D(lrows_, X.cols());
       {
         auto X1D = redistribute_2D_to_1D(X);
-        HODLR_mult(char(op), X1D.data(), Y1D.data(), lrows_, lrows_,
-                   X.cols(), ho_bf_, options_, stats_, ptree_);
+        // an H2's rows are in the tree's order: go through the 1D mult, which
+        // permutes, rather than calling ButterflyPACK on the caller's order
+        if (h2_) mult(op, X1D, Y1D);
+        else
+          HODLR_mult(char(op), X1D.data(), Y1D.data(), lrows_, lrows_,
+                     X.cols(), ho_bf_, options_, stats_, ptree_);
       }
       redistribute_1D_to_2D(Y1D, Y);
     }
@@ -718,10 +805,96 @@ namespace strumpack {
       return flops;
     }
 
+    // Format 7 serves an intersection to a single rank, so a destination
+    // spread over a 2D grid is filled in two steps: each block is extracted
+    // whole onto one rank, then placed into the 2D blocks by a single
+    // exchange.  The owner walks its block in column-major order pushing each
+    // entry to the rank that holds it, and the receiver walks its local part
+    // of the block in the same order, so only values travel -- the convention
+    // ExtendAdd uses.  Blocks go to grid ranks only: a grid can be smaller
+    // than the communicator (2 x 2 out of 5), and an inactive rank has no
+    // local part to receive.
+    template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_extract_2d
+    (const VecVec_t& I, const VecVec_t& J, std::vector<DistM_t>& B) {
+      const int Ninter = I.size(), P = c_->size(), rank = c_->rank();
+      const int prows = B[0].nprows(), ngrid = prows * B[0].npcols();
+      int total_rows = 0, total_cols = 0;
+      std::int64_t total_dat = 0;
+      for (auto Ik : I) total_rows += Ik.size();
+      for (auto Jk : J) total_cols += Jk.size();
+      std::unique_ptr<int[]> iwork
+        (new int[total_rows + total_cols + 3*Ninter + 3*P]);
+      auto allrows = iwork.get();
+      auto allcols = allrows + total_rows;
+      auto rowidx = allcols + total_cols;
+      auto colidx = rowidx + Ninter;
+      auto pgids = colidx + Ninter;
+      auto pmaps = pgids + Ninter;
+      for (int p=0; p<P; p++) {
+        pmaps[p] = 1;          // one row ...
+        pmaps[P+p] = 1;        // ... by one column
+        pmaps[2*P+p] = p;      // held by rank p
+      }
+      for (int k=0, i=0, j=0; k<Ninter; k++) {
+        rowidx[k] = I[k].size();
+        colidx[k] = J[k].size();
+        pgids[k] = k % ngrid;  // spread the blocks over the grid's ranks
+        if (pgids[k] == rank)
+          total_dat += std::int64_t(rowidx[k]) * colidx[k];
+        for (auto l : I[k]) { assert(int(l) < rows_); allrows[i++] = l+1; }
+        for (auto l : J[k]) { assert(int(l) < cols_); allcols[j++] = l+1; }
+      }
+      std::unique_ptr<scalar_t[]> alldat_loc
+        (new scalar_t[std::max<std::int64_t>(total_dat, 1)]);
+      HODLR_extract_elements<scalar_t>
+        (ho_bf_, options_, msh_, stats_, ptree_, Ninter,
+         total_rows, total_cols, total_dat, allrows, allcols,
+         alldat_loc.get(), rowidx, colidx, pgids, P, pmaps);
+      std::vector<std::vector<scalar_t>> sbuf(P);
+      {
+        std::vector<std::size_t> cnt(P, 0);
+        for (int k=0; k<Ninter; k++) {
+          if (pgids[k] != rank) continue;
+          const int m = rowidx[k], n = colidx[k];
+          for (int j=0; j<n; j++) {
+            const int destc = B[k].colg2p(j) * prows;
+            for (int i=0; i<m; i++) cnt[B[k].rowg2p(i) + destc]++;
+          }
+        }
+        for (int p=0; p<P; p++) sbuf[p].reserve(cnt[p]);
+      }
+      auto ptr = alldat_loc.get();
+      for (int k=0; k<Ninter; k++) {
+        if (pgids[k] != rank) continue;
+        const int m = rowidx[k], n = colidx[k];
+        for (int j=0; j<n; j++) {
+          const int destc = B[k].colg2p(j) * prows;
+          for (int i=0; i<m; i++)
+            sbuf[B[k].rowg2p(i) + destc].push_back(ptr[i + std::size_t(j)*m]);
+        }
+        ptr += std::size_t(m) * n;
+      }
+      std::vector<scalar_t> rbuf;
+      std::vector<scalar_t*> pbuf;
+      c_->all_to_all_v(sbuf, rbuf, pbuf);
+      for (int k=0; k<Ninter; k++) {
+        auto& Bk = B[k];
+        if (!Bk.active()) continue;
+        auto& from = pbuf[pgids[k]];
+        for (int lj=0; lj<Bk.lcols(); lj++)
+          for (int li=0; li<Bk.lrows(); li++)
+            Bk(li, lj) = *from++;
+      }
+    }
+
     template<typename scalar_t> void HODLRMatrix<scalar_t>::extract_elements
     (const VecVec_t& I, const VecVec_t& J, std::vector<DistM_t>& B) {
       if (I.empty()) return;
       assert(I.size() == J.size() && I.size() == B.size());
+      if (h2_ && (B[0].nprows() != 1 || B[0].npcols() != 1)) {
+        h2_extract_2d(I, J, B);
+        return;
+      }
       int Ninter = I.size(), total_rows = 0, total_cols = 0, total_dat = 0;
       int pmaps[3] = {B[0].nprows(), B[0].npcols(), 0};
       for (auto Ik : I) total_rows += Ik.size();

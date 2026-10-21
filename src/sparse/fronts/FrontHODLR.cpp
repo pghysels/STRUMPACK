@@ -512,36 +512,6 @@ namespace strumpack {
     return err_code;
   }
 
-  // The coordinates of a set of reordered indices, for an H2 block.  The
-  // directions the points do not spread over are dropped: a separator is a
-  // slab, so one of the three is constant over it and the bounding box an H2
-  // builds from them would be degenerate.  Returns the dimension kept.
-  template<typename scalar_t> int
-  front_points(const SPOptions<scalar_t>& opts,
-               const std::vector<std::size_t>& idx,
-               std::vector<typename RealType<scalar_t>::value_type>& points) {
-    const int d = opts.coordinate_dim();
-    std::vector<double> xyz(std::size_t(d) * idx.size());
-    opts.coordinates()(idx.size(), idx.data(), xyz.data());
-    std::vector<int> keep;
-    for (int c=0; c<d; c++) {
-      double lo = xyz[c], hi = xyz[c];
-      for (std::size_t k=1; k<idx.size(); k++) {
-        const double v = xyz[d*k + c];
-        lo = std::min(lo, v);
-        hi = std::max(hi, v);
-      }
-      if (hi > lo) keep.push_back(c);
-    }
-    if (keep.empty()) keep.push_back(0);
-    const int dk = int(keep.size());
-    points.resize(std::size_t(dk) * idx.size());
-    for (std::size_t k=0; k<idx.size(); k++)
-      for (int c=0; c<dk; c++)
-        points[dk*k + c] = xyz[d*k + keep[c]];
-    return dk;
-  }
-
   template<typename scalar_t,typename integer_t> void
   FrontHODLR<scalar_t,integer_t>::construct_hierarchy
   (const SpMat_t& A, const Opts_t& opts, int task_depth) {
