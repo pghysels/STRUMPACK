@@ -702,7 +702,15 @@ namespace strumpack {
       // entries computed by ButterflyPACK when F22 is built on the GPU
       // (on the device, from the rows of S each rank holds), else
       // extracted with the children's (Schur.extract_add_elements)
-      bool lr = opts.HODLR_options().butterfly_levels() == 0;
+      // c_bf_schur_deterministic composes F21, inv(F11) and F12 from their
+      // low-rank factors inside Fortran, reaching an H2's inverse through the
+      // C_BPACK_Inv_Mult bridge.  That composition is wrong for format 7, by
+      // enough to cost 59 GMRES iterations against 5 at 100^3 and to diverge
+      // at 200^3, and no tolerance reaches it.  The sampled Schur reaches the
+      // inverse through HODLRMatrix::inv_mult, which permutes into the tree's
+      // order; it is both right and faster, so an H2 always takes it.
+      bool lr = opts.HODLR_options().butterfly_levels() == 0 &&
+        opts.compression() != CompressionType::H2;
       bool schur_added = lr && F22_gpu_;
       if (lr) {
         Schur.compress_schur(F21_, F11_, F12_);
