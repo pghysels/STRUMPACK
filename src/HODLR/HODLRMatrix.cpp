@@ -404,6 +404,11 @@ namespace strumpack {
       HODLR_set_I_option<scalar_t>(options_, "rank0", opts.rank_guess());
       HODLR_set_I_option<scalar_t>(options_, "less_adapt", opts.less_adapt()); // 0 or 1
       HODLR_set_I_option<scalar_t>(options_, "forwardN15flag", opts.BF_entry_n15()); // 0, 1, 2, 3
+      // forwardN15flag 3 (tree-based adaptive sampling) runs with pattern
+      // computation 1, and ButterflyPACK only asserts that in debug builds,
+      // so a Release run would silently sample with the default pat_comp 3
+      if (opts.BF_entry_n15() == 3)
+        HODLR_set_I_option<scalar_t>(options_, "pat_comp", 1);
       HODLR_set_I_option<scalar_t>(options_, "cpp", 1);
       HODLR_set_D_option<scalar_t>(options_, "sample_para", opts.BF_sampling_parameter());
       HODLR_set_D_option<scalar_t>(options_, "sample_para_outer", opts.BF_sampling_parameter());
