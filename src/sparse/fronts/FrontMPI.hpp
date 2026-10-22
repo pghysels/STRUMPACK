@@ -36,6 +36,27 @@
 
 namespace strumpack {
 
+  // Where extract_2d spends its time, this process, summed over every call
+  // (all fronts, all blocks).  children: the subtrees' get_submatrix_2d
+  // (a compressed child serves its F22 there); allreduce: the grid-id
+  // all-reduce, the first collective over the whole front communicator, so
+  // ranks arriving unevenly pool their wait here; sparse: extracting the
+  // sparse matrix's entries; pack/a2a/unpack: the redistribution around them.
+  struct Extract2dProfile {
+    double children = 0, allreduce = 0, sparse = 0, pack = 0,
+      a2a = 0, unpack = 0;
+    double calls = 0;
+    // inside a compressed child's extract_CB_sub_matrix_2d: mapping the
+    // parent's indices into the update set and making the blocks; serving
+    // the blocks from the child's F22 (extract_elements, the H2 wrapper
+    // and its scatter included); the repack and all-to-all around it
+    double cb_find = 0, cb_extract = 0, cb_repack = 0, cb_route = 0;
+  };
+  inline Extract2dProfile& extract2d_profile() {
+    static Extract2dProfile p;
+    return p;
+  }
+
   template<typename scalar_t,typename integer_t> class FrontBLRMPI;
   namespace BLR {
     template<typename scalar_t> class BLRMatrixMPI;

@@ -174,6 +174,19 @@ namespace strumpack {
       z_c_bpack_set_I_option(&options, opt.c_str(), v);
     }
 
+    template<> void HODLR_get_extraction_profile<float>(double* vals) {
+      s_c_bpack_get_extraction_profile(vals);
+    }
+    template<> void HODLR_get_extraction_profile<double>(double* vals) {
+      d_c_bpack_get_extraction_profile(vals);
+    }
+    template<> void HODLR_get_extraction_profile<std::complex<float>>(double* vals) {
+      c_c_bpack_get_extraction_profile(vals);
+    }
+    template<> void HODLR_get_extraction_profile<std::complex<double>>(double* vals) {
+      z_c_bpack_get_extraction_profile(vals);
+    }
+
     template<> double BPACK_get_stat<float>
     (F2Cptr stats, const std::string& name) {
       double val;

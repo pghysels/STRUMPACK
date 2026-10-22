@@ -28,6 +28,7 @@
  */
 
 #include "FrontHODLR.hpp"
+#include "HODLR/HODLRWrapper.hpp"
 #include "ExtendAdd.hpp"
 
 namespace strumpack {
@@ -497,6 +498,20 @@ namespace strumpack {
            << " , F11 factor= " << step_time_[1] << " , F12= " << step_time_[2]
            << " , F21= " << step_time_[3] << " , Schur= " << step_time_[4]
            << " , F22= " << step_time_[5] << " sec\n";
+        os << "#   - HODLR front F22 entries: sparse+CB= " << step_time_[6]
+           << " , Schur= " << step_time_[7] << " sec\n";
+        if (etree_level == 0) {
+          double xp[12];
+          HODLR::HODLR_get_extraction_profile<scalar_t>(xp);
+          const char* nm[8] = {"resolve", "tasks", "vectors up",
+                               "column side", "compute", "pack",
+                               "route", "unpack"};
+          os << "#   - compressed-child extraction profile, all fronts (sec):\n";
+          for (int x=0; x<8; x++)
+            os << "#        " << nm[x] << "= " << xp[x] << "\n";
+          os << "#        route MPI= " << xp[8] << " , entries= " << xp[9]
+             << " , bytes routed= " << xp[10] << " , calls= " << xp[11] << "\n";
+        }
         std::cout << os.str() << std::flush;
       }
 #if defined(STRUMPACK_COUNT_FLOPS)
@@ -728,8 +743,12 @@ namespace strumpack {
           for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[i];
           for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[j];
 #endif
+          double t0 = MPI_Wtime();
           element_extraction(A, I, J, B, task_depth, true);
+          double t1 = MPI_Wtime();
+          step_time_[6] += t1 - t0;
           if (!schur_added) Schur.extract_add_elements(e, B);
+          step_time_[7] += MPI_Wtime() - t1;
         };
       TIMER_TIME(TaskType::HSS_COMPRESS, 0, t_f22_compress);
       F22_->compress(extract_F22);

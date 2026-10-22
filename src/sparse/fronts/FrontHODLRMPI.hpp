@@ -121,7 +121,10 @@ namespace strumpack {
     bool F22_gpu_ = false;  // F22 built by the GPU HODLR
     // seconds spent by compress_extraction in the compression of F11,
     // its factorization, F12, F21, the Schur update and F22
-    double step_time_[6] = {0., 0., 0., 0., 0., 0.};
+    // 0-5: F11 compress/factor, F12, F21, Schur, F22; 6-7: the parts of
+    // the F22 entry callback (sparse + children's blocks; the Schur's
+    // entries), so F22 minus them is the H2's own compression work
+    double step_time_[8] = {0., 0., 0., 0., 0., 0., 0., 0.};
     structured::ClusterTree sep_tree_;
 #if defined(STRUMPACK_PERMUTE_CB)
     std::vector<integer_t> CB_perm_, CB_iperm_;

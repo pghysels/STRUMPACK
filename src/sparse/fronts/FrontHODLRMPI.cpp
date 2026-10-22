@@ -28,6 +28,7 @@
  */
 #include "StrumpackParameters.hpp"
 #include "FrontHODLRMPI.hpp"
+#include "HODLR/HODLRWrapper.hpp"
 #include "FrontHODLR.hpp"
 #include "FrontBLRMPI.hpp"
 #include "ExtendAdd.hpp"
@@ -171,6 +172,13 @@ namespace strumpack {
   (const VecVec_t& I, const VecVec_t& J, std::vector<DistM_t>& B) const {
     if (Comm().is_null() || !dim_upd()) return;
     // TIMER_TIME(TaskType::HSS_EXTRACT_SCHUR, 3, t_ex_schur);
+    auto& xp = extract2d_profile();
+    double t_xp = MPI_Wtime();
+    auto xlap = [&](double& into) {
+      const double now = MPI_Wtime();
+      into += now - t_xp;
+      t_xp = now;
+    };
     auto nB = I.size();
     std::vector<std::vector<std::size_t>> lI(nB), lJ(nB), oI(nB), oJ(nB);
     std::vector<DistM_t> Bloc(nB);
@@ -185,20 +193,24 @@ namespace strumpack {
 #endif
       Bloc[i] = DistM_t(grid(), lI[i].size(), lJ[i].size());
     }
+    xlap(xp.cb_find);
     {
       TIMER_TIME(TaskType::EXTRACT_ELEMS, 2, t_a2a);
       F22_->extract_elements(lI, lJ, Bloc);
     }
+    xlap(xp.cb_extract);
     std::vector<std::vector<scalar_t>> sbuf(this->P());
     for (std::size_t i=0; i<nB; i++)
       ExtendAdd<scalar_t,integer_t>::extend_copy_to_buffers
         (Bloc[i], oI[i], oJ[i], B[i], sbuf);
     std::vector<scalar_t,NoInit<scalar_t>> rbuf;
     std::vector<scalar_t*> pbuf;
+    xlap(xp.cb_repack);
     {
       TIMER_TIME(TaskType::GET_SUBMATRIX_2D_A2A, 2, t_a2a);
       Comm().all_to_all_v(sbuf, rbuf, pbuf);
     }
+    xlap(xp.cb_route);
     for (std::size_t i=0; i<nB; i++)
       ExtendAdd<scalar_t,integer_t>::extend_copy_from_buffers
         (B[i], oI[i], oJ[i], Bloc[i], pbuf);
@@ -266,9 +278,28 @@ namespace strumpack {
         F22nnzH = F22_->get_stat("Mem_Fill") * perbyte;
       } else F22nnzH = 0.;
       Comm().reduce(tmp, 5, MPI_SUM);
-      double steps[6];
-      std::copy(step_time_, step_time_+6, steps);
-      Comm().reduce(steps, 6, MPI_MAX);
+      double steps[8];
+      std::copy(step_time_, step_time_+8, steps);
+      Comm().reduce(steps, 8, MPI_MAX);
+      // the process-wide profile of serving entries out of compressed H2
+      // F22s, read at the root front, after which nothing extracts anymore
+      double xsum[12] = {0.}, xmax[12] = {0.};
+      double esum[11] = {0.}, emax[11] = {0.};
+      if (etree_level == 0) {
+        HODLR::HODLR_get_extraction_profile<scalar_t>(xsum);
+        std::copy(xsum, xsum+12, xmax);
+        Comm().reduce(xsum, 12, MPI_SUM);
+        Comm().reduce(xmax, 12, MPI_MAX);
+        auto& ep = extract2d_profile();
+        esum[0] = ep.children; esum[1] = ep.allreduce; esum[2] = ep.sparse;
+        esum[3] = ep.pack; esum[4] = ep.a2a; esum[5] = ep.unpack;
+        esum[6] = ep.calls;
+        esum[7] = ep.cb_find; esum[8] = ep.cb_extract;
+        esum[9] = ep.cb_repack; esum[10] = ep.cb_route;
+        std::copy(esum, esum+11, emax);
+        Comm().reduce(esum, 11, MPI_SUM);
+        Comm().reduce(emax, 11, MPI_MAX);
+      }
       if (Comm().is_root()) {
         std::cout << "#   - HODLRMPI front: Nsep= " << dim_sep()
                   << " , Nupd= " << dim_upd()
@@ -290,6 +321,36 @@ namespace strumpack {
              << steps[0] << " , F11 factor= " << steps[1] << " , F12= " << steps[2]
              << " , F21= " << steps[3] << " , Schur= " << steps[4]
              << " , F22= " << steps[5] << " sec\n";
+          os << "#   - HODLRMPI front F22 entries (max over ranks): sparse+CB= "
+             << steps[6] << " , Schur= " << steps[7] << " sec\n";
+          if (etree_level == 0) {
+            const char* nm[8] = {"resolve", "tasks", "vectors up",
+                                 "column side", "compute", "pack",
+                                 "route", "unpack"};
+            os << "#   - compressed-child extraction profile, all fronts"
+               << " (sum over ranks / max per rank, sec):\n";
+            for (int x=0; x<8; x++)
+              os << "#        " << nm[x] << "= " << xsum[x]
+                 << " / " << xmax[x] << "\n";
+            os << "#        route MPI= " << xsum[8] << " / " << xmax[8]
+               << " , entries= " << xsum[9] << " , bytes routed= " << xsum[10]
+               << " , calls= " << xsum[11] << "\n";
+            const char* en[6] = {"children", "allreduce", "sparse",
+                                 "pack", "a2a", "unpack"};
+            os << "#   - extract_2d profile, all fronts"
+               << " (sum over ranks / max per rank, sec):\n";
+            for (int x=0; x<6; x++)
+              os << "#        " << en[x] << "= " << esum[x]
+                 << " / " << emax[x] << "\n";
+            os << "#        calls= " << esum[6] << "\n";
+            os << "#   - of children, the compressed-child CB path"
+               << " (sum / max, sec):\n"
+               << "#        find+make blocks= " << esum[7] << " / " << emax[7]
+               << "\n#        serve F22= " << esum[8] << " / " << emax[8]
+               << "\n#        repack= " << esum[9] << " / " << emax[9]
+               << "\n#        a2a= " << esum[10] << " / " << emax[10]
+               << "\n";
+          }
           std::cout << os.str() << std::flush;
         }
 #if defined(STRUMPACK_COUNT_FLOPS)
@@ -422,9 +483,13 @@ namespace strumpack {
           for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[i];
           for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[j];
 #endif
+          double t0 = MPI_Wtime();
           this->extract_2d(A, I, J, B, true);
+          double t1 = MPI_Wtime();
+          step_time_[6] += t1 - t0;
           TIMER_TIME(TaskType::HSS_EXTRACT_SCHUR, 3, t_ex_schur);
           if (!schur_added) Schur.extract_add_elements(e, B);
+          step_time_[7] += MPI_Wtime() - t1;
         };
       TIMER_TIME(TaskType::HSS_COMPRESS_22, 0, t_f22_compress);
       // int bsize = std::min(64.0,ceil(Schur.get_stat("Rank_max")/2.0));

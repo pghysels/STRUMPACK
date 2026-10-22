@@ -152,6 +152,13 @@ namespace strumpack {
       int* rowids, int* colids, int* pgids, int* Npmap, int* pmaps,
       C2Fptr elems), C2Fptr fdata);
 
+    /**
+     * The process-wide profile of serving entries out of compressed H2s
+     * (ButterflyPACK's batched extraction): 8 step seconds, route-MPI
+     * seconds, entries computed, bytes routed, calls.  Local, not collective.
+     */
+    template<typename scalar_t> void HODLR_get_extraction_profile(double* vals);
+
     template<typename scalar_t> void HODLR_extract_elements
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
      F2Cptr& ptree, int Ninter, int Nallrows, int Nallcols,

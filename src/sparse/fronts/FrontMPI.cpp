@@ -56,11 +56,20 @@ namespace strumpack {
   (const SpMat_t& A, const VecVec_t& I, const VecVec_t& J,
    std::vector<DistMW_t>& B, bool skip_sparse) const {
     TIMER_TIME(TaskType::EXTRACT_2D, 1, t_ex);
+    auto& xp = extract2d_profile();
+    xp.calls += 1;
+    double t_xp = MPI_Wtime();
+    auto xlap = [&](double& into) {
+      const double now = MPI_Wtime();
+      into += now - t_xp;
+      t_xp = now;
+    };
     int rank = Comm().rank(), nprocs = P();
     std::vector<DistM_t> Bl, Br;
     std::vector<DenseM_t> Blseq, Brseq;
     if (visit(lchild_)) lchild_->get_submatrix_2d(I, J, Bl, Blseq);
     if (visit(rchild_)) rchild_->get_submatrix_2d(I, J, Br, Brseq);
+    xlap(xp.children);
     std::vector<int> bgrid(3*I.size(), -1);
     for (std::size_t i=0; i<I.size(); i++)
       if (B[i].grid() && B[i].prow() == 0 && B[i].pcol() == 0) {
@@ -69,6 +78,7 @@ namespace strumpack {
         bgrid[3*i+2] = B[i].npcols();
       }
     Comm().all_reduce(bgrid.data(), bgrid.size(), MPI_MAX);
+    xlap(xp.allreduce);
     std::vector<std::vector<scalar_t>> sbuf(nprocs);
     std::size_t ssize = 0;
     for (std::size_t i=0; i<I.size(); i++)
@@ -79,8 +89,10 @@ namespace strumpack {
     for (std::size_t i=0; i<I.size(); i++) {
       if (!skip_sparse) {
         TIMER_TIME(TaskType::EXTRACT_SEP_2D, 2, t_ex_sep);
+        xlap(xp.pack);
         DistM_t tmp(grid(), I[i].size(), J[i].size());
         A.extract_separator_2d(this->sep_end_, I[i], J[i], tmp);
+        xlap(xp.sparse);
         subgrid_copy_to_buffers
           (tmp, B[i], bgrid[3*i], bgrid[3*i+1], bgrid[3*i+2], sbuf);
       }
@@ -103,10 +115,12 @@ namespace strumpack {
     }
     std::vector<scalar_t,NoInit<scalar_t>> rbuf;
     std::vector<scalar_t*> pbuf;
+    xlap(xp.pack);
     {
       TIMER_TIME(TaskType::EXTRACT_2D_A2A, 1, t_a2a);
       Comm().all_to_all_v(sbuf, rbuf, pbuf);
     }
+    xlap(xp.a2a);
     BLACSGrid *gl = nullptr, *gr = nullptr;
     if (lchild_) gl = lchild_->grid();
     if (rchild_) gr = rchild_->grid();
@@ -118,6 +132,7 @@ namespace strumpack {
       if (lchild_) subgrid_add_from_buffers(gl, ml, B[i], pbuf);
       if (rchild_) subgrid_add_from_buffers(gr, mr, B[i], pbuf);
     }
+    xlap(xp.unpack);
   }
 
   template<typename scalar_t,typename integer_t> void
