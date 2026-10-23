@@ -199,10 +199,55 @@ namespace strumpack {
       F22_->extract_elements(lI, lJ, Bloc);
     }
     xlap(xp.cb_extract);
-    std::vector<std::vector<scalar_t>> sbuf(this->P());
-    for (std::size_t i=0; i<nB; i++)
-      ExtendAdd<scalar_t,integer_t>::extend_copy_to_buffers
-        (Bloc[i], oI[i], oJ[i], B[i], sbuf);
+    // The repack, batched over the call's blocks: per block,
+    // extend_copy_to_buffers allocates destination maps and a count vector
+    // and sweeps a reserve over the ranks, and the collective rounds hand
+    // over millions of small blocks, so those overheads measured 1057
+    // rank-seconds at 200^3 against 12 for serving the entries themselves.
+    // One scratch allocation, one count pass, one reserve; the
+    // per-destination order (blocks in order, column major within one) is
+    // the same, so the receiving side is unchanged.
+    const int nP = this->P();
+    std::vector<std::vector<scalar_t>> sbuf(nP);
+    {
+      const auto MB = DistM_t::default_MB;
+      std::size_t ndest = 0;
+      for (std::size_t i=0; i<nB; i++) {
+        const auto& F = Bloc[i];
+        if (F.active() && F.lrows() && F.lcols())
+          ndest += F.lrows() + F.lcols();
+      }
+      std::vector<int> dest(ndest);
+      std::vector<std::size_t> cnt(nP);
+      std::size_t at = 0;
+      for (std::size_t i=0; i<nB; i++) {
+        const auto& F = Bloc[i];
+        if (!(F.active() && F.lrows() && F.lcols())) continue;
+        const int lr = F.lrows(), lc = F.lcols();
+        int *destr = dest.data() + at, *destc = destr + lr;
+        at += lr + lc;
+        const int prows = B[i].nprows(), pcols = B[i].npcols();
+        for (int r=0; r<lr; r++)
+          destr[r] = (oI[i][F.rowl2g_fixed(r)] / MB) % prows;
+        for (int c=0; c<lc; c++)
+          destc[c] = ((oJ[i][F.coll2g_fixed(c)] / MB) % pcols) * prows;
+        for (int c=0; c<lc; c++)
+          for (int r=0; r<lr; r++)
+            cnt[destr[r]+destc[c]]++;
+      }
+      for (int p=0; p<nP; p++) sbuf[p].reserve(cnt[p]);
+      at = 0;
+      for (std::size_t i=0; i<nB; i++) {
+        const auto& F = Bloc[i];
+        if (!(F.active() && F.lrows() && F.lcols())) continue;
+        const int lr = F.lrows(), lc = F.lcols();
+        const int *destr = dest.data() + at, *destc = destr + lr;
+        at += lr + lc;
+        for (int c=0; c<lc; c++)
+          for (int r=0; r<lr; r++)
+            sbuf[destr[r]+destc[c]].push_back(F(r,c));
+      }
+    }
     std::vector<scalar_t,NoInit<scalar_t>> rbuf;
     std::vector<scalar_t*> pbuf;
     xlap(xp.cb_repack);

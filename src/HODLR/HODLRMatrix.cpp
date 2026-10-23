@@ -855,29 +855,41 @@ namespace strumpack {
         (ho_bf_, options_, msh_, stats_, ptree_, Ninter,
          total_rows, total_cols, total_dat, allrows, allcols,
          alldat_loc.get(), rowidx, colidx, pgids, P, pmaps);
+      // the destination of a row or column once per block, not the
+      // block-cyclic arithmetic once per entry
       std::vector<std::vector<scalar_t>> sbuf(P);
+      std::size_t ndest = 0;
+      for (int k=0; k<Ninter; k++)
+        if (pgids[k] == rank) ndest += rowidx[k] + colidx[k];
+      std::vector<int> dst(ndest);
       {
         std::vector<std::size_t> cnt(P, 0);
+        std::size_t at = 0;
         for (int k=0; k<Ninter; k++) {
           if (pgids[k] != rank) continue;
           const int m = rowidx[k], n = colidx[k];
-          for (int j=0; j<n; j++) {
-            const int destc = B[k].colg2p(j) * prows;
-            for (int i=0; i<m; i++) cnt[B[k].rowg2p(i) + destc]++;
-          }
+          int *dr = dst.data() + at, *dc = dr + m;
+          at += m + n;
+          for (int i=0; i<m; i++) dr[i] = B[k].rowg2p(i);
+          for (int j=0; j<n; j++) dc[j] = B[k].colg2p(j) * prows;
+          for (int j=0; j<n; j++)
+            for (int i=0; i<m; i++) cnt[dr[i] + dc[j]]++;
         }
         for (int p=0; p<P; p++) sbuf[p].reserve(cnt[p]);
       }
       auto ptr = alldat_loc.get();
-      for (int k=0; k<Ninter; k++) {
-        if (pgids[k] != rank) continue;
-        const int m = rowidx[k], n = colidx[k];
-        for (int j=0; j<n; j++) {
-          const int destc = B[k].colg2p(j) * prows;
-          for (int i=0; i<m; i++)
-            sbuf[B[k].rowg2p(i) + destc].push_back(ptr[i + std::size_t(j)*m]);
+      {
+        std::size_t at = 0;
+        for (int k=0; k<Ninter; k++) {
+          if (pgids[k] != rank) continue;
+          const int m = rowidx[k], n = colidx[k];
+          const int *dr = dst.data() + at, *dc = dr + m;
+          at += m + n;
+          for (int j=0; j<n; j++)
+            for (int i=0; i<m; i++)
+              sbuf[dr[i] + dc[j]].push_back(ptr[i + std::size_t(j)*m]);
+          ptr += std::size_t(m) * n;
         }
-        ptr += std::size_t(m) * n;
       }
       std::vector<scalar_t> rbuf;
       std::vector<scalar_t*> pbuf;
