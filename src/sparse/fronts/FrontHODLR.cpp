@@ -33,6 +33,10 @@
 
 namespace strumpack {
 
+    static constexpr const char* kSchurBfStats[9] =
+      {"Time_Fill", "Time_Entry", "Time_Entry_Traverse", "Time_Entry_BF", "Time_Entry_Comm", "Time_C_Extract", "Time_C_Mult", "Time_Extract_Gemm", "Cnt_Extract_Gemm"};
+
+
   template<typename scalar_t,typename integer_t>
   FrontHODLR<scalar_t,integer_t>::FrontHODLR
   (integer_t sep, integer_t sep_begin, integer_t sep_end,
@@ -500,6 +504,19 @@ namespace strumpack {
            << " , F22= " << step_time_[5] << " sec\n";
         os << "#   - HODLR front F22 entries: sparse+CB= " << step_time_[6]
            << " , Schur= " << step_time_[7] << " sec\n";
+        {
+          const char* bn[9] = {"fill", "entry", "entry_traverse", "entry_BF", "entry_comm", "C_extract", "C_mult", "gemm_time", "gemm_cnt"};
+          for (int w=0; w<3; w++) {
+            const char* wh[3] = {"F12", "F21", "S"};
+            os << "#        " << wh[w] << " butterfly:";
+            for (int q=0; q<9; q++) {
+              double v = w==0 ? F12_.get_stat(kSchurBfStats[q])
+                : (w==1 ? F21_.get_stat(kSchurBfStats[q]) : schur_bf_[q]);
+              os << " " << bn[q] << "= " << v;
+            }
+            os << "\n";
+          }
+        }
         if (etree_level == 0) {
           double xp[12];
           HODLR::HODLR_get_extraction_profile<scalar_t>(xp);
@@ -636,6 +653,7 @@ namespace strumpack {
     }
   }
 
+
   template<typename scalar_t,typename integer_t> void
   FrontHODLR<scalar_t,integer_t>::compress_extraction
   (const SpMat_t& A, const Opts_t& opts, int task_depth) {
@@ -748,12 +766,16 @@ namespace strumpack {
           double t1 = MPI_Wtime();
           step_time_[6] += t1 - t0;
           if (!schur_added) Schur.extract_add_elements(e, B);
+          schur_xflops_ += Schur.get_stat("Flop_C_Extract");
           step_time_[7] += MPI_Wtime() - t1;
         };
       TIMER_TIME(TaskType::HSS_COMPRESS, 0, t_f22_compress);
       F22_->compress(extract_F22);
       if (schur_added) F22_->clear_entry_addend();
       step_time_[5] = lap();
+      for (int q=0; q<9; q++)
+        schur_bf_[q] = Schur.get_stat(kSchurBfStats[q]);
+
       compress_flops_F22();
     }
   }

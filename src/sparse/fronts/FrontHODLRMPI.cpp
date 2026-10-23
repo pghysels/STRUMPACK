@@ -36,6 +36,10 @@
 
 namespace strumpack {
 
+    static constexpr const char* kSchurBfStats[9] =
+      {"Time_Fill", "Time_Entry", "Time_Entry_Traverse", "Time_Entry_BF", "Time_Entry_Comm", "Time_C_Extract", "Time_C_Mult", "Time_Extract_Gemm", "Cnt_Extract_Gemm"};
+
+
   template<typename scalar_t,typename integer_t>
   FrontHODLRMPI<scalar_t,integer_t>::FrontHODLRMPI
   (integer_t sep, integer_t sep_begin, integer_t sep_end,
@@ -330,6 +334,18 @@ namespace strumpack {
       // F22s, read at the root front, after which nothing extracts anymore
       double xsum[12] = {0.}, xmax[12] = {0.};
       double esum[11] = {0.}, emax[11] = {0.};
+      // the butterfly blocks' own timers: F12, F21 and the Schur, 7 each
+      double bsum[27], bmax[27];
+      for (int q=0; q<9; q++) {
+        bsum[q]    = F12_.get_stat(kSchurBfStats[q]);
+        bsum[9+q]  = F21_.get_stat(kSchurBfStats[q]);
+        bsum[18+q] = schur_bf_[q];
+      }
+      double xfl[1] = {schur_xflops_};
+      std::copy(bsum, bsum+27, bmax);
+      Comm().reduce(bsum, 27, MPI_SUM);
+      Comm().reduce(bmax, 27, MPI_MAX);
+      Comm().reduce(xfl, 1, MPI_SUM);
       if (etree_level == 0) {
         HODLR::HODLR_get_extraction_profile<scalar_t>(xsum);
         std::copy(xsum, xsum+12, xmax);
@@ -368,6 +384,20 @@ namespace strumpack {
              << " , F22= " << steps[5] << " sec\n";
           os << "#   - HODLRMPI front F22 entries (max over ranks): sparse+CB= "
              << steps[6] << " , Schur= " << steps[7] << " sec\n";
+          {
+            const char* bn[9] = {"fill", "entry", "entry_traverse", "entry_BF", "entry_comm", "C_extract", "C_mult", "gemm_time", "gemm_cnt"};
+            const char* wh[3] = {"F12", "F21", "S"};
+            for (int w=0; w<3; w++) {
+              os << "#        " << wh[w] << " butterfly (sum/max):";
+              for (int q=0; q<9; q++)
+                os << " " << bn[q] << "= " << bsum[9*w+q]
+                   << "/" << bmax[9*w+q];
+              os << "\n";
+            }
+            os << "#        S serving flops= " << xfl[0]
+               << " , F12 fill flops= " << F12_.get_stat("Flop_Fill")
+               << " , F21 fill flops= " << F21_.get_stat("Flop_Fill") << "\n";
+          }
           if (etree_level == 0) {
             const char* nm[8] = {"resolve", "tasks", "vectors up",
                                  "column side", "compute", "pack",
@@ -411,6 +441,7 @@ namespace strumpack {
     if (rchild_) rchild_->release_work_memory();
     return err_code;
   }
+
 
   template<typename scalar_t,typename integer_t> void
   FrontHODLRMPI<scalar_t,integer_t>::compress_extraction
@@ -534,6 +565,7 @@ namespace strumpack {
           step_time_[6] += t1 - t0;
           TIMER_TIME(TaskType::HSS_EXTRACT_SCHUR, 3, t_ex_schur);
           if (!schur_added) Schur.extract_add_elements(e, B);
+          schur_xflops_ += Schur.get_stat("Flop_C_Extract");
           step_time_[7] += MPI_Wtime() - t1;
         };
       TIMER_TIME(TaskType::HSS_COMPRESS_22, 0, t_f22_compress);
@@ -542,6 +574,9 @@ namespace strumpack {
       F22_->compress(extract_F22);
       if (schur_added) F22_->clear_entry_addend();
       step_time_[5] = lap();
+      for (int q=0; q<9; q++)
+        schur_bf_[q] = Schur.get_stat(kSchurBfStats[q]);
+
       compress_flops_F22();
     }
   }

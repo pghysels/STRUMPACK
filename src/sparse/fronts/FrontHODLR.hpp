@@ -149,6 +149,16 @@ namespace strumpack {
     // the F22 entry callback (sparse + children's blocks; the Schur's
     // entries), so F22 minus them is the H2's own compression work
     double step_time_[8] = {0., 0., 0., 0., 0., 0., 0., 0.};
+    // the Schur butterfly's own timers, captured before it goes out of
+    // scope: construction, then the serving breakdown its
+    // extract_add_elements accumulates inside BF_ExtractElement
+    // (traverse = intersections mapped to blocks and sorted, BF = the
+    // butterfly entry evaluation, comm = the all-to-all)
+    double schur_bf_[9] = {0., 0., 0., 0., 0., 0., 0., 0., 0.};
+    // Flop_C_Extract is reset per call inside ButterflyPACK, so the
+    // Schur's serving flops are accumulated here, call by call
+    double schur_xflops_ = 0.;
+
     MPIComm commself_;
     structured::ClusterTree sep_tree_;
 #if defined(STRUMPACK_PERMUTE_CB)
