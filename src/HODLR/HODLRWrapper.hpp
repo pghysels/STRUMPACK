@@ -159,6 +159,32 @@ namespace strumpack {
      */
     template<typename scalar_t> void HODLR_get_extraction_profile(double* vals);
 
+    /**
+     * A butterfly matvec on device-resident vectors: Y = op(A) X with X and Y
+     * already in GPU memory, the factors and sweep plans held on the device
+     * between calls.  Returns false when the backend declines (no GPU, no room,
+     * or a case its sweep does not handle), and the caller uses its host path.
+     * Needed by the Schur sampling chain, which applies F12, F11's inverse and
+     * F21 in turn: with host intermediates each stage pays a transfer.
+     */
+    template<typename scalar_t> bool HODLR_bf_gpu_mult
+    (char op, const scalar_t* X, int ldX, scalar_t* Y, int ldY, int rhs,
+     F2Cptr bf, F2Cptr ptree, double* flops);
+
+    /** Release what a butterfly holds on the device; call before the block goes. */
+    template<typename scalar_t> void HODLR_bf_gpu_release(F2Cptr bf);
+
+    /**
+     * Device memory from the backend's own arena, in matrix entries.  The arena
+     * holds most of the device, so a separate allocation would compete with it;
+     * these let a caller keep intermediates on the GPU without that fight.
+     * `alloc` yields nullptr when there is no room.
+     */
+    template<typename scalar_t> scalar_t* HODLR_gpu_workspace_alloc(std::int64_t elements);
+    template<typename scalar_t> void HODLR_gpu_workspace_free(scalar_t* ptr);
+    template<typename scalar_t> void HODLR_gpu_workspace_copy
+    (scalar_t* device, scalar_t* host, std::int64_t elements, bool to_device);
+
     template<typename scalar_t> void HODLR_extract_elements
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
      F2Cptr& ptree, int Ninter, int Nallrows, int Nallcols,

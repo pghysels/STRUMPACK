@@ -187,6 +187,88 @@ namespace strumpack {
       z_c_bpack_get_extraction_profile(vals);
     }
 
+    // The butterfly device matvec.  Only the double precision libraries (d and
+    // z) have the butterfly GPU backend; single precision reports the decline
+    // so the caller keeps its host path.
+    template<> bool HODLR_bf_gpu_mult<float>
+    (char, const float*, int, float*, int, int, F2Cptr, F2Cptr, double* flops) {
+      if (flops) *flops = 0.0;
+      return false;
+    }
+    template<> bool HODLR_bf_gpu_mult<double>
+    (char op, const double* X, int ldX, double* Y, int ldY, int rhs,
+     F2Cptr bf, F2Cptr ptree, double* flops) {
+      int info = 1, nrhs = rhs, lx = ldX, ly = ldY;
+      double alpha = 1.0, beta = 0.0, fl = 0.0;
+      d_c_bf_gpu_mult(bf, ptree, &op, &nrhs, X, &lx, Y, &ly, &alpha, &beta, &fl, &info);
+      if (flops) *flops = fl;
+      return info == 0;
+    }
+    template<> bool HODLR_bf_gpu_mult<std::complex<float>>
+    (char, const std::complex<float>*, int, std::complex<float>*, int, int, F2Cptr, F2Cptr,
+     double* flops) {
+      if (flops) *flops = 0.0;
+      return false;
+    }
+    template<> bool HODLR_bf_gpu_mult<std::complex<double>>
+    (char op, const std::complex<double>* X, int ldX, std::complex<double>* Y, int ldY,
+     int rhs, F2Cptr bf, F2Cptr ptree, double* flops) {
+      int info = 1, nrhs = rhs, lx = ldX, ly = ldY;
+      std::complex<double> alpha = 1.0, beta = 0.0;
+      double fl = 0.0;
+      z_c_bf_gpu_mult(bf, ptree, &op, &nrhs, X, &lx, Y, &ly, &alpha, &beta, &fl, &info);
+      if (flops) *flops = fl;
+      return info == 0;
+    }
+
+    template<> void HODLR_bf_gpu_release<float>(F2Cptr bf) { s_c_bf_gpu_release(bf); }
+    template<> void HODLR_bf_gpu_release<double>(F2Cptr bf) { d_c_bf_gpu_release(bf); }
+    template<> void HODLR_bf_gpu_release<std::complex<float>>(F2Cptr bf) { c_c_bf_gpu_release(bf); }
+    template<> void HODLR_bf_gpu_release<std::complex<double>>(F2Cptr bf) { z_c_bf_gpu_release(bf); }
+
+    template<> float* HODLR_gpu_workspace_alloc<float>(std::int64_t n) {
+      void* p = nullptr; s_c_bpack_gpu_workspace_alloc(&n, &p);
+      return static_cast<float*>(p);
+    }
+    template<> double* HODLR_gpu_workspace_alloc<double>(std::int64_t n) {
+      void* p = nullptr; d_c_bpack_gpu_workspace_alloc(&n, &p);
+      return static_cast<double*>(p);
+    }
+    template<> std::complex<float>* HODLR_gpu_workspace_alloc<std::complex<float>>(std::int64_t n) {
+      void* p = nullptr; c_c_bpack_gpu_workspace_alloc(&n, &p);
+      return static_cast<std::complex<float>*>(p);
+    }
+    template<> std::complex<double>* HODLR_gpu_workspace_alloc<std::complex<double>>(std::int64_t n) {
+      void* p = nullptr; z_c_bpack_gpu_workspace_alloc(&n, &p);
+      return static_cast<std::complex<double>*>(p);
+    }
+
+    template<> void HODLR_gpu_workspace_free<float>(float* p) { s_c_bpack_gpu_workspace_free(p); }
+    template<> void HODLR_gpu_workspace_free<double>(double* p) { d_c_bpack_gpu_workspace_free(p); }
+    template<> void HODLR_gpu_workspace_free<std::complex<float>>(std::complex<float>* p) {
+      c_c_bpack_gpu_workspace_free(p);
+    }
+    template<> void HODLR_gpu_workspace_free<std::complex<double>>(std::complex<double>* p) {
+      z_c_bpack_gpu_workspace_free(p);
+    }
+
+    template<> void HODLR_gpu_workspace_copy<float>
+    (float* d, float* h, std::int64_t n, bool to_device) {
+      int t = to_device; s_c_bpack_gpu_workspace_copy(d, h, &n, &t);
+    }
+    template<> void HODLR_gpu_workspace_copy<double>
+    (double* d, double* h, std::int64_t n, bool to_device) {
+      int t = to_device; d_c_bpack_gpu_workspace_copy(d, h, &n, &t);
+    }
+    template<> void HODLR_gpu_workspace_copy<std::complex<float>>
+    (std::complex<float>* d, std::complex<float>* h, std::int64_t n, bool to_device) {
+      int t = to_device; c_c_bpack_gpu_workspace_copy(d, h, &n, &t);
+    }
+    template<> void HODLR_gpu_workspace_copy<std::complex<double>>
+    (std::complex<double>* d, std::complex<double>* h, std::int64_t n, bool to_device) {
+      int t = to_device; z_c_bpack_gpu_workspace_copy(d, h, &n, &t);
+    }
+
     template<> double BPACK_get_stat<float>
     (F2Cptr stats, const std::string& name) {
       double val;
