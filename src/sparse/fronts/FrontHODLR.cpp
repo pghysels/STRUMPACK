@@ -33,8 +33,9 @@
 
 namespace strumpack {
 
-    static constexpr const char* kSchurBfStats[9] =
-      {"Time_Fill", "Time_Entry", "Time_Entry_Traverse", "Time_Entry_BF", "Time_Entry_Comm", "Time_C_Extract", "Time_C_Mult", "Time_Extract_Gemm", "Cnt_Extract_Gemm"};
+
+    static constexpr const char* kSchurBfStats[16] =
+      {"Time_Fill", "Time_Entry", "Time_Entry_Traverse", "Time_Entry_BF", "Time_Entry_Comm", "Time_C_Extract", "Time_C_Mult", "Time_Extract_Gemm", "Cnt_Extract_Gemm", "Time_BF_MVP_Gemm_Leaf", "Time_BF_MVP_Gemm_Kernel", "Time_BF_MVP_Exchange", "Time_BF_MVP_All2All", "Time_BF_MVP_Other", "Flop_BF_MVP_Gemm_Leaf", "Flop_BF_MVP_Gemm_Kernel"};
 
 
   template<typename scalar_t,typename integer_t>
@@ -505,11 +506,11 @@ namespace strumpack {
         os << "#   - HODLR front F22 entries: sparse+CB= " << step_time_[6]
            << " , Schur= " << step_time_[7] << " sec\n";
         {
-          const char* bn[9] = {"fill", "entry", "entry_traverse", "entry_BF", "entry_comm", "C_extract", "C_mult", "gemm_time", "gemm_cnt"};
+          const char* bn[16] = {"fill", "entry", "entry_traverse", "entry_BF", "entry_comm", "C_extract", "C_mult", "gemm_time", "gemm_cnt", "mvp_leaf", "mvp_kern", "mvp_exch", "mvp_a2a", "mvp_other", "mvp_fl_leaf", "mvp_fl_kern"};
           for (int w=0; w<3; w++) {
             const char* wh[3] = {"F12", "F21", "S"};
             os << "#        " << wh[w] << " butterfly:";
-            for (int q=0; q<9; q++) {
+            for (int q=0; q<16; q++) {
               double v = w==0 ? F12_.get_stat(kSchurBfStats[q])
                 : (w==1 ? F21_.get_stat(kSchurBfStats[q]) : schur_bf_[q]);
               os << " " << bn[q] << "= " << v;
@@ -581,7 +582,6 @@ namespace strumpack {
            "reordering, and an application can set its own with "
            "SPOptions::set_coordinates");
       h11opts.set_format(7);
-      h11opts.set_use_gpu(0);
       std::vector<std::size_t> idx(dim_sep());
       for (integer_t i=0; i<dim_sep(); i++)
         idx[i] = std::size_t(sep_begin_) + i;
@@ -620,7 +620,6 @@ namespace strumpack {
           // entries are only served to the parent, never factored.
           auto h22opts = hopts;
           h22opts.set_format(7);
-          h22opts.set_use_gpu(0);
           h22opts.set_compression_only(true);
           std::vector<std::size_t> idx22(dim_upd());
           for (integer_t i=0; i<dim_upd(); i++)
@@ -723,6 +722,8 @@ namespace strumpack {
           if (a != scalar_t(1.))
             F12R.scale(a);
           long long int invf11_mult_flops = F11_.inv_mult(op, F12R, invF11F12R);
+          f11_inv_time_ += F11_.get_stat("Time_C_Mult");
+          f11_inv_calls_ += 1;
           if (b != scalar_t(0.)) {
             DenseM_t Stmp(S.rows(), S.cols());
             F2.mult(op, invF11F12R, Stmp);
@@ -773,7 +774,7 @@ namespace strumpack {
       F22_->compress(extract_F22);
       if (schur_added) F22_->clear_entry_addend();
       step_time_[5] = lap();
-      for (int q=0; q<9; q++)
+      for (int q=0; q<16; q++)
         schur_bf_[q] = Schur.get_stat(kSchurBfStats[q]);
 
       compress_flops_F22();
@@ -984,8 +985,9 @@ namespace strumpack {
         for (auto& lj : lJ[b]) lj = CB_perm_[lj];
       }
 #endif
-      Bloc[b] = DenseM_t(lI[b].size(), lJ[b].size());
     }
+    for (std::size_t b=0; b<nB; b++)
+      Bloc[b] = DenseM_t(lI[b].size(), lJ[b].size());
     F22_->extract_elements(lI, lJ, Bloc);
     for (std::size_t b=0; b<nB; b++) {
       for (std::size_t j=0; j<lJ[b].size(); j++)

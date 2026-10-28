@@ -154,10 +154,15 @@ namespace strumpack {
     // extract_add_elements accumulates inside BF_ExtractElement
     // (traverse = intersections mapped to blocks and sorted, BF = the
     // butterfly entry evaluation, comm = the all-to-all)
-    double schur_bf_[9] = {0., 0., 0., 0., 0., 0., 0., 0., 0.};
+    double schur_bf_[16] = {0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.};
     // Flop_C_Extract is reset per call inside ButterflyPACK, so the
     // Schur's serving flops are accumulated here, call by call
     double schur_xflops_ = 0.;
+    // F11's inverse inside sample_Schur: ButterflyPACK sets Time_C_Mult
+    // per call rather than accumulating, so it is summed here, to tell
+    // S's own randomized algebra from the inverse it samples through
+    double f11_inv_time_ = 0.;
+    double f11_inv_calls_ = 0.;
 
     MPIComm commself_;
     structured::ClusterTree sep_tree_;

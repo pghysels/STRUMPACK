@@ -36,8 +36,9 @@
 
 namespace strumpack {
 
-    static constexpr const char* kSchurBfStats[9] =
-      {"Time_Fill", "Time_Entry", "Time_Entry_Traverse", "Time_Entry_BF", "Time_Entry_Comm", "Time_C_Extract", "Time_C_Mult", "Time_Extract_Gemm", "Cnt_Extract_Gemm"};
+
+    static constexpr const char* kSchurBfStats[16] =
+      {"Time_Fill", "Time_Entry", "Time_Entry_Traverse", "Time_Entry_BF", "Time_Entry_Comm", "Time_C_Extract", "Time_C_Mult", "Time_Extract_Gemm", "Cnt_Extract_Gemm", "Time_BF_MVP_Gemm_Leaf", "Time_BF_MVP_Gemm_Kernel", "Time_BF_MVP_Exchange", "Time_BF_MVP_All2All", "Time_BF_MVP_Other", "Flop_BF_MVP_Gemm_Leaf", "Flop_BF_MVP_Gemm_Kernel"};
 
 
   template<typename scalar_t,typename integer_t>
@@ -335,17 +336,17 @@ namespace strumpack {
       double xsum[12] = {0.}, xmax[12] = {0.};
       double esum[11] = {0.}, emax[11] = {0.};
       // the butterfly blocks' own timers: F12, F21 and the Schur, 7 each
-      double bsum[27], bmax[27];
-      for (int q=0; q<9; q++) {
+      double bsum[48], bmax[48];
+      for (int q=0; q<16; q++) {
         bsum[q]    = F12_.get_stat(kSchurBfStats[q]);
-        bsum[9+q]  = F21_.get_stat(kSchurBfStats[q]);
-        bsum[18+q] = schur_bf_[q];
+        bsum[16+q]  = F21_.get_stat(kSchurBfStats[q]);
+        bsum[32+q] = schur_bf_[q];
       }
-      double xfl[1] = {schur_xflops_};
-      std::copy(bsum, bsum+27, bmax);
-      Comm().reduce(bsum, 27, MPI_SUM);
-      Comm().reduce(bmax, 27, MPI_MAX);
-      Comm().reduce(xfl, 1, MPI_SUM);
+      double xfl[3] = {schur_xflops_, f11_inv_time_, f11_inv_calls_};
+      std::copy(bsum, bsum+48, bmax);
+      Comm().reduce(bsum, 48, MPI_SUM);
+      Comm().reduce(bmax, 48, MPI_MAX);
+      Comm().reduce(xfl, 3, MPI_SUM);
       if (etree_level == 0) {
         HODLR::HODLR_get_extraction_profile<scalar_t>(xsum);
         std::copy(xsum, xsum+12, xmax);
@@ -385,15 +386,17 @@ namespace strumpack {
           os << "#   - HODLRMPI front F22 entries (max over ranks): sparse+CB= "
              << steps[6] << " , Schur= " << steps[7] << " sec\n";
           {
-            const char* bn[9] = {"fill", "entry", "entry_traverse", "entry_BF", "entry_comm", "C_extract", "C_mult", "gemm_time", "gemm_cnt"};
+            const char* bn[16] = {"fill", "entry", "entry_traverse", "entry_BF", "entry_comm", "C_extract", "C_mult", "gemm_time", "gemm_cnt", "mvp_leaf", "mvp_kern", "mvp_exch", "mvp_a2a", "mvp_other", "mvp_fl_leaf", "mvp_fl_kern"};
             const char* wh[3] = {"F12", "F21", "S"};
             for (int w=0; w<3; w++) {
               os << "#        " << wh[w] << " butterfly (sum/max):";
-              for (int q=0; q<9; q++)
-                os << " " << bn[q] << "= " << bsum[9*w+q]
-                   << "/" << bmax[9*w+q];
+              for (int q=0; q<16; q++)
+                os << " " << bn[q] << "= " << bsum[16*w+q]
+                   << "/" << bmax[16*w+q];
               os << "\n";
             }
+            os << "#        F11 inverse in sample_Schur= " << xfl[1]
+               << " rank-s over " << xfl[2] << " calls\n";
             os << "#        S serving flops= " << xfl[0]
                << " , F12 fill flops= " << F12_.get_stat("Flop_Fill")
                << " , F21 fill flops= " << F21_.get_stat("Flop_Fill") << "\n";
@@ -518,6 +521,8 @@ namespace strumpack {
             F12R.scale(a);
           { TIMER_TIME(TaskType::F11INV_MULT, 3, t_f11invmult);
             invf11_mult_flops = F11_.inv_mult(op, F12R, invF11F12R);
+            f11_inv_time_ += F11_.get_stat("Time_C_Mult");
+            f11_inv_calls_ += 1;
           }
           if (b != scalar_t(0.)) {
             DenseM_t Stmp(S.rows(), S.cols());
@@ -574,7 +579,7 @@ namespace strumpack {
       F22_->compress(extract_F22);
       if (schur_added) F22_->clear_entry_addend();
       step_time_[5] = lap();
-      for (int q=0; q<9; q++)
+      for (int q=0; q<16; q++)
         schur_bf_[q] = Schur.get_stat(kSchurBfStats[q]);
 
       compress_flops_F22();
@@ -888,7 +893,6 @@ namespace strumpack {
            "reordering, and an application can set its own with "
            "SPOptions::set_coordinates");
       h11opts.set_format(7);
-      h11opts.set_use_gpu(0);
       std::vector<std::size_t> idx(dim_sep());
       for (integer_t i=0; i<dim_sep(); i++)
         idx[i] = std::size_t(sep_begin_) + i;
@@ -928,7 +932,6 @@ namespace strumpack {
           // entries are only served to the parent, never factored.
           auto h22opts = opts.HODLR_options();
           h22opts.set_format(7);
-          h22opts.set_use_gpu(0);
           h22opts.set_compression_only(true);
           std::vector<std::size_t> idx22(dim_upd());
           for (integer_t i=0; i<dim_upd(); i++)

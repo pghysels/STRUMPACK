@@ -128,7 +128,8 @@ int main(int argc, char* argv[]) {
                 << relerr << std::endl;
     }
   }
-  //TimerList::Finalize();
+  TimerList::Finalize();   // STRUMPACK_TASK_TIMERS is ON in this build: the
+                           // per-task table, summed and min/max over the ranks
   scalapack::Cblacs_exit(1);
   MPI_Finalize();
   return 0;
