@@ -33,6 +33,24 @@
 
 namespace strumpack {
 
+  // The ButterflyPACK option set this front's blocks are built from:
+  // the --h2_* family for an H2 front (--sp_compression h2), the
+  // --hodlr_* one for a HODLR or HODBF front.  The two are separate
+  // objects with separate defaults, so an H2 run never reads the
+  // HODLR options and the other way round.
+  template<typename scalar_t> const HODLR::HODLROptions<scalar_t>&
+  bpack_options(const SPOptions<scalar_t>& opts) {
+    return opts.compression() == CompressionType::H2
+      ? opts.H2_options() : opts.HODLR_options();
+  }
+
+  // The same, to modify on a copy of the options (a per-level
+  // tolerance, the GPU turned off inside an OpenMP task).
+  template<typename scalar_t> HODLR::HODLROptions<scalar_t>&
+  bpack_options(SPOptions<scalar_t>& opts) {
+    return opts.compression() == CompressionType::H2
+      ? opts.H2_options() : opts.HODLR_options();
+  }
 
     static constexpr const char* kSchurBfStats[16] =
       {"Time_Fill", "Time_Entry", "Time_Entry_Traverse", "Time_Entry_BF", "Time_Entry_Comm", "Time_C_Extract", "Time_C_Mult", "Time_Extract_Gemm", "Cnt_Extract_Gemm", "Time_BF_MVP_Gemm_Leaf", "Time_BF_MVP_Gemm_Kernel", "Time_BF_MVP_Exchange", "Time_BF_MVP_All2All", "Time_BF_MVP_Other", "Flop_BF_MVP_Gemm_Leaf", "Flop_BF_MVP_Gemm_Kernel"};
@@ -445,13 +463,13 @@ namespace strumpack {
     TaskTimer t("");
     if (opts.print_compressed_front_stats()) t.start();
     construct_hierarchy(A, opts, task_depth);
-    switch (opts.HODLR_options().compression_algorithm()) {
+    switch (bpack_options(opts).compression_algorithm()) {
     case HODLR::CompressionAlgorithm::RANDOM_SAMPLING:
       compress_sampling(A, opts, task_depth); break;
     case HODLR::CompressionAlgorithm::ELEMENT_EXTRACTION: {
       auto lopts = opts;
-      lopts.HODLR_options().set_rel_tol
-        (lopts.HODLR_options().rel_tol() / (etree_level+1));
+      bpack_options(lopts).set_rel_tol
+        (bpack_options(lopts).rel_tol() / (etree_level+1));
       compress_extraction(A, lopts, task_depth);
     } break;
     }
@@ -495,7 +513,7 @@ namespace strumpack {
                     / (float(dim_blk())*dim_blk()) * 100.)
                 << " %compression, time= " << time
                 << " sec" << std::endl;
-      if (opts.HODLR_options().compression_algorithm() ==
+      if (bpack_options(opts).compression_algorithm() ==
           HODLR::CompressionAlgorithm::ELEMENT_EXTRACTION) {
         std::ostringstream os;
         os << "#   - HODLR front: Nsep= " << dim_sep() << " Nupd= " << dim_upd()
@@ -558,7 +576,7 @@ namespace strumpack {
     // this front is factored in an OpenMP task of a dense ancestor
     // (task_depth > 0), concurrently with its sibling: the GPU HODLR
     // is not thread safe
-    auto hopts = opts.HODLR_options();
+    auto hopts = bpack_options(opts);
     if (task_depth) hopts.set_use_gpu(0);
     F22_gpu_ = hopts.use_gpu() > 0;
     // --sp_compression h2: F11 becomes an H2 (ButterflyPACK's format 7) and
@@ -593,7 +611,7 @@ namespace strumpack {
       F11_ = HODLR::HODLRMatrix<scalar_t>
         (commself_, sep_tree_, g, hopts);
     if (dim_upd()) {
-      if (opts.HODLR_options().compression_algorithm() ==
+      if (bpack_options(opts).compression_algorithm() ==
           HODLR::CompressionAlgorithm::ELEMENT_EXTRACTION) {
         TIMER_TIME(TaskType::EXTRACT_GRAPH, 0, t_graph_22);
         auto gCB = A.extract_graph_CB(opts.separator_ordering_level(), this->upd());
@@ -605,14 +623,14 @@ namespace strumpack {
         CB_perm_.resize(dim_upd());
         CB_iperm_.resize(dim_upd());
         auto CB_tree = gCB.recursive_bisection
-          (opts.HODLR_options().leaf_size(), 0,
+          (bpack_options(opts).leaf_size(), 0,
            CB_perm_.data(), CB_iperm_.data(), 0, 0, gCB.size());
         gCB.permute(CB_perm_.data(), CB_iperm_.data());
         g12.permute_cols(CB_perm_.data());
         g21.permute_rows(CB_iperm_.data());
 #else
         structured::ClusterTree CB_tree(dim_upd());
-        CB_tree.refine(opts.HODLR_options().leaf_size());
+        CB_tree.refine(bpack_options(opts).leaf_size());
 #endif
         TIMER_STOP(t_graph_22);
         if (h2) {
@@ -633,16 +651,16 @@ namespace strumpack {
           F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
             (new HODLR::HODLRMatrix<scalar_t>
              (commself_, CB_tree, gCB, hopts));
-        auto knn = opts.HODLR_options().knn_lrbf();
+        auto knn = bpack_options(opts).knn_lrbf();
         auto nns12 = HODLR::get_odiag_neighbors(knn, g12, g, gCB);
         auto nns21 = HODLR::get_odiag_neighbors(knn, g21, gCB, g);
         F12_ = HODLR::ButterflyMatrix<scalar_t>
-          (F11_, *F22_, nns12, nns21, opts.HODLR_options());
+          (F11_, *F22_, nns12, nns21, bpack_options(opts));
         F21_ = HODLR::ButterflyMatrix<scalar_t>
-          (*F22_, F11_, nns21, nns12, opts.HODLR_options());
+          (*F22_, F11_, nns21, nns12, bpack_options(opts));
       } else {
         structured::ClusterTree CB_tree(dim_upd());
-        CB_tree.refine(opts.HODLR_options().leaf_size());
+        CB_tree.refine(bpack_options(opts).leaf_size());
         F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
           (new HODLR::HODLRMatrix<scalar_t>
            (commself_, CB_tree, hopts));
@@ -743,7 +761,7 @@ namespace strumpack {
       // at 200^3, and no tolerance reaches it.  The sampled Schur reaches the
       // inverse through HODLRMatrix::inv_mult, which permutes into the tree's
       // order; it is both right and faster, so an H2 always takes it.
-      bool lr = opts.HODLR_options().butterfly_levels() == 0 &&
+      bool lr = bpack_options(opts).butterfly_levels() == 0 &&
         opts.compression() != CompressionType::H2;
       bool schur_added = lr && F22_gpu_;
       if (lr) {
@@ -1119,7 +1137,7 @@ namespace strumpack {
     auto g = A.extract_graph
       (opts.separator_ordering_level(), sep_begin_, sep_end_);
     sep_tree_ = g.recursive_bisection
-      (opts.HODLR_options().leaf_size(), 0,
+      (bpack_options(opts).leaf_size(), 0,
        sorder+sep_begin_, nullptr, 0, 0, dim_sep());
     std::vector<integer_t> siorder(dim_sep());
     for (integer_t i=sep_begin_; i<sep_end_; i++)

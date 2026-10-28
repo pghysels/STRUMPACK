@@ -93,6 +93,25 @@ using namespace strumpack;
 #define REZ(x) reinterpret_cast<std::complex<double>*>(x)
 #define CREZ(x) reinterpret_cast<const std::complex<double>*>(x)
 
+
+// STRUMPACK_set_compression and STRUMPACK_compression cast between
+// STRUMPACK_COMPRESSION_TYPE and CompressionType, as the other four
+// enumeration pairs in this file do, so the two orders must agree value by
+// value.  They did not once: CompressionType::H2 was inserted in the middle
+// while the C enumeration kept its old order, which silently turned a C or
+// Fortran caller's STRUMPACK_BLR_HODLR into an H2 (and shifted
+// ZFP_BLR_HODLR, LOSSLESS and LOSSY by one).  These assertions make that
+// drift a compile error instead.
+static_assert(static_cast<int>(CompressionType::NONE)   == STRUMPACK_NONE,   "compression enums out of step");
+static_assert(static_cast<int>(CompressionType::HSS)    == STRUMPACK_HSS,    "compression enums out of step");
+static_assert(static_cast<int>(CompressionType::BLR)    == STRUMPACK_BLR,    "compression enums out of step");
+static_assert(static_cast<int>(CompressionType::HODLR)  == STRUMPACK_HODLR,  "compression enums out of step");
+static_assert(static_cast<int>(CompressionType::H2)     == STRUMPACK_H2,     "compression enums out of step");
+static_assert(static_cast<int>(CompressionType::BLR_HODLR) == STRUMPACK_BLR_HODLR, "compression enums out of step");
+static_assert(static_cast<int>(CompressionType::ZFP_BLR_HODLR) == STRUMPACK_ZFP_BLR_HODLR, "compression enums out of step");
+static_assert(static_cast<int>(CompressionType::LOSSLESS) == STRUMPACK_LOSSLESS, "compression enums out of step");
+static_assert(static_cast<int>(CompressionType::LOSSY)  == STRUMPACK_LOSSY,  "compression enums out of step");
+
 extern "C" {
 
   void STRUMPACK_init_mt(STRUMPACK_SparseSolver* S,

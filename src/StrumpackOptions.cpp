@@ -445,6 +445,7 @@ namespace strumpack {
     BLR_options().set_from_command_line(argc, cargv);
 #if defined(STRUMPACK_USE_BPACK)
     HODLR_options().set_from_command_line(argc, cargv);
+    H2_options().set_from_command_line(argc, cargv);
 #endif
     // ND_options().set_from_command_line(argc, cargv);
 #else
@@ -530,7 +531,8 @@ namespace strumpack {
         get_description(get_matching(i)) << std::endl;
     std::cout << "#   --sp_compression (default "
               << get_name(comp_) << ")" << std::endl
-              << "#          should be [none|hss|blr|hodlr|lossy|blr_hodlr|zfp_blr_hodlr]" << std::endl
+              << "#          should be [none|hss|blr|hodlr|h2|lossy|lossless|"
+              << "blr_hodlr|zfp_blr_hodlr]" << std::endl
               << "#          type of rank-structured compression to use"
               << std::endl;
     std::cout << "#   --sp_compression_min_sep_size (default "

@@ -234,6 +234,7 @@ namespace strumpack {
       hss_opts_.set_verbose(false);
       blr_opts_.set_verbose(false);
       hodlr_opts_.set_verbose(false);
+      h2_opts_.set_verbose(false);
     }
 
     /**
@@ -251,6 +252,7 @@ namespace strumpack {
       hss_opts_.set_verbose(false);
       blr_opts_.set_verbose(false);
       hodlr_opts_.set_verbose(false);
+      h2_opts_.set_verbose(false);
       // nd_opts_.set_verbose(false);
     }
 
@@ -571,6 +573,7 @@ namespace strumpack {
       hss_opts_.set_rel_tol(rtol);
       blr_opts_.set_rel_tol(rtol);
       hodlr_opts_.set_rel_tol(rtol);
+      h2_opts_.set_rel_tol(rtol);
     }
 
     /**
@@ -590,6 +593,7 @@ namespace strumpack {
       hss_opts_.set_abs_tol(atol);
       blr_opts_.set_abs_tol(atol);
       hodlr_opts_.set_abs_tol(atol);
+      h2_opts_.set_abs_tol(atol);
     }
 
     /**
@@ -668,6 +672,7 @@ namespace strumpack {
       hss_opts_.set_leaf_size(s);
       blr_opts_.set_leaf_size(s);
       hodlr_opts_.set_leaf_size(s);
+      h2_opts_.set_leaf_size(s);
     }
 
     /**
@@ -733,6 +738,7 @@ namespace strumpack {
       hss_opts_.set_pivot_threshold(thresh);
       blr_opts_.set_pivot_threshold(thresh);
       hodlr_opts_.set_pivot_threshold(thresh);
+      h2_opts_.set_pivot_threshold(thresh);
     }
 
     /**
@@ -1005,6 +1011,7 @@ namespace strumpack {
       case CompressionType::BLR:
         return blr_opts_.rel_tol();
       case CompressionType::H2:
+        return h2_opts_.rel_tol();
       case CompressionType::HODLR:
         return hodlr_opts_.rel_tol();
       case CompressionType::BLR_HODLR:
@@ -1035,6 +1042,7 @@ namespace strumpack {
       case CompressionType::BLR:
         return blr_opts_.abs_tol();
       case CompressionType::H2:
+        return h2_opts_.abs_tol();
       case CompressionType::HODLR:
         return hodlr_opts_.abs_tol();
       case CompressionType::BLR_HODLR:
@@ -1153,6 +1161,7 @@ namespace strumpack {
       case CompressionType::BLR:
         return blr_opts_.leaf_size();
       case CompressionType::H2:
+        return h2_opts_.leaf_size();
       case CompressionType::HODLR:
         return hodlr_opts_.leaf_size();
       case CompressionType::BLR_HODLR:
@@ -1299,6 +1308,23 @@ namespace strumpack {
      */
     HODLR::HODLROptions<scalar_t>& HODLR_options() { return hodlr_opts_; }
 
+    /**
+     * Get a (const) reference to an object holding various options
+     * pertaining to the H2 code (ButterflyPACK's format 7), and data
+     * structures.  These are a separate set from HODLR_options(), with
+     * their own \c --h2_* command line family: the H2 fronts of
+     * --sp_compression h2 read only these.
+     */
+    const HODLR::HODLROptions<scalar_t>& H2_options() const { return h2_opts_; }
+
+    /**
+     * Get a reference to an object holding various options pertaining
+     * to the H2 code (ButterflyPACK's format 7), and data structures.
+     *
+     * \see H2_options() const
+     */
+    HODLR::HODLROptions<scalar_t>& H2_options() { return h2_opts_; }
+
     // /**
     //  * Get a (const) reference to an object holding various options
     //  * pertaining to the spectral nested dissection code.
@@ -1398,6 +1424,7 @@ namespace strumpack {
 
     /** HODLR options */
     HODLR::HODLROptions<scalar_t> hodlr_opts_;
+    HODLR::HODLROptions<scalar_t> h2_opts_{7};
     int hodlr_min_front_size_ = 100000;
     int hodlr_min_sep_size_ = 5000;
 

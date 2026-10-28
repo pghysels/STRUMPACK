@@ -445,8 +445,38 @@ namespace strumpack {
         HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1);
         HODLR_set_I_option<scalar_t>(options_, "precon",
                                      opts.compression_only() ? 2 : 1);
-        if (opts.use_gpu() > 0)
+        // ButterflyPACK leaves these at defaults that suit its own drivers;
+        // a sweep of all five on a 200^3 Poisson front (4 ranks, one GPU
+        // node, 1e-3) picked this configuration.  The streamed sketch with
+        // the lazy Schur takes 9% off F11's factorization (12.8 -> 11.7 s a
+        // rank) and 1.8% off the peak memory, and LU with partial pivoting
+        // for the X_RR pivots another 0.6% of memory at no cost in time;
+        // none of them changes the ranks or the preconditioner's quality.
+        // They are also the three H2_partial requires, so they stay fixed
+        // rather than becoming knobs.  H2_lazy_schur=2 only validates
+        // together with H2_use_sketch=2.
+        HODLR_set_I_option<scalar_t>(options_, "H2_use_sketch", 2);
+        HODLR_set_I_option<scalar_t>(options_, "H2_lazy_schur", 2);
+        HODLR_set_I_option<scalar_t>(options_, "H2_XRR_factor", 1);
+        // the two that are worth tuning per problem: lossy factors (GPU
+        // only) and the ID proxy mode, both off by default
+        HODLR_set_I_option<scalar_t>(options_, "H2_compress_factors",
+                                     opts.H2_compress_factors());
+        HODLR_set_I_option<scalar_t>(options_, "H2_ID_proxy",
+                                     opts.H2_ID_proxy());
+        // An absolute tolerance for the IDs: ButterflyPACK's rank rule is
+        // |R_kk| > max(tol_comp |R_11|, tol_comp H2_s_op), so an absolute
+        // floor of abs_tol is H2_s_op = abs_tol / tol_comp.  abs_tol 0
+        // (the H2 default) leaves the floor off, as ButterflyPACK does.
+        HODLR_set_D_option<scalar_t>
+          (options_, "H2_s_op", opts.abs_tol() > 0 && opts.rel_tol() > 0
+           ? double(opts.abs_tol()) / double(opts.rel_tol()) : 0.);
+        if (opts.use_gpu() > 0) {
+          // the H2 backend, not the HODLR one: HODLR_gpu_check_options
+          // requires format 1, so leaving HODLR_use_gpu set would stop the run
+          HODLR_set_I_option<scalar_t>(options_, "HODLR_use_gpu", 0);
           HODLR_set_I_option<scalar_t>(options_, "H2_use_gpu", opts.use_gpu());
+        }
       }
     }
 

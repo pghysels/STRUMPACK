@@ -132,6 +132,21 @@ namespace strumpack {
         set_defaults();
       }
 
+      /**
+       * Construct the options of a ButterflyPACK matrix of the given
+       * format: 1 for HODLR/HODBF, 7 for H2.  The format decides which
+       * command line family this object parses and prints --
+       * \c --hodlr_* or \c --h2_* -- and which defaults it starts
+       * from, so the sparse solver can hold one of each.
+       *
+       * \see set_format, use_h2
+       */
+      explicit HODLROptions(int format) :
+        structured::StructuredOptions<scalar_t>(structured::Type::HODLR) {
+        set_defaults();
+        if (format == 7) set_H2_defaults();
+      }
+
       HODLROptions(const structured::StructuredOptions<scalar_t>& sopts)
         : structured::StructuredOptions<scalar_t>(sopts) {
         this->type_ = structured::Type::HODLR;
@@ -379,6 +394,47 @@ namespace strumpack {
        */
       bool compression_only() const { return compression_only_; }
 
+      /**
+       * ButterflyPACK's H2_compress_factors: lossy compression (nvCOMP
+       * bitcomp) of a GPU H2's factors and of the factorization's own
+       * data, at tol_comp.  0 off (the default), 1 on.  The
+       * factorization becomes lossy too, within the tolerance.  Only
+       * used by H2 (format 7), and only the GPU backend acts on it.
+       * Off by default because on a 200^3 Poisson front it loses on
+       * every axis: 2.6% more time (215.4 -> 221.0 s), 1.3% MORE peak
+       * memory, F11's rank 39.7 -> 52.8 and the componentwise scaled
+       * residual 6.0e-08 -> 5.2e-06 (the solve reads the compressed
+       * factors, so the preconditioner is lossy as well).  It was
+       * neutral before H2_lazy_schur=2 was fixed on, which is the
+       * interaction to expect: a generated near Schur is rebuilt from
+       * lossily stored sources.  A problem large enough to be memory
+       * bound may still want it.
+       */
+      void set_H2_compress_factors(int c) { H2_compress_factors_ = c; }
+
+      /**
+       * \see set_H2_compress_factors
+       */
+      int H2_compress_factors() const { return H2_compress_factors_; }
+
+      /**
+       * ButterflyPACK's H2_ID_proxy: the proxy mode of an H2's
+       * interpolative decompositions.  0 none (the default), 1
+       * geometric surface, 2 adaptive row sampling.  Only used by H2
+       * (format 7).  Off by default because mode 2 costs 1.3% on a
+       * 200^3 Poisson front (215.4 -> 218.2 s, in F22's compression and
+       * the Schur extraction) and leaves the ranks where they were
+       * (F11 39.7 -> 39.4).  Mode 1 also needs ButterflyPACK's
+       * H2_ID_proxy_points, which this interface leaves at its library
+       * default.
+       */
+      void set_H2_ID_proxy(int p) { H2_ID_proxy_ = p; }
+
+      /**
+       * \see set_H2_ID_proxy
+       */
+      int H2_ID_proxy() const { return H2_ID_proxy_; }
+
       void set_from_command_line(int argc, const char* const* cargv) override;
 
       /**
@@ -387,9 +443,18 @@ namespace strumpack {
        */
       void describe_options() const override;
 
+      /**
+       * Print the \c --h2_* family and its current values.  Called by
+       * describe_options when this object holds the H2 options
+       * (format 7).
+       */
+      void describe_H2_options() const;
+
     private:
       int format_ = 1;
       bool compression_only_ = false;
+      int H2_compress_factors_ = 0;
+      int H2_ID_proxy_ = 0;
       int rank_guess_ = 128;
       double rank_rate_ = 2.;
       ClusteringAlgorithm clustering_algo_ = ClusteringAlgorithm::COBBLE;
@@ -411,6 +476,18 @@ namespace strumpack {
         this->abs_tol_ = default_HODLR_abs_tol<real_t>();
         this->leaf_size_ = 256;
         this->max_rank_ = 50000;
+      }
+
+      // The H2 flavour (format 7).  Only three defaults differ from
+      // the HODLR ones: the format itself, no absolute floor on the
+      // ID rank rule (abs_tol 0 -- ButterflyPACK's H2_s_op default is
+      // off, and an absolute floor is a deliberate choice), and
+      // butterfly levels on, since the F12, F21 and Schur blocks of an
+      // H2 front are butterflies and 0 would make them plain low rank.
+      void set_H2_defaults() {
+        format_ = 7;
+        this->abs_tol_ = real_t(0.);
+        butterfly_levels_ = 100;
       }
 
     };
