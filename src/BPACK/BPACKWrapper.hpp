@@ -26,11 +26,12 @@
  *             Division).
  *
  */
-/*! \file HODLRWrapper.hpp
- * \brief Interface to Yang Liu's Fortran HODLR and butterfly code.
+/*! \file BPACKWrapper.hpp
+ * \brief Interface to Yang Liu's Fortran ButterflyPACK: HODLR, butterfly
+ * and H2.
  */
-#ifndef STRUMPACK_HODLR_WRAPPER_HPP
-#define STRUMPACK_HODLR_WRAPPER_HPP
+#ifndef STRUMPACK_BPACK_WRAPPER_HPP
+#define STRUMPACK_BPACK_WRAPPER_HPP
 
 #include <cassert>
 #include <complex>
@@ -42,25 +43,25 @@ typedef void* F2Cptr;
 typedef void* C2Fptr;
 
 namespace strumpack {
-  namespace HODLR {
+  namespace bpack {
 
-    template<typename scalar_t> void HODLR_createptree
+    template<typename scalar_t> void BPACK_createptree
     (int& P, int* groups, MPI_Fint comm, F2Cptr& ptree);
 
-    template<typename scalar_t> void HODLR_createoptions(F2Cptr& options);
+    template<typename scalar_t> void BPACK_createoptions(F2Cptr& options);
 
-    template<typename scalar_t> void HODLR_copyoptions(F2Cptr& in, F2Cptr& out);
+    template<typename scalar_t> void BPACK_copyoptions(F2Cptr& in, F2Cptr& out);
 
-    template<typename scalar_t> void HODLR_printoptions(F2Cptr& options, F2Cptr& ptree);
+    template<typename scalar_t> void BPACK_printoptions(F2Cptr& options, F2Cptr& ptree);
 
-    template<typename scalar_t> void HODLR_printstats(F2Cptr& stats, F2Cptr& ptree);
+    template<typename scalar_t> void BPACK_printstats(F2Cptr& stats, F2Cptr& ptree);
 
-    template<typename scalar_t> void HODLR_createstats(F2Cptr& stats);
+    template<typename scalar_t> void BPACK_createstats(F2Cptr& stats);
 
-    template<typename scalar_t> void HODLR_set_D_option
+    template<typename scalar_t> void BPACK_set_D_option
     (F2Cptr options, const std::string& opt, double v);
 
-    template<typename scalar_t> void HODLR_set_I_option
+    template<typename scalar_t> void BPACK_set_I_option
     (F2Cptr options, const std::string& opt, int v);
 
     /**
@@ -83,7 +84,7 @@ namespace strumpack {
 
     template<typename scalar_t,
              typename real_t = typename RealType<scalar_t>::value_type>
-    void HODLR_construct_init
+    void BPACK_construct_init
     (int N, int d, real_t* data, int* nns, int lvls, int* tree, int* perm,
      int& lrow, F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats,
      F2Cptr& msh, F2Cptr& kerquant, F2Cptr& ptree,
@@ -92,7 +93,7 @@ namespace strumpack {
 
     template<typename scalar_t,
              typename real_t = typename RealType<scalar_t>::value_type>
-    void HODLR_construct_init_Gram
+    void BPACK_construct_init_Gram
     (int N, int d, real_t* data, int* nns, int lvls, int* tree, int* perm,
      int& lrow, F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats,
      F2Cptr& msh, F2Cptr& kerquant, F2Cptr& ptree,
@@ -103,7 +104,7 @@ namespace strumpack {
       int* rowids, int* colids, int* pgids, int* Npmap, int* pmaps,
       C2Fptr elems), C2Fptr fdata);
 
-    template<typename scalar_t> void HODLR_construct_element_compute
+    template<typename scalar_t> void BPACK_construct_element_compute
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats,
      F2Cptr& msh, F2Cptr& kerquant, F2Cptr& ptree,
      void (*C_FuncZmn)(int*, int*, scalar_t*, C2Fptr),
@@ -113,7 +114,7 @@ namespace strumpack {
       int* rowids, int* colids, int* pgids, int* Npmap, int* pmaps,
       C2Fptr elems), C2Fptr K);
 
-    template<typename scalar_t> void HODLR_construct_matvec_compute
+    template<typename scalar_t> void BPACK_construct_matvec_compute
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats,
      F2Cptr& msh, F2Cptr& kerquant, F2Cptr& ptree,
      void (*matvec)
@@ -134,10 +135,10 @@ namespace strumpack {
      (const char*, int*, int*, int*, const scalar_t*,
       scalar_t*, C2Fptr, scalar_t*, scalar_t*), C2Fptr fdata);
 
-    template<typename scalar_t> void HODLR_set_entry_addend
+    template<typename scalar_t> void BPACK_set_entry_addend
     (F2Cptr& kerquant, F2Cptr& lr_bf, F2Cptr& ptree);
 
-    template<typename scalar_t> void HODLR_clear_entry_addend(F2Cptr& kerquant);
+    template<typename scalar_t> void BPACK_clear_entry_addend(F2Cptr& kerquant);
 
     template<typename scalar_t> void LRBF_schur_deterministic
     (F2Cptr& lr_bf21, F2Cptr& lr_bf12, F2Cptr& ho_bf11, F2Cptr& options11,
@@ -157,7 +158,7 @@ namespace strumpack {
      * (ButterflyPACK's batched extraction): 8 step seconds, route-MPI
      * seconds, entries computed, bytes routed, calls.  Local, not collective.
      */
-    template<typename scalar_t> void HODLR_get_extraction_profile(double* vals);
+    template<typename scalar_t> void BPACK_get_extraction_profile(double* vals);
 
     /**
      * A butterfly matvec on device-resident vectors: Y = op(A) X with X and Y
@@ -167,12 +168,12 @@ namespace strumpack {
      * Needed by the Schur sampling chain, which applies F12, F11's inverse and
      * F21 in turn: with host intermediates each stage pays a transfer.
      */
-    template<typename scalar_t> bool HODLR_bf_gpu_mult
+    template<typename scalar_t> bool BPACK_bf_gpu_mult
     (char op, const scalar_t* X, int ldX, scalar_t* Y, int ldY, int rhs,
      F2Cptr bf, F2Cptr ptree, double* flops);
 
     /** Release what a butterfly holds on the device; call before the block goes. */
-    template<typename scalar_t> void HODLR_bf_gpu_release(F2Cptr bf);
+    template<typename scalar_t> void BPACK_bf_gpu_release(F2Cptr bf);
 
     /**
      * Device memory from the backend's own arena, in matrix entries.  The arena
@@ -180,12 +181,12 @@ namespace strumpack {
      * these let a caller keep intermediates on the GPU without that fight.
      * `alloc` yields nullptr when there is no room.
      */
-    template<typename scalar_t> scalar_t* HODLR_gpu_workspace_alloc(std::int64_t elements);
-    template<typename scalar_t> void HODLR_gpu_workspace_free(scalar_t* ptr);
-    template<typename scalar_t> void HODLR_gpu_workspace_copy
+    template<typename scalar_t> scalar_t* BPACK_gpu_workspace_alloc(std::int64_t elements);
+    template<typename scalar_t> void BPACK_gpu_workspace_free(scalar_t* ptr);
+    template<typename scalar_t> void BPACK_gpu_workspace_copy
     (scalar_t* device, scalar_t* host, std::int64_t elements, bool to_device);
 
-    template<typename scalar_t> void HODLR_extract_elements
+    template<typename scalar_t> void BPACK_extract_elements
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
      F2Cptr& ptree, int Ninter, int Nallrows, int Nallcols,
      std::int64_t Nalldat_loc, int* allrows, int* allcols, scalar_t* alldat_loc,
@@ -197,21 +198,21 @@ namespace strumpack {
      std::int64_t Nalldat_loc, int* allrows, int* allcols, scalar_t* alldat_loc,
      int* rowidx, int* colidx, int* pgidx, int Npmap, int* pmaps);
 
-    template<typename scalar_t> void HODLR_deletestats(F2Cptr&);
+    template<typename scalar_t> void BPACK_deletestats(F2Cptr&);
 
-    template<typename scalar_t> void HODLR_deleteproctree(F2Cptr&);
+    template<typename scalar_t> void BPACK_deleteproctree(F2Cptr&);
 
-    template<typename scalar_t> void HODLR_deletemesh(F2Cptr&);
+    template<typename scalar_t> void BPACK_deletemesh(F2Cptr&);
 
-    template<typename scalar_t> void HODLR_deletekernelquant(F2Cptr&);
+    template<typename scalar_t> void BPACK_deletekernelquant(F2Cptr&);
 
-    template<typename scalar_t> void HODLR_delete(F2Cptr&);
+    template<typename scalar_t> void BPACK_delete(F2Cptr&);
 
     template<typename scalar_t> void LRBF_deletebf(F2Cptr&);
 
-    template<typename scalar_t> void HODLR_deleteoptions(F2Cptr&);
+    template<typename scalar_t> void BPACK_deleteoptions(F2Cptr&);
 
-    template<typename scalar_t> void HODLR_mult
+    template<typename scalar_t> void BPACK_mult
     (char op, const scalar_t* X, scalar_t* Y, int Xlrows, int Ylrows, int cols,
      F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree);
 
@@ -219,20 +220,20 @@ namespace strumpack {
     (char op, const scalar_t* X, scalar_t* Y, int Xlrows, int Ylrows, int cols,
      F2Cptr lr_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree);
 
-    template<typename scalar_t> void HODLR_factor
+    template<typename scalar_t> void BPACK_factor
     (F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree, F2Cptr msh);
 
-    template<typename scalar_t> void HODLR_solve
+    template<typename scalar_t> void BPACK_solve
     (scalar_t* X, const scalar_t* B, int lrows, int rhs,
      F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree);
 
-    template<typename scalar_t> void HODLR_inv_mult
+    template<typename scalar_t> void BPACK_inv_mult
     (char op, const scalar_t* B, scalar_t* X, int Xlrows, int Blrows, int rhs,
      F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree);
 
     int LRBF_treeindex_merged2child(int idx_merge);
 
-  } // end namespace HODLR
+  } // end namespace bpack
 } // end namespace strumpack
 
-#endif // STRUMPACK_HODLR_WRAPPER_HPP
+#endif // STRUMPACK_BPACK_WRAPPER_HPP

@@ -83,7 +83,7 @@ int strumpack::SPOptions::compression_min_sep_size() const;
 The above options affect the use of HODLR within the multifrontal
 solver. There are more, HODLR specific, options which are stored in an
 object of type \link strumpack::HODLR
-HODLR::HODLROptions<scalar>\endlink. An object of this type is stored in
+bpack::BPACKOptions<scalar>\endlink. An object of this type is stored in
 the \link strumpack::SPOptions SPOptions<scalar>\endlink object stored
 in the \link strumpack::StrumpackSparseSolver
 StrumpackSparseSolver\endlink. It can be accessed via the
@@ -107,15 +107,15 @@ can be set using:
 or via the C++ API
 
 \code
-void strumpack::HODLR::HODLROptions<scalar>::set_rel_tol(real rel_tol);
-void strumpack::HODLR::HODLROptions<scalar>::set_abs_tol(real abs_tol);
-real strumpack::HODLR::HODLROptions<scalar>::rel_tol() const;              // get the current value
-real strumpack::HODLR::HODLROptions<scalar>::abs_tol() const;
+void strumpack::bpack::BPACKOptions<scalar>::set_rel_tol(real rel_tol);
+void strumpack::bpack::BPACKOptions<scalar>::set_abs_tol(real abs_tol);
+real strumpack::bpack::BPACKOptions<scalar>::rel_tol() const;              // get the current value
+real strumpack::bpack::BPACKOptions<scalar>::abs_tol() const;
 \endcode
 ____
 
 Other options are available. See the documentation of \link
-strumpack::HODLR::HODLROptions HODLROptions<scalar>\endlink for more
+strumpack::bpack::BPACKOptions BPACKOptions<scalar>\endlink for more
 detailed information.
 
 */

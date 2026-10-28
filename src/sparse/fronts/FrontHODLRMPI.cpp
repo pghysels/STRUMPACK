@@ -28,7 +28,7 @@
  */
 #include "StrumpackParameters.hpp"
 #include "FrontHODLRMPI.hpp"
-#include "HODLR/HODLRWrapper.hpp"
+#include "BPACK/BPACKWrapper.hpp"
 #include "FrontHODLR.hpp"
 #include "FrontBLRMPI.hpp"
 #include "ExtendAdd.hpp"
@@ -41,7 +41,7 @@ namespace strumpack {
   // --hodlr_* one for a HODLR or HODBF front.  The two are separate
   // objects with separate defaults, so an H2 run never reads the
   // HODLR options and the other way round.
-  template<typename scalar_t> const HODLR::HODLROptions<scalar_t>&
+  template<typename scalar_t> const bpack::BPACKOptions<scalar_t>&
   bpack_options(const SPOptions<scalar_t>& opts) {
     return opts.compression() == CompressionType::H2
       ? opts.H2_options() : opts.HODLR_options();
@@ -49,7 +49,7 @@ namespace strumpack {
 
   // The same, to modify on a copy of the options (a per-level
   // tolerance, the GPU turned off inside an OpenMP task).
-  template<typename scalar_t> HODLR::HODLROptions<scalar_t>&
+  template<typename scalar_t> bpack::BPACKOptions<scalar_t>&
   bpack_options(SPOptions<scalar_t>& opts) {
     return opts.compression() == CompressionType::H2
       ? opts.H2_options() : opts.HODLR_options();
@@ -303,9 +303,9 @@ namespace strumpack {
     if (opts.print_compressed_front_stats()) t.start();
     construct_hierarchy(A, opts);
     switch (bpack_options(opts).compression_algorithm()) {
-    case HODLR::CompressionAlgorithm::RANDOM_SAMPLING:
+    case bpack::CompressionAlgorithm::RANDOM_SAMPLING:
       compress_sampling(A, opts); break;
-    case HODLR::CompressionAlgorithm::ELEMENT_EXTRACTION: {
+    case bpack::CompressionAlgorithm::ELEMENT_EXTRACTION: {
       auto lopts = opts;
       bpack_options(lopts).set_rel_tol
         (bpack_options(lopts).rel_tol() / (etree_level+1));
@@ -366,7 +366,7 @@ namespace strumpack {
       Comm().reduce(bmax, 48, MPI_MAX);
       Comm().reduce(xfl, 3, MPI_SUM);
       if (etree_level == 0) {
-        HODLR::HODLR_get_extraction_profile<scalar_t>(xsum);
+        bpack::BPACK_get_extraction_profile<scalar_t>(xsum);
         std::copy(xsum, xsum+12, xmax);
         Comm().reduce(xsum, 12, MPI_SUM);
         Comm().reduce(xmax, 12, MPI_MAX);
@@ -394,7 +394,7 @@ namespace strumpack {
                   << " %compression, time= " << time
                   << " sec" << std::endl;
         if (bpack_options(opts).compression_algorithm() ==
-            HODLR::CompressionAlgorithm::ELEMENT_EXTRACTION) {
+            bpack::CompressionAlgorithm::ELEMENT_EXTRACTION) {
           std::ostringstream os;
           os << "#   - HODLRMPI front: Nsep= " << dim_sep() << " , Nupd= " << dim_upd()
              << " level= " << etree_level << " time (max over ranks): F11 compress= "
@@ -474,7 +474,7 @@ namespace strumpack {
     F11_.set_sampling_parameter(1.2);
     auto extract_F11 =
       [&](VecVec_t& I, VecVec_t& J, std::vector<DistMW_t>& B,
-          HODLR::ExtractionMeta&) {
+          bpack::ExtractionMeta&) {
         for (auto& Ik : I) for (auto& i : Ik) i += sep_begin_;
         for (auto& Jk : J) for (auto& j : Jk) j += sep_begin_;
         this->extract_2d(A, I, J, B);
@@ -491,7 +491,7 @@ namespace strumpack {
       // F21_.set_sampling_parameter(2.0);
       auto extract_F12 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DistMW_t>& B,
-            HODLR::ExtractionMeta&) {
+            bpack::ExtractionMeta&) {
           for (auto& Ik : I) for (auto& i : Ik) i += sep_begin_;
 #if defined(STRUMPACK_PERMUTE_CB)
           for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[CB_iperm_[j]];
@@ -502,7 +502,7 @@ namespace strumpack {
         };
       auto extract_F21 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DistMW_t>& B,
-            HODLR::ExtractionMeta&) {
+            bpack::ExtractionMeta&) {
 #if defined(STRUMPACK_PERMUTE_CB)
           for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[CB_iperm_[i]];
 #else
@@ -549,7 +549,7 @@ namespace strumpack {
           } else F2.mult(op, invF11F12R, S);
           compress_flops_Schur(invf11_mult_flops);
         };
-      HODLR::ButterflyMatrix<scalar_t> Schur(*F22_, *F22_);
+      bpack::ButterflyMatrix<scalar_t> Schur(*F22_, *F22_);
       // S from the factors of F12 and F21 when they are low rank; its
       // entries computed by ButterflyPACK when F22 is built on the GPU
       // (on the device, from the rows of S each rank holds), else
@@ -559,7 +559,7 @@ namespace strumpack {
       // C_BPACK_Inv_Mult bridge.  That composition is wrong for format 7, by
       // enough to cost 59 GMRES iterations against 5 at 100^3 and to diverge
       // at 200^3, and no tolerance reaches it.  The sampled Schur reaches the
-      // inverse through HODLRMatrix::inv_mult, which permutes into the tree's
+      // inverse through BPACKMatrix::inv_mult, which permutes into the tree's
       // order; it is both right and faster, so an H2 always takes it.
       bool lr = bpack_options(opts).butterfly_levels() == 0 &&
         opts.compression() != CompressionType::H2;
@@ -574,7 +574,7 @@ namespace strumpack {
       step_time_[4] = lap();
       auto extract_F22 =
         [&](VecVec_t& I, VecVec_t& J, std::vector<DistMW_t>& B,
-            HODLR::ExtractionMeta& e) {
+            bpack::ExtractionMeta& e) {
 #if defined(STRUMPACK_PERMUTE_CB)
           for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[CB_iperm_[i]];
           for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[CB_iperm_[j]];
@@ -916,14 +916,14 @@ namespace strumpack {
         idx[i] = std::size_t(sep_begin_) + i;
       std::vector<typename RealType<scalar_t>::value_type> points;
       const int dk = front_points(opts, idx, points);
-      F11_ = HODLR::HODLRMatrix<scalar_t>
+      F11_ = bpack::BPACKMatrix<scalar_t>
         (Comm(), int(dim_sep()), points.data(), dk, h11opts);
     } else
-      F11_ = HODLR::HODLRMatrix<scalar_t>
+      F11_ = bpack::BPACKMatrix<scalar_t>
         (Comm(), sep_tree_, g, bpack_options(opts));
     if (dim_upd()) {
       if (bpack_options(opts).compression_algorithm() ==
-          HODLR::CompressionAlgorithm::ELEMENT_EXTRACTION) {
+          bpack::CompressionAlgorithm::ELEMENT_EXTRACTION) {
         TIMER_TIME(TaskType::EXTRACT_GRAPH, 0, t_graph_22);
         auto gCB = A.extract_graph_CB
           (opts.separator_ordering_level(), this->upd());
@@ -956,28 +956,28 @@ namespace strumpack {
             idx22[i] = std::size_t(this->upd_[i]);
           std::vector<typename RealType<scalar_t>::value_type> p22;
           const int d22 = front_points(opts, idx22, p22);
-          F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
-            (new HODLR::HODLRMatrix<scalar_t>
+          F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
+            (new bpack::BPACKMatrix<scalar_t>
              (Comm(), int(dim_upd()), p22.data(), d22, h22opts));
         } else
-          F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
-            (new HODLR::HODLRMatrix<scalar_t>
+          F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
+            (new bpack::BPACKMatrix<scalar_t>
              (Comm(), CB_tree, gCB, bpack_options(opts)));
         auto knn = bpack_options(opts).knn_lrbf();
-        auto nns12 = HODLR::get_odiag_neighbors(knn, g12, g, gCB);
-        auto nns21 = HODLR::get_odiag_neighbors(knn, g21, gCB, g);
-        F12_ = HODLR::ButterflyMatrix<scalar_t>
+        auto nns12 = bpack::get_odiag_neighbors(knn, g12, g, gCB);
+        auto nns21 = bpack::get_odiag_neighbors(knn, g21, gCB, g);
+        F12_ = bpack::ButterflyMatrix<scalar_t>
           (F11_, *F22_, nns12, nns21, bpack_options(opts));
-        F21_ = HODLR::ButterflyMatrix<scalar_t>
+        F21_ = bpack::ButterflyMatrix<scalar_t>
           (*F22_, F11_, nns21, nns12, bpack_options(opts));
       } else {
         structured::ClusterTree CB_tree(dim_upd());
         CB_tree.refine(bpack_options(opts).leaf_size());
-        F22_ = std::unique_ptr<HODLR::HODLRMatrix<scalar_t>>
-          (new HODLR::HODLRMatrix<scalar_t>
+        F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
+          (new bpack::BPACKMatrix<scalar_t>
            (Comm(), CB_tree, bpack_options(opts)));
-        F12_ = HODLR::ButterflyMatrix<scalar_t>(F11_, *F22_);
-        F21_ = HODLR::ButterflyMatrix<scalar_t>(*F22_, F11_);
+        F12_ = bpack::ButterflyMatrix<scalar_t>(F11_, *F22_);
+        F21_ = bpack::ButterflyMatrix<scalar_t>(*F22_, F11_);
       }
     }
   }

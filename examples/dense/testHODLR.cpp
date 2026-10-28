@@ -29,7 +29,7 @@
 #include <iostream>
 #include <cmath>
 #include <random>
-#include "HODLR/HODLRMatrix.hpp"
+#include "BPACK/BPACKMatrix.hpp"
 
 using namespace std;
 using namespace strumpack;
@@ -47,7 +47,7 @@ int main(int argc, char* argv[]) {
     if (argc > 1) N = stoi(argv[1]);
     int nrhs = 1;
 
-    HODLR::HODLROptions<double> opts;
+    bpack::BPACKOptions<double> opts;
     opts.set_from_command_line(argc, argv);
 
 
@@ -63,7 +63,7 @@ int main(int argc, char* argv[]) {
 
     // construct a HODLR representation for a Toeplitz matrix, using
     // only a routine to evaluate individual elements
-    HODLR::HODLRMatrix<double> H(c, t, Toeplitz, opts);
+    bpack::BPACKMatrix<double> H(c, t, Toeplitz, opts);
 
     auto memfill = H.total_memory() / 1.e6;
     auto maxrank = H.max_rank();

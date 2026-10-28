@@ -31,8 +31,8 @@
 
 #include "Front.hpp"
 #include "FrontBLRMPI.hpp"
-#include "HODLR/HODLRMatrix.hpp"
-#include "HODLR/ButterflyMatrix.hpp"
+#include "BPACK/BPACKMatrix.hpp"
+#include "BPACK/ButterflyMatrix.hpp"
 
 // #define STRUMPACK_PERMUTE_CB
 
@@ -139,9 +139,9 @@ namespace strumpack {
                    bool is_root=true, int task_depth=0) override;
 
   private:
-    HODLR::HODLRMatrix<scalar_t> F11_;
-    HODLR::ButterflyMatrix<scalar_t> F12_, F21_;
-    std::unique_ptr<HODLR::HODLRMatrix<scalar_t>> F22_;
+    bpack::BPACKMatrix<scalar_t> F11_;
+    bpack::ButterflyMatrix<scalar_t> F12_, F21_;
+    std::unique_ptr<bpack::BPACKMatrix<scalar_t>> F22_;
     bool F22_gpu_ = false;  // F22 built by the GPU HODLR
     // seconds spent by compress_extraction in the compression of F11,
     // its factorization, F12, F21, the Schur update and F22

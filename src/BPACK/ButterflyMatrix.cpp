@@ -32,21 +32,21 @@
 #include "misc/TaskTimer.hpp"
 #include "misc/Tools.hpp"
 #include "ButterflyMatrix.hpp"
-#include "HODLRWrapper.hpp"
+#include "BPACKWrapper.hpp"
 
 namespace strumpack {
-  namespace HODLR {
+  namespace bpack {
 
     template<typename scalar_t> ButterflyMatrix<scalar_t>::ButterflyMatrix
     (const MPIComm& comm, const structured::ClusterTree& row_tree,
      const structured::ClusterTree& col_tree, const opts_t& opts)
       : ButterflyMatrix<scalar_t>
-      (HODLRMatrix<scalar_t>(comm, row_tree, opts),
-       HODLRMatrix<scalar_t>(comm, col_tree, opts)) {
+      (BPACKMatrix<scalar_t>(comm, row_tree, opts),
+       BPACKMatrix<scalar_t>(comm, col_tree, opts)) {
     }
 
     template<typename scalar_t> ButterflyMatrix<scalar_t>::ButterflyMatrix
-    (const HODLRMatrix<scalar_t>& A, const HODLRMatrix<scalar_t>& B)
+    (const BPACKMatrix<scalar_t>& A, const BPACKMatrix<scalar_t>& B)
       : c_(A.c_) {
       rows_ = A.rows();
       cols_ = B.cols();
@@ -55,17 +55,17 @@ namespace strumpack {
       std::vector<int> groups(P);
       std::iota(groups.begin(), groups.end(), 0);
       // create hodlr data structures
-      HODLR_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
-      HODLR_createstats<scalar_t>(stats_);
+      BPACK_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
+      BPACK_createstats<scalar_t>(stats_);
       F2Cptr Aoptions = const_cast<F2Cptr>(A.options_);
-      HODLR_copyoptions<scalar_t>(Aoptions, options_);
+      BPACK_copyoptions<scalar_t>(Aoptions, options_);
       // A low-rank or butterfly block is a block, whatever A is: undo the
-      // settings that only belong to an H2 A (HODLROptions::use_h2), which
+      // settings that only belong to an H2 A (BPACKOptions::use_h2), which
       // are the values a HODLR A would have had.
-      HODLR_set_I_option<scalar_t>(options_, "format", 1);
-      HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1);
-      HODLR_set_I_option<scalar_t>(options_, "nogeo", 1);
-      HODLR_set_I_option<scalar_t>(options_, "knn", 0);
+      BPACK_set_I_option<scalar_t>(options_, "format", 1);
+      BPACK_set_I_option<scalar_t>(options_, "elem_extract", 1);
+      BPACK_set_I_option<scalar_t>(options_, "nogeo", 1);
+      BPACK_set_I_option<scalar_t>(options_, "knn", 0);
       LRBF_construct_init<scalar_t>
         (rows_, cols_, lrows_, lcols_, nullptr, nullptr, A.msh_, B.msh_,
          lr_bf_, options_, stats_, msh_, kerquant_, ptree_,
@@ -82,7 +82,7 @@ namespace strumpack {
     template<typename scalar_t> void
     ButterflyMatrix<scalar_t>::print_stats() {
       if (!stats_) return;
-      HODLR_printstats<scalar_t>(stats_, ptree_);
+      BPACK_printstats<scalar_t>(stats_, ptree_);
     }
 
     template<typename integer_t> struct AdmInfoButterfly {
@@ -97,41 +97,41 @@ namespace strumpack {
       std::iota(groups.begin(), groups.end(), 0);
 
       // create hodlr data structures
-      HODLR_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
-      HODLR_createoptions<scalar_t>(options_);
-      HODLR_createstats<scalar_t>(stats_);
+      BPACK_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
+      BPACK_createoptions<scalar_t>(options_);
+      BPACK_createstats<scalar_t>(stats_);
 
       // set hodlr options
-      HODLR_set_I_option<scalar_t>(options_, "verbosity", opts.verbose() ? 2 : -2);
-      // HODLR_set_I_option<scalar_t>(options_, "Nbundle", 8);
-      // HODLR_set_I_option<scalar_t>(options_, "rmax", 10000);
-      HODLR_set_I_option<scalar_t>(options_, "nogeo", 1);
-      HODLR_set_I_option<scalar_t>(options_, "Nmin_leaf", rows_);
+      BPACK_set_I_option<scalar_t>(options_, "verbosity", opts.verbose() ? 2 : -2);
+      // BPACK_set_I_option<scalar_t>(options_, "Nbundle", 8);
+      // BPACK_set_I_option<scalar_t>(options_, "rmax", 10000);
+      BPACK_set_I_option<scalar_t>(options_, "nogeo", 1);
+      BPACK_set_I_option<scalar_t>(options_, "Nmin_leaf", rows_);
       // set RecLR_leaf to 2 for RRQR at bottom level of Hierarchical BACA
-      HODLR_set_I_option<scalar_t>(options_, "RecLR_leaf", opts.lr_leaf()); // 5 = new version of BACA
-      HODLR_set_I_option<scalar_t>(options_, "BACA_Batch", opts.BACA_block_size());
-      HODLR_set_I_option<scalar_t>(options_, "xyzsort", 0);
-      HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1); // block extraction
+      BPACK_set_I_option<scalar_t>(options_, "RecLR_leaf", opts.lr_leaf()); // 5 = new version of BACA
+      BPACK_set_I_option<scalar_t>(options_, "BACA_Batch", opts.BACA_block_size());
+      BPACK_set_I_option<scalar_t>(options_, "xyzsort", 0);
+      BPACK_set_I_option<scalar_t>(options_, "elem_extract", 1); // block extraction
       // set ErrFillFull to 1 to check acc for extraction code
-      //HODLR_set_I_option<scalar_t>(options_, "ErrFillFull", opts.verbose() ? 1 : 0);
-      HODLR_set_I_option<scalar_t>(options_, "ErrFillFull", 0);
-      HODLR_set_I_option<scalar_t>(options_, "rank0", opts.rank_guess());
-      HODLR_set_I_option<scalar_t>(options_, "less_adapt", opts.less_adapt()); // 0 or 1
-      HODLR_set_I_option<scalar_t>(options_, "forwardN15flag", opts.BF_entry_n15()); // 0, 1, 2, 3
+      //BPACK_set_I_option<scalar_t>(options_, "ErrFillFull", opts.verbose() ? 1 : 0);
+      BPACK_set_I_option<scalar_t>(options_, "ErrFillFull", 0);
+      BPACK_set_I_option<scalar_t>(options_, "rank0", opts.rank_guess());
+      BPACK_set_I_option<scalar_t>(options_, "less_adapt", opts.less_adapt()); // 0 or 1
+      BPACK_set_I_option<scalar_t>(options_, "forwardN15flag", opts.BF_entry_n15()); // 0, 1, 2, 3
       // forwardN15flag 3 (tree-based adaptive sampling) runs with pattern
       // computation 1, and ButterflyPACK only asserts that in debug builds,
       // so a Release run would silently sample with the default pat_comp 3
       if (opts.BF_entry_n15() == 3)
-        HODLR_set_I_option<scalar_t>(options_, "pat_comp", 1);
-      HODLR_set_I_option<scalar_t>(options_, "cpp", 1);
-      HODLR_set_D_option<scalar_t>(options_, "sample_para", opts.BF_sampling_parameter());
-      HODLR_set_D_option<scalar_t>(options_, "sample_para_outer", opts.BF_sampling_parameter());
-      HODLR_set_D_option<scalar_t>(options_, "rankrate", opts.rank_rate());
+        BPACK_set_I_option<scalar_t>(options_, "pat_comp", 1);
+      BPACK_set_I_option<scalar_t>(options_, "cpp", 1);
+      BPACK_set_D_option<scalar_t>(options_, "sample_para", opts.BF_sampling_parameter());
+      BPACK_set_D_option<scalar_t>(options_, "sample_para_outer", opts.BF_sampling_parameter());
+      BPACK_set_D_option<scalar_t>(options_, "rankrate", opts.rank_rate());
       if (opts.butterfly_levels() > 0)
-        HODLR_set_I_option<scalar_t>(options_, "LRlevel", opts.butterfly_levels());
-      HODLR_set_D_option<scalar_t>(options_, "tol_comp", opts.rel_tol());
-      HODLR_set_D_option<scalar_t>(options_, "tol_rand", opts.rel_tol());
-      HODLR_set_D_option<scalar_t>(options_, "tol_Rdetect", 0.1*opts.rel_tol());
+        BPACK_set_I_option<scalar_t>(options_, "LRlevel", opts.butterfly_levels());
+      BPACK_set_D_option<scalar_t>(options_, "tol_comp", opts.rel_tol());
+      BPACK_set_D_option<scalar_t>(options_, "tol_rand", opts.rel_tol());
+      BPACK_set_D_option<scalar_t>(options_, "tol_Rdetect", 0.1*opts.rel_tol());
     }
 
     /**
@@ -223,7 +223,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> ButterflyMatrix<scalar_t>::ButterflyMatrix
-    (const HODLRMatrix<scalar_t>& A, const HODLRMatrix<scalar_t>& B,
+    (const BPACKMatrix<scalar_t>& A, const BPACKMatrix<scalar_t>& B,
      DenseMatrix<int>& neighbors_rows, DenseMatrix<int>& neighbors_cols,
      const opts_t& opts) : c_(A.c_) {
       rows_ = A.rows();
@@ -233,31 +233,31 @@ namespace strumpack {
       std::vector<int> groups(P);
       std::iota(groups.begin(), groups.end(), 0);
       // create hodlr data structures
-      HODLR_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
-      HODLR_createstats<scalar_t>(stats_);
+      BPACK_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
+      BPACK_createstats<scalar_t>(stats_);
       F2Cptr Aoptions = const_cast<F2Cptr>(A.options_);
-      HODLR_copyoptions<scalar_t>(Aoptions, options_);
+      BPACK_copyoptions<scalar_t>(Aoptions, options_);
       // A low-rank or butterfly block is a block, whatever A is: undo the
-      // settings that only belong to an H2 A (HODLROptions::use_h2), which
+      // settings that only belong to an H2 A (BPACKOptions::use_h2), which
       // are the values a HODLR A would have had.
-      HODLR_set_I_option<scalar_t>(options_, "format", 1);
-      HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1);
+      BPACK_set_I_option<scalar_t>(options_, "format", 1);
+      BPACK_set_I_option<scalar_t>(options_, "elem_extract", 1);
       assert(neighbors_rows.rows() == std::size_t(opts.knn_lrbf()) &&
              neighbors_rows.cols() == rows() &&
              neighbors_cols.rows() == std::size_t(opts.knn_lrbf()) &&
              neighbors_cols.cols() == cols());
-      HODLR_set_D_option<scalar_t>(options_, "tol_comp", 0.1*opts.rel_tol());
-      HODLR_set_D_option<scalar_t>(options_, "tol_rand", 0.1*opts.rel_tol());
-      HODLR_set_D_option<scalar_t>(options_, "tol_Rdetect", 0.01*opts.rel_tol());
-      HODLR_set_I_option<scalar_t>(options_, "nogeo", 3);
-      HODLR_set_I_option<scalar_t>(options_, "knn", opts.knn_lrbf());
-      HODLR_set_I_option<scalar_t>(options_, "forwardN15flag", opts.BF_entry_n15()); // 0, 1, 2, 3
+      BPACK_set_D_option<scalar_t>(options_, "tol_comp", 0.1*opts.rel_tol());
+      BPACK_set_D_option<scalar_t>(options_, "tol_rand", 0.1*opts.rel_tol());
+      BPACK_set_D_option<scalar_t>(options_, "tol_Rdetect", 0.01*opts.rel_tol());
+      BPACK_set_I_option<scalar_t>(options_, "nogeo", 3);
+      BPACK_set_I_option<scalar_t>(options_, "knn", opts.knn_lrbf());
+      BPACK_set_I_option<scalar_t>(options_, "forwardN15flag", opts.BF_entry_n15()); // 0, 1, 2, 3
       // forwardN15flag 3 (tree-based adaptive sampling) runs with pattern
       // computation 1, and ButterflyPACK only asserts that in debug builds,
       // so a Release run would silently sample with the default pat_comp 3
       if (opts.BF_entry_n15() == 3)
-        HODLR_set_I_option<scalar_t>(options_, "pat_comp", 1);
-      HODLR_set_I_option<scalar_t>(options_, "RecLR_leaf", opts.lr_leaf());
+        BPACK_set_I_option<scalar_t>(options_, "pat_comp", 1);
+      BPACK_set_I_option<scalar_t>(options_, "RecLR_leaf", opts.lr_leaf());
       { TIMER_TIME(TaskType::CONSTRUCT_INIT, 0, t_construct_h);
         LRBF_construct_init<scalar_t>
           (rows_, cols_, lrows_, lcols_,
@@ -283,11 +283,11 @@ namespace strumpack {
     }
 
     template<typename scalar_t> ButterflyMatrix<scalar_t>::~ButterflyMatrix() {
-      if (stats_) HODLR_deletestats<scalar_t>(stats_);
-      if (ptree_) HODLR_deleteproctree<scalar_t>(ptree_);
-      if (msh_) HODLR_deletemesh<scalar_t>(msh_);
-      if (kerquant_) HODLR_deletekernelquant<scalar_t>(kerquant_);
-      if (options_) HODLR_deleteoptions<scalar_t>(options_);
+      if (stats_) BPACK_deletestats<scalar_t>(stats_);
+      if (ptree_) BPACK_deleteproctree<scalar_t>(ptree_);
+      if (msh_) BPACK_deletemesh<scalar_t>(msh_);
+      if (kerquant_) BPACK_deletekernelquant<scalar_t>(kerquant_);
+      if (options_) BPACK_deleteoptions<scalar_t>(options_);
       if (lr_bf_) LRBF_deletebf<scalar_t>(lr_bf_);
     }
 
@@ -329,13 +329,13 @@ namespace strumpack {
 
     template<typename scalar_t> void
     ButterflyMatrix<scalar_t>::compress(const mult_t& Amult, int rank_guess) {
-      HODLR_set_I_option<scalar_t>(options_, "rank0", rank_guess);
+      BPACK_set_I_option<scalar_t>(options_, "rank0", rank_guess);
       compress(Amult);
     }
 
     template<typename scalar_t> void
     ButterflyMatrix<scalar_t>::compress_schur
-    (const ButterflyMatrix<scalar_t>& F21, const HODLRMatrix<scalar_t>& F11,
+    (const ButterflyMatrix<scalar_t>& F21, const BPACKMatrix<scalar_t>& F11,
      const ButterflyMatrix<scalar_t>& F12) {
       F2Cptr bf21 = F21.lr_bf_, bf12 = F12.lr_bf_, ho_bf11 = F11.ho_bf_,
         options11 = F11.options_, stats11 = F11.stats_, ptree11 = F11.ptree_;
@@ -345,9 +345,9 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    ButterflyMatrix<scalar_t>::add_to_entries(HODLRMatrix<scalar_t>& H) const {
+    ButterflyMatrix<scalar_t>::add_to_entries(BPACKMatrix<scalar_t>& H) const {
       F2Cptr bf = lr_bf_, ptree = ptree_;
-      HODLR_set_entry_addend<scalar_t>(H.kerquant_, bf, ptree);
+      BPACK_set_entry_addend<scalar_t>(H.kerquant_, bf, ptree);
     }
 
     template<typename scalar_t> void
@@ -357,7 +357,7 @@ namespace strumpack {
       AelemCommPtrs<scalar_t> AC{&Aelem, c_, &gloc, &gnull};
       LRBF_construct_element_compute<scalar_t>
         (lr_bf_, options_, stats_, msh_, kerquant_, ptree_,
-         &(HODLR_block_evaluation<scalar_t>), &AC);
+         &(BPACK_block_evaluation<scalar_t>), &AC);
     }
 
     template<typename scalar_t> void
@@ -365,7 +365,7 @@ namespace strumpack {
       C2Fptr f = static_cast<void*>(const_cast<elem_blocks_t*>(&Aelem));
       LRBF_construct_element_compute<scalar_t>
         (lr_bf_, options_, stats_, msh_, kerquant_, ptree_,
-         &(HODLR_block_evaluation_seq<scalar_t>), f);
+         &(BPACK_block_evaluation_seq<scalar_t>), f);
     }
 
     template<typename scalar_t> void
@@ -408,13 +408,13 @@ namespace strumpack {
 
     template<typename scalar_t> void
     ButterflyMatrix<scalar_t>::set_sampling_parameter(double sample_param) {
-      HODLR_set_D_option<scalar_t>(options_, "sample_para", sample_param);
-      HODLR_set_D_option<scalar_t>(options_, "sample_para_outer", sample_param);
+      BPACK_set_D_option<scalar_t>(options_, "sample_para", sample_param);
+      BPACK_set_D_option<scalar_t>(options_, "sample_para_outer", sample_param);
     }
 
     template<typename scalar_t> void
     ButterflyMatrix<scalar_t>::set_BACA_block(int bsize) {
-      HODLR_set_I_option<scalar_t>(options_, "BACA_Batch", bsize);
+      BPACK_set_I_option<scalar_t>(options_, "BACA_Batch", bsize);
     }
 
 
@@ -661,5 +661,5 @@ namespace strumpack {
                         const CSRGraph<long long int>& gA,
                         const CSRGraph<long long int>& gB);
 
-  } // end namespace HODLR
+  } // end namespace bpack
 } // end namespace strumpack

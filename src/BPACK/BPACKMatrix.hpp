@@ -27,18 +27,19 @@
  *
  */
 /**
- * \file HODLRMatrix.hpp
- * \brief Class wrapping around Yang Liu's HODLR code.
+ * \file BPACKMatrix.hpp
+ * \brief Class wrapping around Yang Liu's ButterflyPACK, for both
+ * format 1 (HODLR/HODBF) and format 7 (H2).
  */
-#ifndef STRUMPACK_HODLR_MATRIX_HPP
-#define STRUMPACK_HODLR_MATRIX_HPP
+#ifndef STRUMPACK_BPACK_MATRIX_HPP
+#define STRUMPACK_BPACK_MATRIX_HPP
 
 #include <cassert>
 #include <functional>
 
 #include "kernel/Kernel.hpp"
 #include "dense/DistributedMatrix.hpp"
-#include "HODLROptions.hpp"
+#include "BPACKOptions.hpp"
 #include "sparse/CSRGraph.hpp"
 #include "structured/StructuredMatrix.hpp"
 
@@ -49,7 +50,7 @@ namespace strumpack {
    * code:
    *    https://github.com/liuyangzhuan/ButterflyPACK
    */
-  namespace HODLR {
+  namespace bpack {
 
     struct ExtractionMeta {
       std::unique_ptr<int[]> iwork;
@@ -59,13 +60,13 @@ namespace strumpack {
     };
 
     /**
-     * \class HODLRMatrix
+     * \class BPACKMatrix
      *
      * \brief Hierarchically low-rank matrix representation.
      *
      * This requires MPI support.
      *
-     * There are 3 different ways to create an HODLRMatrix
+     * There are 3 different ways to create an BPACKMatrix
      *  - By specifying a matrix-(multiple)vector multiplication
      *    routine.
      *  - By specifying an element extraction routine.
@@ -78,13 +79,13 @@ namespace strumpack {
      */
     template<typename scalar_t> struct AelemCommPtrs;
 
-    template<typename scalar_t> class HODLRMatrix
+    template<typename scalar_t> class BPACKMatrix
       : public structured::StructuredMatrix<scalar_t> {
       using DenseM_t = DenseMatrix<scalar_t>;
       using DenseMW_t = DenseMatrixWrapper<scalar_t>;
       using DistM_t = DistributedMatrix<scalar_t>;
       using DistMW_t = DistributedMatrixWrapper<scalar_t>;
-      using opts_t = HODLROptions<scalar_t>;
+      using opts_t = BPACKOptions<scalar_t>;
       using Vec_t = std::vector<std::size_t>;
       using VecVec_t = std::vector<std::vector<std::size_t>>;
       using F2Cptr = void*;
@@ -103,7 +104,7 @@ namespace strumpack {
       /**
        * Default constructor, makes an empty 0 x 0 matrix.
        */
-      HODLRMatrix() {}
+      BPACKMatrix() {}
 
       /**
        * Construct an HODLR approximation for the kernel matrix K.
@@ -112,11 +113,11 @@ namespace strumpack {
        * internally.
        * \param K Kernel matrix object. The data associated with this
        * kernel will be permuted according to the clustering algorithm
-       * selected by the HODLROptions objects. The permutation will be
+       * selected by the BPACKOptions objects. The permutation will be
        * stored in the kernel object.
        * \param opts object containing a number of HODLR options
        */
-      HODLRMatrix(const MPIComm& c, kernel::Kernel<real_t>& K,
+      BPACKMatrix(const MPIComm& c, kernel::Kernel<real_t>& K,
                   const opts_t& opts);
 
       /**
@@ -136,7 +137,7 @@ namespace strumpack {
        * evaluates/returns the matrix element A(i,j)
        * \param opts object containing a number of HODLR options
        */
-      HODLRMatrix(const MPIComm& c, const structured::ClusterTree& tree,
+      BPACKMatrix(const MPIComm& c, const structured::ClusterTree& tree,
                   const std::function<scalar_t(int i, int j)>& Aelem,
                   const opts_t& opts);
 
@@ -161,7 +162,7 @@ namespace strumpack {
        * The ExtractionMeta object can be ignored.
        * \param opts object containing a number of HODLR options
        */
-      HODLRMatrix(const MPIComm& c, const structured::ClusterTree& tree,
+      BPACKMatrix(const MPIComm& c, const structured::ClusterTree& tree,
                   const elem_blocks_t& Aelem, const opts_t& opts);
 
 
@@ -180,9 +181,9 @@ namespace strumpack {
        * be allocated.
        * \param opts object containing a number of options for HODLR
        * compression
-       * \see compress, HODLROptions
+       * \see compress, BPACKOptions
        */
-      HODLRMatrix(const MPIComm& c, const structured::ClusterTree& tree,
+      BPACKMatrix(const MPIComm& c, const structured::ClusterTree& tree,
                   const std::function<
                   void(Trans op, const DenseM_t& R, DenseM_t& S)>& Amult,
                   const opts_t& opts);
@@ -197,9 +198,9 @@ namespace strumpack {
        * \param t tree specifying the HODLR matrix partitioning
        * \param opts object containing a number of options for HODLR
        * compression
-       * \see compress, HODLROptions
+       * \see compress, BPACKOptions
        */
-      HODLRMatrix(const MPIComm& c, const structured::ClusterTree& tree,
+      BPACKMatrix(const MPIComm& c, const structured::ClusterTree& tree,
                   const opts_t& opts);
 
       /**
@@ -217,7 +218,7 @@ namespace strumpack {
        * \param d spatial dimension of the points
        * \param opts options, with use_h2() set
        */
-      HODLRMatrix(const MPIComm& c, int n, const real_t* coords, int d,
+      BPACKMatrix(const MPIComm& c, int n, const real_t* coords, int d,
                   const opts_t& opts);
 
       /**
@@ -231,38 +232,38 @@ namespace strumpack {
        * \param graph connectivity info for the dofs
        * \param opts object containing a number of options for HODLR
        * compression
-       * \see compress, HODLROptions
+       * \see compress, BPACKOptions
        */
       template<typename integer_t>
-      HODLRMatrix(const MPIComm& c, const structured::ClusterTree& tree,
+      BPACKMatrix(const MPIComm& c, const structured::ClusterTree& tree,
                   const CSRGraph<integer_t>& graph, const opts_t& opts);
 
       /**
        * Copy constructor is not supported.
        */
-      HODLRMatrix(const HODLRMatrix<scalar_t>& h) = delete;
+      BPACKMatrix(const BPACKMatrix<scalar_t>& h) = delete;
 
       /**
        * Move constructor.
-       * \param h HODLRMatrix to move from, will be emptied.
+       * \param h BPACKMatrix to move from, will be emptied.
        */
-      HODLRMatrix(HODLRMatrix<scalar_t>&& h) { *this = std::move(h); }
+      BPACKMatrix(BPACKMatrix<scalar_t>&& h) { *this = std::move(h); }
 
       /**
        * Virtual destructor.
        */
-      virtual ~HODLRMatrix();
+      virtual ~BPACKMatrix();
 
       /**
        * Copy assignment operator is not supported.
        */
-      HODLRMatrix<scalar_t>& operator=(const HODLRMatrix<scalar_t>& h) = delete;
+      BPACKMatrix<scalar_t>& operator=(const BPACKMatrix<scalar_t>& h) = delete;
 
       /**
        * Move assignment operator.
-       * \param h HODLRMatrix to move from, will be emptied.
+       * \param h BPACKMatrix to move from, will be emptied.
        */
-      HODLRMatrix<scalar_t>& operator=(HODLRMatrix<scalar_t>&& h);
+      BPACKMatrix<scalar_t>& operator=(BPACKMatrix<scalar_t>&& h);
 
       /**
        * Return the number of rows in the matrix.
@@ -643,25 +644,25 @@ namespace strumpack {
 
 
     template<typename scalar_t> struct AelemCommPtrs {
-      const typename HODLRMatrix<scalar_t>::delem_blocks_t* Aelem;
+      const typename BPACKMatrix<scalar_t>::delem_blocks_t* Aelem;
       const MPIComm* c;
       const BLACSGrid* gl;
       const BLACSGrid* g0;
     };
 
-    template<typename scalar_t> void HODLR_block_evaluation
+    template<typename scalar_t> void BPACK_block_evaluation
     (int* Ninter, int* Nallrows, int* Nallcols, std::int64_t* Nalldat_loc,
      int* allrows, int* allcols, scalar_t* alldat_loc,
      int* rowids, int* colids, int* pgids, int* Npmap, int* pmaps,
      void* AC);
 
-    template<typename scalar_t> void HODLR_block_evaluation_seq
+    template<typename scalar_t> void BPACK_block_evaluation_seq
     (int* Ninter, int* Nallrows, int* Nallcols, std::int64_t* Nalldat_loc,
      int* allrows, int* allcols, scalar_t* alldat_loc,
      int* rowids, int* colids, int* pgids, int* Npmap, int* pmaps,
      void* f);
 
-  } // end namespace HODLR
+  } // end namespace bpack
 } // end namespace strumpack
 
-#endif // STRUMPACK_HODLR_MATRIX_HPP
+#endif // STRUMPACK_BPACK_MATRIX_HPP

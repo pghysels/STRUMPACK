@@ -510,7 +510,7 @@ strumpack::HSS::HSSOptions HSSOptions<scalar>\endlink, inside the
 described in \link HSS_Preconditioning HSS Preconditioning\endlink.
 
 Likewise, the HODLR specific options are stored in an object of type \link
-strumpack::HODLR::HODLROptions HODLROptions<scalar>\endlink, inside the
+strumpack::bpack::BPACKOptions BPACKOptions<scalar>\endlink, inside the
 \link strumpack::SPOptions SPOptions\endlink object.
 \code {.bash}
 # HODLR Options:

@@ -145,7 +145,7 @@ int main(int argc, char *argv[]) {
 
 #if defined(STRUMPACK_USE_BPACK)
   {
-    HODLR::HODLROptions<scalar_t> opts;
+    bpack::BPACKOptions<scalar_t> opts;
     opts.set_verbose(true);
     opts.set_rel_tol(rtol);
     opts.set_from_command_line(argc, argv);

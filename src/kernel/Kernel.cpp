@@ -107,7 +107,7 @@ template<typename scalar_t> void STRUMPACK_kernel_fit_HODLR_MPI
 #if defined(STRUMPACK_USE_BPACK)
   auto KR = static_cast<STRUMPACKKernelRegression<scalar_t>*>(kernel);
   std::vector<scalar_t> vl(labels, labels+KR->K_->n());
-  HODLR::HODLROptions<scalar_t> opts;
+  bpack::BPACKOptions<scalar_t> opts;
   opts.set_verbose(false);
   opts.set_clustering_algorithm(ClusteringAlgorithm::COBBLE);
   opts.set_from_command_line(argc, argv);

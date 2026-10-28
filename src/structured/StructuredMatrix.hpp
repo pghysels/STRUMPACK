@@ -203,8 +203,8 @@ namespace strumpack {
      * | LOSSY     |  X   |      | X     |      |    |     |    |      |        |       |       | X | X | X | X |
      * | LOSSLESS  |  X   |      | X     |      |    |     |    |      |        |       |       | X | X | X | X |
      *
-     * \see HSS::HSSMatrix, BLR::BLRMatrix, HODLR::HODLRMatrix,
-     * HODLR::ButterflyMatrix, ...
+     * \see HSS::HSSMatrix, BLR::BLRMatrix, bpack::BPACKMatrix,
+     * bpack::ButterflyMatrix, ...
      */
     template<typename scalar_t> class StructuredMatrix {
       using real_t = typename RealType<scalar_t>::value_type;

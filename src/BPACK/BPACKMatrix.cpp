@@ -33,12 +33,12 @@
 #include "misc/Tools.hpp"
 #include "misc/TaskTimer.hpp"
 #include "clustering/Clustering.hpp"
-#include "HODLRMatrix.hpp"
-#include "HODLRWrapper.hpp"
+#include "BPACKMatrix.hpp"
+#include "BPACKWrapper.hpp"
 
 namespace strumpack {
 
-  namespace HODLR {
+  namespace bpack {
 
     template<typename T> struct KernelCommPtrs {
       const kernel::Kernel<T>* K;
@@ -57,13 +57,13 @@ namespace strumpack {
      * \param v output, kernel value
      * \param kernel pointer to Kernel object
      */
-    template<typename scalar_t> void HODLR_kernel_evaluation
+    template<typename scalar_t> void BPACK_kernel_evaluation
     (int* i, int* j, scalar_t* v, C2Fptr KC) {
       const auto& K = *(static_cast<KernelCommPtrs<scalar_t>*>(KC)->K);
       *v = K.eval(*i-1, *j-1);
     }
 
-    template<typename scalar_t> void HODLR_kernel_block_evaluation
+    template<typename scalar_t> void BPACK_kernel_block_evaluation
     (int* Ninter, int* Nallrows, int* Nallcols, std::int64_t* Nalldat_loc,
      int* allrows, int* allcols, scalar_t* alldat_loc,
      int* rowids, int* colids, int* pgids, int* Npmap, int* pmaps,
@@ -91,13 +91,13 @@ namespace strumpack {
       }
     }
 
-    template<typename scalar_t> void HODLR_element_evaluation
+    template<typename scalar_t> void BPACK_element_evaluation
     (int* i, int* j, scalar_t* v, C2Fptr elem) {
       *v = static_cast<std::function<scalar_t(int,int)>*>
         (elem)->operator()(*i-1, *j-1);
     }
 
-    template<typename scalar_t> void HODLR_block_evaluation
+    template<typename scalar_t> void BPACK_block_evaluation
     (int* Ninter, int* Nallrows, int* Nallcols, std::int64_t* Nalldat_loc,
      int* allrows, int* allcols, scalar_t* alldat_loc,
      int* rowids, int* colids, int* pgids, int* Npmap, int* pmaps,
@@ -133,7 +133,7 @@ namespace strumpack {
       temp->Aelem->operator()(I, J, B, e);
     }
 
-    template<typename scalar_t> void HODLR_block_evaluation_seq
+    template<typename scalar_t> void BPACK_block_evaluation_seq
     (int* Ninter, int* Nallrows, int* Nallcols, std::int64_t* Nalldat_loc,
      int* allrows, int* allcols, scalar_t* alldat_loc,
      int* rowids, int* colids, int* pgids, int* Npmap, int* pmaps,
@@ -160,12 +160,12 @@ namespace strumpack {
         {nullptr, *Ninter, *Nallrows, *Nallcols,
          allrows, allcols, rowids, colids, pgids, *Npmap, pmaps,
          *Nalldat_loc};
-      static_cast<typename HODLRMatrix<scalar_t>::elem_blocks_t*>
+      static_cast<typename BPACKMatrix<scalar_t>::elem_blocks_t*>
         (f)->operator()(I, J, B, e);
     }
 
 
-    template<typename scalar_t> HODLRMatrix<scalar_t>::HODLRMatrix
+    template<typename scalar_t> BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, kernel::Kernel<real_t>& K, const opts_t& opts) {
       rows_ = cols_ = K.n();
       structured::ClusterTree tree(rows_);
@@ -182,74 +182,74 @@ namespace strumpack {
       Fcomm_ = MPI_Comm_c2f(c_->comm());
       options_init(opts);
       perm_.resize(rows_);
-      HODLR_set_I_option<scalar_t>(options_, "knn", opts.knn_hodlrbf());
-      HODLR_set_I_option<scalar_t>(options_, "RecLR_leaf", opts.lr_leaf());
+      BPACK_set_I_option<scalar_t>(options_, "knn", opts.knn_hodlrbf());
+      BPACK_set_I_option<scalar_t>(options_, "RecLR_leaf", opts.lr_leaf());
       if (opts.geo() == 1) {
         // do not pass any neighbor info to the HODLR code
-        HODLR_set_I_option<scalar_t>(options_, "nogeo", 1);
-        HODLR_construct_init<scalar_t,real_t>
+        BPACK_set_I_option<scalar_t>(options_, "nogeo", 1);
+        BPACK_construct_init<scalar_t,real_t>
           (rows_, 0, nullptr, nullptr, lvls_-1, leafs_.data(), perm_.data(),
            lrows_, ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
            nullptr, nullptr, nullptr);
       } else {
-        HODLR_set_I_option<scalar_t>(options_, "Nmin_leaf", opts.leaf_size());
-        HODLR_set_I_option<scalar_t>(options_, "xyzsort", 1);
-        HODLR_set_I_option<scalar_t>(options_, "nogeo", 0);
+        BPACK_set_I_option<scalar_t>(options_, "Nmin_leaf", opts.leaf_size());
+        BPACK_set_I_option<scalar_t>(options_, "xyzsort", 1);
+        BPACK_set_I_option<scalar_t>(options_, "nogeo", 0);
         // pass the data points to the HODLR code, let the HODLR code
         // figure out the permutation etc
         int root_size = rows_;
-        HODLR_construct_init<scalar_t,real_t>
+        BPACK_construct_init<scalar_t,real_t>
           (rows_, K.d(), K.data().data(), nullptr, 0, &root_size,
            perm_.data(), lrows_, ho_bf_, options_, stats_, msh_,
            kerquant_, ptree_, nullptr, nullptr, nullptr);
       }
       if (opts.verbose())
-        HODLR_printoptions<scalar_t>(options_, ptree_);
+        BPACK_printoptions<scalar_t>(options_, ptree_);
       perm_init();
       dist_init();
       KernelCommPtrs<real_t> KC{&K, c_};
-      HODLR_construct_element_compute<scalar_t>
+      BPACK_construct_element_compute<scalar_t>
         (ho_bf_, options_, stats_, msh_, kerquant_,
-         ptree_, &(HODLR_kernel_evaluation<scalar_t>),
-         &(HODLR_kernel_block_evaluation<scalar_t>), &KC);
+         ptree_, &(BPACK_kernel_evaluation<scalar_t>),
+         &(BPACK_kernel_block_evaluation<scalar_t>), &KC);
       // if (opts.geo() != 1) {
       //   K.permutation() = perm();
       //   K.permute();
       // }
     }
 
-    template<typename scalar_t> HODLRMatrix<scalar_t>::HODLRMatrix
+    template<typename scalar_t> BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const std::function<scalar_t(int i, int j)>& Aelem,
-     const opts_t& opts) : HODLRMatrix<scalar_t>(c, tree, opts) {
+     const opts_t& opts) : BPACKMatrix<scalar_t>(c, tree, opts) {
       // 1 = block extraction, 0 = element
-      HODLR_set_I_option<scalar_t>(options_, "elem_extract", 0);
-      HODLR_construct_element_compute<scalar_t>
+      BPACK_set_I_option<scalar_t>(options_, "elem_extract", 0);
+      BPACK_construct_element_compute<scalar_t>
         (ho_bf_, options_, stats_, msh_, kerquant_,
-         ptree_, &(HODLR_element_evaluation<scalar_t>), nullptr,
+         ptree_, &(BPACK_element_evaluation<scalar_t>), nullptr,
          const_cast<std::function<scalar_t(int i, int j)>*>(&Aelem));
     }
 
-    template<typename scalar_t> HODLRMatrix<scalar_t>::HODLRMatrix
+    template<typename scalar_t> BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const elem_blocks_t& Aelem, const opts_t& opts)
-      : HODLRMatrix<scalar_t>(c, tree, opts) {
+      : BPACKMatrix<scalar_t>(c, tree, opts) {
       // 1 = block extraction, 0 = element
-      HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1);
-      HODLR_construct_element_compute<scalar_t>
+      BPACK_set_I_option<scalar_t>(options_, "elem_extract", 1);
+      BPACK_construct_element_compute<scalar_t>
         (ho_bf_, options_, stats_, msh_, kerquant_,
-         ptree_, nullptr, &(HODLR_block_evaluation_seq<scalar_t>),
+         ptree_, nullptr, &(BPACK_block_evaluation_seq<scalar_t>),
          const_cast<elem_blocks_t*>(&Aelem));
     }
 
-    template<typename scalar_t> HODLRMatrix<scalar_t>::HODLRMatrix
+    template<typename scalar_t> BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const mult_t& Amult, const opts_t& opts)
-      : HODLRMatrix<scalar_t>(c, tree, opts) {
+      : BPACKMatrix<scalar_t>(c, tree, opts) {
       compress(Amult);
     }
 
-    template<typename scalar_t> HODLRMatrix<scalar_t>::HODLRMatrix
+    template<typename scalar_t> BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const opts_t& opts) {
       rows_ = cols_ = tree.size;
@@ -263,7 +263,7 @@ namespace strumpack {
       Fcomm_ = MPI_Comm_c2f(c_->comm());
       options_init(opts);
       perm_.resize(rows_);
-      HODLR_construct_init<scalar_t,real_t>
+      BPACK_construct_init<scalar_t,real_t>
         (rows_, 0, nullptr, nullptr, lvls_-1, leafs_.data(), perm_.data(),
          lrows_, ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
          nullptr, nullptr, nullptr);
@@ -271,15 +271,15 @@ namespace strumpack {
       dist_init();
     }
 
-    template<typename scalar_t> HODLRMatrix<scalar_t>::HODLRMatrix
+    template<typename scalar_t> BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, int n, const real_t* coords, int d,
      const opts_t& opts) {
       if (!opts.use_h2())
         throw std::invalid_argument
-          ("HODLRMatrix: the coordinate constructor needs opts.use_h2()");
+          ("BPACKMatrix: the coordinate constructor needs opts.use_h2()");
       if (d < 1 || d > 3)
         throw std::invalid_argument
-          ("HODLRMatrix: an H2 takes 1 to 3 dimensional points");
+          ("BPACKMatrix: an H2 takes 1 to 3 dimensional points");
       rows_ = cols_ = n;
       h2_ = true;
       h2_dim_ = d;
@@ -293,7 +293,7 @@ namespace strumpack {
       // its own Morton tree and hands back the permutation and this rank's
       // row count
       int root_size = rows_;
-      HODLR_construct_init<scalar_t,real_t>
+      BPACK_construct_init<scalar_t,real_t>
         (rows_, d, const_cast<real_t*>(coords), nullptr, 0, &root_size,
          perm_.data(), lrows_, ho_bf_, options_, stats_, msh_, kerquant_,
          ptree_, nullptr, nullptr, nullptr);
@@ -307,7 +307,7 @@ namespace strumpack {
       const DenseMatrix<bool>* adm;
     };
 
-    // template<typename integer_t> void HODLR_admissibility_query
+    // template<typename integer_t> void BPACK_admissibility_query
     // (int* m, int* n, int* admissible, C2Fptr fdata) {
     //   auto& info = *static_cast<AdmInfo<integer_t>*>(fdata);
     //   auto& adm = *(info.adm);
@@ -322,7 +322,7 @@ namespace strumpack {
     // }
 
     template<typename scalar_t> template<typename integer_t>
-    HODLRMatrix<scalar_t>::HODLRMatrix
+    BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<integer_t>& graph, const opts_t& opts) {
       rows_ = cols_ = tree.size;
@@ -336,9 +336,9 @@ namespace strumpack {
       Fcomm_ = MPI_Comm_c2f(c_->comm());
       options_init(opts);
       perm_.resize(rows_);
-      HODLR_set_I_option<scalar_t>(options_, "nogeo", 3);
+      BPACK_set_I_option<scalar_t>(options_, "nogeo", 3);
       int knn = opts.knn_hodlrbf();
-      HODLR_set_I_option<scalar_t>(options_, "knn", knn);
+      BPACK_set_I_option<scalar_t>(options_, "knn", knn);
       DenseMatrix<int> nns(knn, rows_);
       { TIMER_TIME(TaskType::NEIGHBOR_SEARCH, 0, t_knn);
         nns.fill(0);
@@ -369,7 +369,7 @@ namespace strumpack {
         }
       }
       { TIMER_TIME(TaskType::CONSTRUCT_INIT, 0, t_construct_h);
-        HODLR_construct_init<scalar_t,real_t>
+        BPACK_construct_init<scalar_t,real_t>
           (rows_, 0, nullptr, nns.data(), lvls_-1, leafs_.data(), perm_.data(),
            lrows_, ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
            nullptr, nullptr, nullptr);
@@ -380,51 +380,51 @@ namespace strumpack {
 
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::options_init(const opts_t& opts) {
+    BPACKMatrix<scalar_t>::options_init(const opts_t& opts) {
       auto P = c_->size();
       std::vector<int> groups(P);
       std::iota(groups.begin(), groups.end(), 0);
 
       // create hodlr data structures
-      HODLR_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
-      HODLR_createoptions<scalar_t>(options_);
-      HODLR_createstats<scalar_t>(stats_);
+      BPACK_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
+      BPACK_createoptions<scalar_t>(options_);
+      BPACK_createstats<scalar_t>(stats_);
 
       // set hodlr options
-      HODLR_set_I_option<scalar_t>(options_, "verbosity", opts.verbose() ? 2 : -2);
-      // HODLR_set_I_option<scalar_t>(options_, "Nbundle", 8);
-      // HODLR_set_I_option<scalar_t>(options_, "rmax", 10000);
-      HODLR_set_I_option<scalar_t>(options_, "nogeo", 1);
-      HODLR_set_I_option<scalar_t>(options_, "Nmin_leaf", rows_);
+      BPACK_set_I_option<scalar_t>(options_, "verbosity", opts.verbose() ? 2 : -2);
+      // BPACK_set_I_option<scalar_t>(options_, "Nbundle", 8);
+      // BPACK_set_I_option<scalar_t>(options_, "rmax", 10000);
+      BPACK_set_I_option<scalar_t>(options_, "nogeo", 1);
+      BPACK_set_I_option<scalar_t>(options_, "Nmin_leaf", rows_);
       // set RecLR_leaf to 2 for RRQR at bottom level of Hierarchical BACA
-      HODLR_set_I_option<scalar_t>(options_, "RecLR_leaf", opts.lr_leaf()); // 5 = new version of BACA
-      HODLR_set_I_option<scalar_t>(options_, "BACA_Batch", opts.BACA_block_size());
-      HODLR_set_I_option<scalar_t>(options_, "xyzsort", 0);
-      HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1); // block extraction
+      BPACK_set_I_option<scalar_t>(options_, "RecLR_leaf", opts.lr_leaf()); // 5 = new version of BACA
+      BPACK_set_I_option<scalar_t>(options_, "BACA_Batch", opts.BACA_block_size());
+      BPACK_set_I_option<scalar_t>(options_, "xyzsort", 0);
+      BPACK_set_I_option<scalar_t>(options_, "elem_extract", 1); // block extraction
       // set ErrFillFull to 1 to check acc for extraction code
-      //HODLR_set_I_option<scalar_t>(options_, "ErrFillFull", opts.verbose() ? 1 : 0);
-      HODLR_set_I_option<scalar_t>(options_, "ErrFillFull", 0);
-      HODLR_set_I_option<scalar_t>(options_, "rank0", opts.rank_guess());
-      HODLR_set_I_option<scalar_t>(options_, "less_adapt", opts.less_adapt()); // 0 or 1
-      HODLR_set_I_option<scalar_t>(options_, "forwardN15flag", opts.BF_entry_n15()); // 0, 1, 2, 3
+      //BPACK_set_I_option<scalar_t>(options_, "ErrFillFull", opts.verbose() ? 1 : 0);
+      BPACK_set_I_option<scalar_t>(options_, "ErrFillFull", 0);
+      BPACK_set_I_option<scalar_t>(options_, "rank0", opts.rank_guess());
+      BPACK_set_I_option<scalar_t>(options_, "less_adapt", opts.less_adapt()); // 0 or 1
+      BPACK_set_I_option<scalar_t>(options_, "forwardN15flag", opts.BF_entry_n15()); // 0, 1, 2, 3
       // forwardN15flag 3 (tree-based adaptive sampling) runs with pattern
       // computation 1, and ButterflyPACK only asserts that in debug builds,
       // so a Release run would silently sample with the default pat_comp 3
       if (opts.BF_entry_n15() == 3)
-        HODLR_set_I_option<scalar_t>(options_, "pat_comp", 1);
-      HODLR_set_I_option<scalar_t>(options_, "cpp", 1);
-      HODLR_set_D_option<scalar_t>(options_, "sample_para", opts.BF_sampling_parameter());
-      HODLR_set_D_option<scalar_t>(options_, "sample_para_outer", opts.BF_sampling_parameter());
-      HODLR_set_D_option<scalar_t>(options_, "rankrate", opts.rank_rate());
+        BPACK_set_I_option<scalar_t>(options_, "pat_comp", 1);
+      BPACK_set_I_option<scalar_t>(options_, "cpp", 1);
+      BPACK_set_D_option<scalar_t>(options_, "sample_para", opts.BF_sampling_parameter());
+      BPACK_set_D_option<scalar_t>(options_, "sample_para_outer", opts.BF_sampling_parameter());
+      BPACK_set_D_option<scalar_t>(options_, "rankrate", opts.rank_rate());
       if (opts.butterfly_levels() > 0)
-        HODLR_set_I_option<scalar_t>(options_, "LRlevel", opts.butterfly_levels());
-      HODLR_set_D_option<scalar_t>(options_, "tol_comp", opts.rel_tol());
-      HODLR_set_D_option<scalar_t>(options_, "tol_rand", opts.rel_tol());
-      HODLR_set_D_option<scalar_t>(options_, "tol_Rdetect", 0.1*opts.rel_tol());
+        BPACK_set_I_option<scalar_t>(options_, "LRlevel", opts.butterfly_levels());
+      BPACK_set_D_option<scalar_t>(options_, "tol_comp", opts.rel_tol());
+      BPACK_set_D_option<scalar_t>(options_, "tol_rand", opts.rel_tol());
+      BPACK_set_D_option<scalar_t>(options_, "tol_Rdetect", 0.1*opts.rel_tol());
       // (set only when used: ButterflyPACK without its GPU backend
       // does not know the option)
       if (opts.use_gpu() > 0)
-        HODLR_set_I_option<scalar_t>(options_, "HODLR_use_gpu", opts.use_gpu());
+        BPACK_set_I_option<scalar_t>(options_, "HODLR_use_gpu", opts.use_gpu());
       if (opts.use_h2()) {
         // H2 (format 7) overrides what does not apply to it.  It clusters the
         // points itself, so Nmin_leaf is a real leaf size here rather than
@@ -432,10 +432,10 @@ namespace strumpack {
         // entries come through the block callback (elem_extract 2), and
         // c_bpack_factor does the compression, either alone (precon 2) or
         // with the factorization.
-        HODLR_set_I_option<scalar_t>(options_, "format", 7);
-        HODLR_set_I_option<scalar_t>(options_, "sym", 0);
-        HODLR_set_I_option<scalar_t>(options_, "H2_unstructured", 1);
-        HODLR_set_I_option<scalar_t>(options_, "nogeo", 0);
+        BPACK_set_I_option<scalar_t>(options_, "format", 7);
+        BPACK_set_I_option<scalar_t>(options_, "sym", 0);
+        BPACK_set_I_option<scalar_t>(options_, "H2_unstructured", 1);
+        BPACK_set_I_option<scalar_t>(options_, "nogeo", 0);
         // An H2 refuses a leaf larger than the matrix, and a front's
         // separator can be smaller than the leaf size the options ask for.
         // The leaf also fixes the tree's depth: ButterflyPACK counts the
@@ -463,14 +463,14 @@ namespace strumpack {
           for (int i=0; i<h2_dim; i++) shrunk *= gl;
           h2_leaf = int(std::min<std::int64_t>(shrunk, h2_leaf));
         }
-        HODLR_set_I_option<scalar_t>(options_, "Nmin_leaf", h2_leaf);
+        BPACK_set_I_option<scalar_t>(options_, "Nmin_leaf", h2_leaf);
         // 1: the blocks are fetched in rounds, one collective callback call
         // each, as the HODLR path does.  With 2 an H2 calls the callback from
         // every thread as it needs an entry, and this caller's is not
         // re-entrant: it extracts from the children's contribution blocks
         // and, for F22, from the Schur complement, both through ButterflyPACK.
-        HODLR_set_I_option<scalar_t>(options_, "elem_extract", 1);
-        HODLR_set_I_option<scalar_t>(options_, "precon",
+        BPACK_set_I_option<scalar_t>(options_, "elem_extract", 1);
+        BPACK_set_I_option<scalar_t>(options_, "precon",
                                      opts.compression_only() ? 2 : 1);
         // ButterflyPACK leaves these at defaults that suit its own drivers;
         // a sweep of all five on a 200^3 Poisson front (4 ranks, one GPU
@@ -482,40 +482,40 @@ namespace strumpack {
         // They are also the three H2_partial requires, so they stay fixed
         // rather than becoming knobs.  H2_lazy_schur=2 only validates
         // together with H2_use_sketch=2.
-        HODLR_set_I_option<scalar_t>(options_, "H2_use_sketch", 2);
-        HODLR_set_I_option<scalar_t>(options_, "H2_lazy_schur", 2);
-        HODLR_set_I_option<scalar_t>(options_, "H2_XRR_factor", 1);
+        BPACK_set_I_option<scalar_t>(options_, "H2_use_sketch", 2);
+        BPACK_set_I_option<scalar_t>(options_, "H2_lazy_schur", 2);
+        BPACK_set_I_option<scalar_t>(options_, "H2_XRR_factor", 1);
         // the two that are worth tuning per problem: lossy factors (GPU
         // only) and the ID proxy mode, both off by default
-        HODLR_set_I_option<scalar_t>(options_, "H2_compress_factors",
+        BPACK_set_I_option<scalar_t>(options_, "H2_compress_factors",
                                      opts.H2_compress_factors());
-        HODLR_set_I_option<scalar_t>(options_, "H2_ID_proxy",
+        BPACK_set_I_option<scalar_t>(options_, "H2_ID_proxy",
                                      opts.H2_ID_proxy());
         // An absolute tolerance for the IDs: ButterflyPACK's rank rule is
         // |R_kk| > max(tol_comp |R_11|, tol_comp H2_s_op), so an absolute
         // floor of abs_tol is H2_s_op = abs_tol / tol_comp.  abs_tol 0
         // (the H2 default) leaves the floor off, as ButterflyPACK does.
-        HODLR_set_D_option<scalar_t>
+        BPACK_set_D_option<scalar_t>
           (options_, "H2_s_op", opts.abs_tol() > 0 && opts.rel_tol() > 0
            ? double(opts.abs_tol()) / double(opts.rel_tol()) : 0.);
         if (opts.use_gpu() > 0) {
-          // the H2 backend, not the HODLR one: HODLR_gpu_check_options
+          // the H2 backend, not the HODLR one: BPACK_gpu_check_options
           // requires format 1, so leaving HODLR_use_gpu set would stop the run
-          HODLR_set_I_option<scalar_t>(options_, "HODLR_use_gpu", 0);
-          HODLR_set_I_option<scalar_t>(options_, "H2_use_gpu", opts.use_gpu());
+          BPACK_set_I_option<scalar_t>(options_, "HODLR_use_gpu", 0);
+          BPACK_set_I_option<scalar_t>(options_, "H2_use_gpu", opts.use_gpu());
         }
       }
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::set_sampling_parameter(double sample_param) {
-      HODLR_set_D_option<scalar_t>(options_, "sample_para", sample_param);
-      HODLR_set_D_option<scalar_t>(options_, "sample_para_outer", sample_param);
+    BPACKMatrix<scalar_t>::set_sampling_parameter(double sample_param) {
+      BPACK_set_D_option<scalar_t>(options_, "sample_para", sample_param);
+      BPACK_set_D_option<scalar_t>(options_, "sample_para_outer", sample_param);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::set_BACA_block(int bsize) {
-      HODLR_set_I_option<scalar_t>(options_, "BACA_Batch", bsize);
+    BPACKMatrix<scalar_t>::set_BACA_block(int bsize) {
+      BPACK_set_I_option<scalar_t>(options_, "BACA_Batch", bsize);
     }
 
 
@@ -527,7 +527,7 @@ namespace strumpack {
     // in increasing order, the rank owning the caller row sends it, and q
     // receives those in that same order.  Reversing the two lists gives the
     // opposite direction, so one pair covers both.
-    template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_redist_init() {
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::h2_redist_init() {
       auto P = c_->size();
       if (P == 1) return;
       auto rank = c_->rank();
@@ -547,7 +547,7 @@ namespace strumpack {
         }
     }
 
-    template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_to_tree
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::h2_to_tree
     (const DenseM_t& X, DenseM_t& T) const {
       auto P = c_->size();
       if (P == 1) {
@@ -571,7 +571,7 @@ namespace strumpack {
           for (std::size_t j=0; j<nc; j++) T(i, j) = *pbuf[p]++;
     }
 
-    template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_from_tree
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::h2_from_tree
     (const DenseM_t& T, DenseM_t& X) const {
       auto P = c_->size();
       if (P == 1) {
@@ -595,14 +595,14 @@ namespace strumpack {
           for (std::size_t j=0; j<nc; j++) X(i, j) = *pbuf[q]++;
     }
 
-    template<typename scalar_t> void HODLRMatrix<scalar_t>::perm_init() {
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::perm_init() {
       iperm_.resize(rows_);
       c_->broadcast(perm_);
       for (int i=1; i<=rows_; i++)
         iperm_[perm_[i-1]-1] = i;
     }
 
-    template<typename scalar_t> void HODLRMatrix<scalar_t>::dist_init() {
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::dist_init() {
       auto P = c_->size();
       auto rank = c_->rank();
       dist_.resize(P+1);
@@ -611,17 +611,17 @@ namespace strumpack {
       for (int p=0; p<P; p++) dist_[p+1] += dist_[p];
     }
 
-    template<typename scalar_t> HODLRMatrix<scalar_t>::~HODLRMatrix() {
-      if (stats_) HODLR_deletestats<scalar_t>(stats_);
-      if (ptree_) HODLR_deleteproctree<scalar_t>(ptree_);
-      if (msh_) HODLR_deletemesh<scalar_t>(msh_);
-      if (kerquant_) HODLR_deletekernelquant<scalar_t>(kerquant_);
-      if (ho_bf_) HODLR_delete<scalar_t>(ho_bf_);
-      if (options_) HODLR_deleteoptions<scalar_t>(options_);
+    template<typename scalar_t> BPACKMatrix<scalar_t>::~BPACKMatrix() {
+      if (stats_) BPACK_deletestats<scalar_t>(stats_);
+      if (ptree_) BPACK_deleteproctree<scalar_t>(ptree_);
+      if (msh_) BPACK_deletemesh<scalar_t>(msh_);
+      if (kerquant_) BPACK_deletekernelquant<scalar_t>(kerquant_);
+      if (ho_bf_) BPACK_delete<scalar_t>(ho_bf_);
+      if (options_) BPACK_deleteoptions<scalar_t>(options_);
     }
 
-    template<typename scalar_t> HODLRMatrix<scalar_t>&
-    HODLRMatrix<scalar_t>::operator=(HODLRMatrix<scalar_t>&& h) {
+    template<typename scalar_t> BPACKMatrix<scalar_t>&
+    BPACKMatrix<scalar_t>::operator=(BPACKMatrix<scalar_t>&& h) {
       ho_bf_ = h.ho_bf_;       h.ho_bf_ = nullptr;
       options_ = h.options_;   h.options_ = nullptr;
       stats_ = h.stats_;       h.stats_ = nullptr;
@@ -655,44 +655,44 @@ namespace strumpack {
     }
 
     template<typename scalar_t> double
-    HODLRMatrix<scalar_t>::get_stat(const std::string& name) const {
+    BPACKMatrix<scalar_t>::get_stat(const std::string& name) const {
       if (!stats_) return 0;
       return BPACK_get_stat<scalar_t>(stats_, name);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::print_stats() {
+    BPACKMatrix<scalar_t>::print_stats() {
       if (!stats_) return;
-      HODLR_printstats<scalar_t>(stats_, ptree_);
+      BPACK_printstats<scalar_t>(stats_, ptree_);
     }
 
-    template<typename scalar_t> void HODLR_matvec_routine
+    template<typename scalar_t> void BPACK_matvec_routine
     (const char* op, int* nin, int* nout, int* nvec,
      const scalar_t* X, scalar_t* Y, C2Fptr func) {
-      auto A = static_cast<typename HODLRMatrix<scalar_t>::mult_t*>(func);
+      auto A = static_cast<typename BPACKMatrix<scalar_t>::mult_t*>(func);
       DenseMatrixWrapper<scalar_t> Yw(*nout, *nvec, Y, *nout),
         Xw(*nin, *nvec, const_cast<scalar_t*>(X), *nin);
       (*A)(c2T(*op), Xw, Yw);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::compress(const mult_t& Amult) {
+    BPACKMatrix<scalar_t>::compress(const mult_t& Amult) {
       if (c_->is_null()) return;
       C2Fptr f = static_cast<void*>(const_cast<mult_t*>(&Amult));
-      HODLR_construct_matvec_compute<scalar_t>
+      BPACK_construct_matvec_compute<scalar_t>
         (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
-         &(HODLR_matvec_routine<scalar_t>), f);
+         &(BPACK_matvec_routine<scalar_t>), f);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::compress
+    BPACKMatrix<scalar_t>::compress
     (const mult_t& Amult, int rank_guess) {
-      HODLR_set_I_option<scalar_t>(options_, "rank0", rank_guess);
+      BPACK_set_I_option<scalar_t>(options_, "rank0", rank_guess);
       compress(Amult);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::compress(const delem_blocks_t& Aelem) {
+    BPACKMatrix<scalar_t>::compress(const delem_blocks_t& Aelem) {
       BLACSGrid gloc(MPIComm(MPI_COMM_SELF), 1),
         gnull(MPIComm(MPI_COMM_NULL), 1);
       // An H2 reads its entries in c_bpack_factor, not here, so the callback
@@ -704,23 +704,23 @@ namespace strumpack {
         h2_gnull_.reset(new BLACSGrid(MPIComm(MPI_COMM_NULL), 1));
         h2_delem_ptrs_.reset(new AelemCommPtrs<scalar_t>
                              {&h2_delem_, c_, h2_gloc_.get(), h2_gnull_.get()});
-        HODLR_construct_element_compute<scalar_t>
+        BPACK_construct_element_compute<scalar_t>
           (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
-           &(HODLR_element_evaluation<scalar_t>),
-           &(HODLR_block_evaluation<scalar_t>), h2_delem_ptrs_.get());
+           &(BPACK_element_evaluation<scalar_t>),
+           &(BPACK_block_evaluation<scalar_t>), h2_delem_ptrs_.get());
         if (h2_compression_only_)
-          HODLR_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
+          BPACK_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
         return;
       }
       AelemCommPtrs<scalar_t> AC{&Aelem, c_, &gloc, &gnull};
-      HODLR_construct_element_compute<scalar_t>
+      BPACK_construct_element_compute<scalar_t>
         (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
-         &(HODLR_element_evaluation<scalar_t>),
-         &(HODLR_block_evaluation<scalar_t>), &AC);
+         &(BPACK_element_evaluation<scalar_t>),
+         &(BPACK_block_evaluation<scalar_t>), &AC);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::compress(const elem_blocks_t& Aelem) {
+    BPACKMatrix<scalar_t>::compress(const elem_blocks_t& Aelem) {
       // An H2 only stores the callback here and reads the entries in
       // c_bpack_factor, so it keeps its own copy: the caller's lambda is
       // usually a local of the routine that compresses and factors.
@@ -730,17 +730,17 @@ namespace strumpack {
         A = &h2_elem_;
       }
       C2Fptr f = static_cast<void*>(const_cast<elem_blocks_t*>(A));
-      HODLR_construct_element_compute<scalar_t>
+      BPACK_construct_element_compute<scalar_t>
         (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
-         &(HODLR_element_evaluation<scalar_t>),
-         &(HODLR_block_evaluation_seq<scalar_t>), f);
+         &(BPACK_element_evaluation<scalar_t>),
+         &(BPACK_block_evaluation_seq<scalar_t>), f);
       // compression-only (precon 2): nothing else will call factor()
       if (h2_ && h2_compression_only_)
-        HODLR_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
+        BPACK_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::mult
+    BPACKMatrix<scalar_t>::mult
     (Trans op, const DenseM_t& X, DenseM_t& Y) const {
       if (c_->is_null()) return;
       // ButterflyPACK takes ld == rows; a DenseMatrixWrapper view
@@ -755,17 +755,17 @@ namespace strumpack {
       if (h2_) {
         DenseM_t Xt(lrows_, X.cols()), Yt(lrows_, X.cols());
         h2_to_tree(X, Xt);
-        HODLR_mult(char(op), Xt.data(), Yt.data(), lrows_, lrows_, X.cols(),
+        BPACK_mult(char(op), Xt.data(), Yt.data(), lrows_, lrows_, X.cols(),
                    ho_bf_, options_, stats_, ptree_);
         h2_from_tree(Yt, Y);
         return;
       }
-      HODLR_mult(char(op), X.data(), Y.data(), lrows_, lrows_, X.cols(),
+      BPACK_mult(char(op), X.data(), Y.data(), lrows_, lrows_, X.cols(),
                  ho_bf_, options_, stats_, ptree_);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::mult
+    BPACKMatrix<scalar_t>::mult
     (Trans op, const DistM_t& X, DistM_t& Y) const {
       if (c_->is_null()) return;
       DenseM_t Y1D(lrows_, X.cols());
@@ -775,14 +775,14 @@ namespace strumpack {
         // permutes, rather than calling ButterflyPACK on the caller's order
         if (h2_) mult(op, X1D, Y1D);
         else
-          HODLR_mult(char(op), X1D.data(), Y1D.data(), lrows_, lrows_,
+          BPACK_mult(char(op), X1D.data(), Y1D.data(), lrows_, lrows_,
                      X.cols(), ho_bf_, options_, stats_, ptree_);
       }
       redistribute_1D_to_2D(Y1D, Y);
     }
 
     template<typename scalar_t> long long int
-    HODLRMatrix<scalar_t>::inv_mult
+    BPACKMatrix<scalar_t>::inv_mult
     (Trans op, const DenseM_t& X, DenseM_t& Y) const {
       if (c_->is_null()) return 0;
       // ld == rows required, see mult
@@ -796,13 +796,13 @@ namespace strumpack {
       if (h2_) {
         DenseM_t Xt(lrows_, X.cols()), Yt(lrows_, X.cols());
         h2_to_tree(X, Xt);
-        HODLR_inv_mult
+        BPACK_inv_mult
           (char(op), Xt.data(), Yt.data(), lrows_, lrows_, X.cols(),
            ho_bf_, options_, stats_, ptree_);
         h2_from_tree(Yt, Y);
         return get_stat("Flop_C_Mult");
       }
-      HODLR_inv_mult
+      BPACK_inv_mult
         (char(op), X.data(), Y.data(), lrows_, lrows_, X.cols(),
          ho_bf_, options_, stats_, ptree_);
       long long int flops = get_stat("Flop_C_Mult");
@@ -812,7 +812,7 @@ namespace strumpack {
       flops += get_stat("Flop_C_Mult");
       R.scale_and_add(scalar_t(-1.), X);  // R = X - A*Y, residual
       flops += R.rows() * R.cols();
-      HODLR_inv_mult
+      BPACK_inv_mult
         (char(op), R.data(), E.data(), lrows_, lrows_, X.cols(),
          ho_bf_, options_, stats_, ptree_);
       flops += get_stat("Flop_C_Mult");
@@ -821,24 +821,24 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::clear_entry_addend() {
-      if (kerquant_) HODLR_clear_entry_addend<scalar_t>(kerquant_);
+    BPACKMatrix<scalar_t>::clear_entry_addend() {
+      if (kerquant_) BPACK_clear_entry_addend<scalar_t>(kerquant_);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::factor() {
+    BPACKMatrix<scalar_t>::factor() {
       if (c_->is_null()) return;
-      HODLR_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
+      BPACK_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
     }
 
     template<typename scalar_t> long long int
-    HODLRMatrix<scalar_t>::solve(const DenseM_t& B, DenseM_t& X) const {
+    BPACKMatrix<scalar_t>::solve(const DenseM_t& B, DenseM_t& X) const {
       if (c_->is_null()) return 0;
       return inv_mult(Trans::N, B, X);
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::solve(DenseM_t& B) const {
+    BPACKMatrix<scalar_t>::solve(DenseM_t& B) const {
       if (c_->is_null()) return;
       DenseM_t X(B.rows(), B.cols());
       inv_mult(Trans::N, B, X);
@@ -846,7 +846,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::solve(DistM_t& B) const {
+    BPACKMatrix<scalar_t>::solve(DistM_t& B) const {
       if (c_->is_null()) return;
       auto B1D = redistribute_2D_to_1D(B);
       DenseM_t X1D(lrows_, B.cols());
@@ -855,7 +855,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> long long int
-    HODLRMatrix<scalar_t>::solve(const DistM_t& B, DistM_t& X) const {
+    BPACKMatrix<scalar_t>::solve(const DistM_t& B, DistM_t& X) const {
       if (c_->is_null()) return 0;
       DenseM_t X1D(lrows_, X.cols());
       long long int flops = 0;
@@ -876,7 +876,7 @@ namespace strumpack {
     // ExtendAdd uses.  Blocks go to grid ranks only: a grid can be smaller
     // than the communicator (2 x 2 out of 5), and an inactive rank has no
     // local part to receive.
-    template<typename scalar_t> void HODLRMatrix<scalar_t>::h2_extract_2d
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::h2_extract_2d
     (const VecVec_t& I, const VecVec_t& J, std::vector<DistM_t>& B) {
       const int Ninter = I.size(), P = c_->size(), rank = c_->rank();
       const int prows = B[0].nprows(), ngrid = prows * B[0].npcols();
@@ -908,7 +908,7 @@ namespace strumpack {
       }
       std::unique_ptr<scalar_t[]> alldat_loc
         (new scalar_t[std::max<std::int64_t>(total_dat, 1)]);
-      HODLR_extract_elements<scalar_t>
+      BPACK_extract_elements<scalar_t>
         (ho_bf_, options_, msh_, stats_, ptree_, Ninter,
          total_rows, total_cols, total_dat, allrows, allcols,
          alldat_loc.get(), rowidx, colidx, pgids, P, pmaps);
@@ -961,7 +961,7 @@ namespace strumpack {
       }
     }
 
-    template<typename scalar_t> void HODLRMatrix<scalar_t>::extract_elements
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::extract_elements
     (const VecVec_t& I, const VecVec_t& J, std::vector<DistM_t>& B) {
       if (I.empty()) return;
       assert(I.size() == J.size() && I.size() == B.size());
@@ -992,7 +992,7 @@ namespace strumpack {
       }
       std::unique_ptr<scalar_t[]> alldat_loc(new scalar_t[total_dat]);
       auto ptr = alldat_loc.get();
-      HODLR_extract_elements<scalar_t>
+      BPACK_extract_elements<scalar_t>
         (ho_bf_, options_, msh_, stats_, ptree_, Ninter,
          total_rows, total_cols, total_dat, allrows, allcols,
          ptr, rowidx, colidx, pgids, 1, pmaps);
@@ -1007,7 +1007,7 @@ namespace strumpack {
       }
     }
 
-    template<typename scalar_t> void HODLRMatrix<scalar_t>::extract_elements
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::extract_elements
     (const VecVec_t& I, const VecVec_t& J, std::vector<DenseM_t>& B) {
       if (I.empty()) return;
       assert(I.size() == J.size() && I.size() == B.size());
@@ -1032,7 +1032,7 @@ namespace strumpack {
       }
       std::unique_ptr<scalar_t[]> alldat_loc(new scalar_t[total_dat]);
       auto ptr = alldat_loc.get();
-      HODLR_extract_elements<scalar_t>
+      BPACK_extract_elements<scalar_t>
         (ho_bf_, options_, msh_, stats_, ptree_, Ninter,
          total_rows, total_cols, total_dat, allrows, allcols,
          ptr, rowidx, colidx, pgids, 1, pmaps);
@@ -1047,7 +1047,7 @@ namespace strumpack {
       }
     }
 
-    template<typename scalar_t> void HODLRMatrix<scalar_t>::extract_elements
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::extract_elements
     (const Vec_t& I, const Vec_t& J, DenseM_t& B) {
       int m = I.size(), n = J.size(), pgids = 0;
       if (m == 0 || n == 0) return;
@@ -1057,13 +1057,13 @@ namespace strumpack {
       Ji.assign(J.begin(), J.end());
       for (auto& i : Ii) i++;
       for (auto& j : Ji) j++;
-      HODLR_extract_elements<scalar_t>
+      BPACK_extract_elements<scalar_t>
         (ho_bf_, options_, msh_, stats_, ptree_, 1, m, n, m*n,
          Ii.data(), Ji.data(), B.data(), &m, &n, &pgids, 1, pmaps);
     }
 
     template<typename scalar_t> DistributedMatrix<scalar_t>
-    HODLRMatrix<scalar_t>::dense(const BLACSGrid* g) const {
+    BPACKMatrix<scalar_t>::dense(const BLACSGrid* g) const {
       DistM_t A(g, rows_, cols_), I(g, cols_, cols_);
       I.eye();
       mult(Trans::N, I, A);
@@ -1071,7 +1071,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> DenseMatrix<scalar_t>
-    HODLRMatrix<scalar_t>::gather_from_1D(const DenseM_t& A) const {
+    BPACKMatrix<scalar_t>::gather_from_1D(const DenseM_t& A) const {
       // TODO avoid going through 2D
       assert(A.rows() == lrows());
       BLACSGrid g(*c_);
@@ -1081,7 +1081,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> DenseMatrix<scalar_t>
-    HODLRMatrix<scalar_t>::all_gather_from_1D(const DenseM_t& A) const {
+    BPACKMatrix<scalar_t>::all_gather_from_1D(const DenseM_t& A) const {
       // TODO avoid going through 2D
       assert(A.rows() == lrows());
       BLACSGrid g(*c_);
@@ -1091,7 +1091,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> DenseMatrix<scalar_t>
-    HODLRMatrix<scalar_t>::scatter_to_1D(const DenseM_t& A) const {
+    BPACKMatrix<scalar_t>::scatter_to_1D(const DenseM_t& A) const {
       // TODO avoid going through 2D
       assert(A.rows() == rows());
       BLACSGrid g(*c_);
@@ -1101,14 +1101,14 @@ namespace strumpack {
     }
 
     template<typename scalar_t> DenseMatrix<scalar_t>
-    HODLRMatrix<scalar_t>::redistribute_2D_to_1D(const DistM_t& R2D) const {
+    BPACKMatrix<scalar_t>::redistribute_2D_to_1D(const DistM_t& R2D) const {
       DenseM_t R1D(lrows_, R2D.cols());
       redistribute_2D_to_1D(R2D, R1D);
       return R1D;
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::redistribute_2D_to_1D
+    BPACKMatrix<scalar_t>::redistribute_2D_to_1D
     (const DistM_t& R2D, DenseM_t& R1D) const {
       TIMER_TIME(TaskType::REDIST_2D_TO_HSS, 0, t_redist);
       if (c_->is_null()) return;
@@ -1165,7 +1165,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    HODLRMatrix<scalar_t>::redistribute_1D_to_2D
+    BPACKMatrix<scalar_t>::redistribute_1D_to_2D
     (const DenseM_t& S1D, DistM_t& S2D) const {
       TIMER_TIME(TaskType::REDIST_2D_TO_HSS, 0, t_redist);
       if (c_->is_null()) return;
@@ -1220,50 +1220,50 @@ namespace strumpack {
     }
 
     // explicit instantiations
-    template class HODLRMatrix<float>;
-    template class HODLRMatrix<double>;
-    template class HODLRMatrix<std::complex<float>>;
-    template class HODLRMatrix<std::complex<double>>;
+    template class BPACKMatrix<float>;
+    template class BPACKMatrix<double>;
+    template class BPACKMatrix<std::complex<float>>;
+    template class BPACKMatrix<std::complex<double>>;
 
     // explicit instantiations for the integer type in the CSRGraph
-    template HODLRMatrix<float>::HODLRMatrix
+    template BPACKMatrix<float>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<int>& graph, const opts_t& opts);
-    template HODLRMatrix<double>::HODLRMatrix
+    template BPACKMatrix<double>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<int>& graph, const opts_t& opts);
-    template HODLRMatrix<std::complex<float>>::HODLRMatrix
+    template BPACKMatrix<std::complex<float>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<int>& graph, const opts_t& opts);
-    template HODLRMatrix<std::complex<double>>::HODLRMatrix
+    template BPACKMatrix<std::complex<double>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<int>& graph, const opts_t& opts);
 
-    template HODLRMatrix<float>::HODLRMatrix
+    template BPACKMatrix<float>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<long>& graph, const opts_t& opts);
-    template HODLRMatrix<double>::HODLRMatrix
+    template BPACKMatrix<double>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<long>& graph, const opts_t& opts);
-    template HODLRMatrix<std::complex<float>>::HODLRMatrix
+    template BPACKMatrix<std::complex<float>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<long>& graph, const opts_t& opts);
-    template HODLRMatrix<std::complex<double>>::HODLRMatrix
+    template BPACKMatrix<std::complex<double>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<long>& graph, const opts_t& opts);
 
-    template HODLRMatrix<float>::HODLRMatrix
+    template BPACKMatrix<float>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<long long int>& graph, const opts_t& opts);
-    template HODLRMatrix<double>::HODLRMatrix
+    template BPACKMatrix<double>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<long long int>& graph, const opts_t& opts);
-    template HODLRMatrix<std::complex<float>>::HODLRMatrix
+    template BPACKMatrix<std::complex<float>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<long long int>& graph, const opts_t& opts);
-    template HODLRMatrix<std::complex<double>>::HODLRMatrix
+    template BPACKMatrix<std::complex<double>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
      const CSRGraph<long long int>& graph, const opts_t& opts);
 
-  } // end namespace HODLR
+  } // end namespace bpack
 } // end namespace strumpack

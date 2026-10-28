@@ -26,24 +26,25 @@
  *             Division).
  */
 /**
- * \file HODLROptions.hpp
- * \brief Contains the class holding HODLR matrix options.
+ * \file BPACKOptions.hpp
+ * \brief Contains the class holding ButterflyPACK matrix options, for
+ * both the HODLR/HODBF and the H2 flavour.
  */
-#ifndef HODLR_OPTIONS_HPP
-#define HODLR_OPTIONS_HPP
+#ifndef BPACK_OPTIONS_HPP
+#define BPACK_OPTIONS_HPP
 
 #include "clustering/Clustering.hpp"
 #include "structured/StructuredOptions.hpp"
 
 namespace strumpack {
 
-  namespace HODLR {
+  namespace bpack {
 
     /**
      * Get the default relative HODLR compression tolerance (this is
      * for double precision, might be overloaded depending on floating
-     * point precision). This can be changed using the HODLROptions
-     * object. Tuning this parameter (in the HODLROptions object) is
+     * point precision). This can be changed using the BPACKOptions
+     * object. Tuning this parameter (in the BPACKOptions object) is
      * crucial for performance of the HODLR algorithms.
      */
     template<typename real_t> inline real_t default_HODLR_rel_tol() {
@@ -52,7 +53,7 @@ namespace strumpack {
     /**
      * Get the default absolute HODLR compression tolerance (this is
      * for double precision, might be overloaded for single
-     * precision). This can be changed using the HODLROptions object.
+     * precision). This can be changed using the BPACKOptions object.
      */
     template<typename real_t> inline real_t default_HODLR_abs_tol() {
       return real_t(1e-10);
@@ -61,8 +62,8 @@ namespace strumpack {
     /**
      * Get the default relative HODLR compression tolerance for single
      * precision computations. This can be changed using the
-     * HODLROptions object. Tuning this parameter (in the
-     * HODLROptions<float> object) is crucial for performance of the
+     * BPACKOptions object. Tuning this parameter (in the
+     * BPACKOptions<float> object) is crucial for performance of the
      * HODLR algorithms.
      */
     template<> inline float default_HODLR_rel_tol() {
@@ -71,7 +72,7 @@ namespace strumpack {
     /**
      * Get the default absolute HODLR compression tolerance for single
      * precision computations. This can be changed using the
-     * HODLROptions object.
+     * BPACKOptions object.
      */
     template<> inline float default_HODLR_abs_tol() {
       return 1e-5;
@@ -105,7 +106,7 @@ namespace strumpack {
 
 
     /**
-     * \class HODLROptions
+     * \class BPACKOptions
      * \brief Class containing several options for the HODLR code and
      * data-structures
      *
@@ -113,7 +114,7 @@ namespace strumpack {
      * std::complex<float> or std::complex<double>. This is used here
      * mainly because tolerances might depend on the precision.
      */
-    template<typename scalar_t> class HODLROptions
+    template<typename scalar_t> class BPACKOptions
       : public structured::StructuredOptions<scalar_t> {
 
     public:
@@ -127,7 +128,7 @@ namespace strumpack {
        * Default constructor, sets all options to their default
        * values.
        */
-      HODLROptions() :
+      BPACKOptions() :
         structured::StructuredOptions<scalar_t>(structured::Type::HODLR) {
         set_defaults();
       }
@@ -141,13 +142,13 @@ namespace strumpack {
        *
        * \see set_format, use_h2
        */
-      explicit HODLROptions(int format) :
+      explicit BPACKOptions(int format) :
         structured::StructuredOptions<scalar_t>(structured::Type::HODLR) {
         set_defaults();
         if (format == 7) set_H2_defaults();
       }
 
-      HODLROptions(const structured::StructuredOptions<scalar_t>& sopts)
+      BPACKOptions(const structured::StructuredOptions<scalar_t>& sopts)
         : structured::StructuredOptions<scalar_t>(sopts) {
         this->type_ = structured::Type::HODLR;
       }
@@ -492,8 +493,8 @@ namespace strumpack {
 
     };
 
-  } // end namespace HODLR
+  } // end namespace bpack
 } // end namespace strumpack
 
 
-#endif // HODLR_OPTIONS_HPP
+#endif // BPACK_OPTIONS_HPP

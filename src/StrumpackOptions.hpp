@@ -40,7 +40,7 @@
 #include "dense/BLASLAPACKWrapper.hpp"
 #include "HSS/HSSOptions.hpp"
 #include "BLR/BLROptions.hpp"
-#include "HODLR/HODLROptions.hpp"
+#include "BPACK/BPACKOptions.hpp"
 // #include "sparse/ordering/spectral/NDOptions.hpp"
 
 namespace strumpack {
@@ -1300,13 +1300,13 @@ namespace strumpack {
      * Get a (const) reference to an object holding various options
      * pertaining to the HODLR code, and data structures.
      */
-    const HODLR::HODLROptions<scalar_t>& HODLR_options() const { return hodlr_opts_; }
+    const bpack::BPACKOptions<scalar_t>& HODLR_options() const { return hodlr_opts_; }
 
     /**
      * Get a reference to an object holding various options pertaining
      * to the HODLR code, and data structures.
      */
-    HODLR::HODLROptions<scalar_t>& HODLR_options() { return hodlr_opts_; }
+    bpack::BPACKOptions<scalar_t>& HODLR_options() { return hodlr_opts_; }
 
     /**
      * Get a (const) reference to an object holding various options
@@ -1315,7 +1315,7 @@ namespace strumpack {
      * their own \c --h2_* command line family: the H2 fronts of
      * --sp_compression h2 read only these.
      */
-    const HODLR::HODLROptions<scalar_t>& H2_options() const { return h2_opts_; }
+    const bpack::BPACKOptions<scalar_t>& H2_options() const { return h2_opts_; }
 
     /**
      * Get a reference to an object holding various options pertaining
@@ -1323,7 +1323,7 @@ namespace strumpack {
      *
      * \see H2_options() const
      */
-    HODLR::HODLROptions<scalar_t>& H2_options() { return h2_opts_; }
+    bpack::BPACKOptions<scalar_t>& H2_options() { return h2_opts_; }
 
     // /**
     //  * Get a (const) reference to an object holding various options
@@ -1348,7 +1348,7 @@ namespace strumpack {
      * Parse command line options. These options will not be
      * modified. The options can also contain HSS, BLR or HODLR
      * specific options, they will be parsed by the HSS::HSSOptions
-     * and BLR::BLROptions, HODLR::HODLROptions objects returned by
+     * and BLR::BLROptions, bpack::BPACKOptions objects returned by
      * HSS_options(), BLR_options() and HODLR_options()
      * respectively. Run the code with -h or --help and call this
      * routine to see a list of supported options.
@@ -1423,8 +1423,8 @@ namespace strumpack {
     int blr_min_sep_size_ = 512;
 
     /** HODLR options */
-    HODLR::HODLROptions<scalar_t> hodlr_opts_;
-    HODLR::HODLROptions<scalar_t> h2_opts_{7};
+    bpack::BPACKOptions<scalar_t> hodlr_opts_;
+    bpack::BPACKOptions<scalar_t> h2_opts_{7};
     int hodlr_min_front_size_ = 100000;
     int hodlr_min_sep_size_ = 5000;
 

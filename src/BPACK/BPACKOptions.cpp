@@ -25,7 +25,7 @@
  *             (Lawrence Berkeley National Lab, Computational Research
  *             Division).
  */
-#include "HODLROptions.hpp"
+#include "BPACKOptions.hpp"
 #include "StrumpackConfig.hpp"
 #if defined(STRUMPACK_USE_GETOPT)
 #include <vector>
@@ -37,7 +37,7 @@
 
 namespace strumpack {
 
-  namespace HODLR {
+  namespace bpack {
 
     std::string get_name(CompressionAlgorithm a) {
       switch (a) {
@@ -61,7 +61,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    HODLROptions<scalar_t>::set_from_command_line
+    BPACKOptions<scalar_t>::set_from_command_line
     (int argc, const char* const* cargv) {
 #if defined(STRUMPACK_USE_GETOPT)
       std::vector<std::unique_ptr<char[]>> argv_data(argc);
@@ -243,7 +243,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    HODLROptions<scalar_t>::describe_options() const {
+    BPACKOptions<scalar_t>::describe_options() const {
 #if defined(STRUMPACK_USE_GETOPT)
       if (!mpi_root()) return;
       if (use_h2()) { describe_H2_options(); return; }
@@ -297,7 +297,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    HODLROptions<scalar_t>::describe_H2_options() const {
+    BPACKOptions<scalar_t>::describe_H2_options() const {
 #if defined(STRUMPACK_USE_GETOPT)
       std::cout << "# H2 Options (--sp_compression h2):" << std::endl
                 << "#   --h2_rel_tol real_t (default "
@@ -362,10 +362,10 @@ namespace strumpack {
     }
 
     // explicit template instantiations
-    template class HODLROptions<float>;
-    template class HODLROptions<double>;
-    template class HODLROptions<std::complex<float>>;
-    template class HODLROptions<std::complex<double>>;
+    template class BPACKOptions<float>;
+    template class BPACKOptions<double>;
+    template class BPACKOptions<std::complex<float>>;
+    template class BPACKOptions<std::complex<double>>;
 
-  } // end namespace HODLR
+  } // end namespace bpack
 } // end namespace strumpack

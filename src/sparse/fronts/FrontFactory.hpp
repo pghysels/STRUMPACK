@@ -98,7 +98,7 @@ namespace strumpack {
   }
 
   // An H2 front is a FrontHODLR whose blocks are built with ButterflyPACK's
-  // format 7 (HODLROptions::set_format): the front scheme is the same, only
+  // format 7 (BPACKOptions::set_format): the front scheme is the same, only
   // F11 and F22 change format.
   template<typename scalar_t> bool is_H2
   (const SPOptions<scalar_t>& opts) {

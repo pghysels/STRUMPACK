@@ -32,7 +32,7 @@
 #ifndef STRUMPACK_BUTTERFLY_MATRIX_HPP
 #define STRUMPACK_BUTTERFLY_MATRIX_HPP
 
-#include "HODLRMatrix.hpp"
+#include "BPACKMatrix.hpp"
 
 namespace strumpack {
 
@@ -40,7 +40,7 @@ namespace strumpack {
    * Code in this namespace is a wrapper aroung Yang Liu's Fortran
    * code: https://github.com/liuyangzhuan/hod-lr-bf
    */
-  namespace HODLR {
+  namespace bpack {
 
     /**
      * \class ButterflyMatrix
@@ -57,7 +57,7 @@ namespace strumpack {
      *
      * \tparam scalar_t Can be double, or std::complex<double>.
      *
-     * \see HSS::HSSMatrix, HODLR::HODLRMatrix
+     * \see HSS::HSSMatrix, bpack::BPACKMatrix
      */
     template<typename scalar_t> class ButterflyMatrix
       : public structured::StructuredMatrix<scalar_t> {
@@ -65,15 +65,15 @@ namespace strumpack {
       using DenseMW_t = DenseMatrixWrapper<scalar_t>;
       using DistM_t = DistributedMatrix<scalar_t>;
       using DistMW_t = DistributedMatrixWrapper<scalar_t>;
-      using opts_t = HODLROptions<scalar_t>;
+      using opts_t = BPACKOptions<scalar_t>;
       using VecVec_t = std::vector<std::vector<std::size_t>>;
       using F2Cptr = void*;
 
     public:
       using mult_t = typename std::function
         <void(Trans,scalar_t,const DenseM_t&,scalar_t,DenseM_t&)>;
-      using delem_blocks_t = typename HODLRMatrix<scalar_t>::delem_blocks_t;
-      using elem_blocks_t = typename HODLRMatrix<scalar_t>::elem_blocks_t;
+      using delem_blocks_t = typename BPACKMatrix<scalar_t>::delem_blocks_t;
+      using elem_blocks_t = typename BPACKMatrix<scalar_t>::elem_blocks_t;
 
       ButterflyMatrix() {}
 
@@ -86,11 +86,11 @@ namespace strumpack {
        * Construct the block X, subblock of the matrix [A X; Y B]
        * A and B should be defined on the same MPI communicator.
        */
-      ButterflyMatrix(const HODLRMatrix<scalar_t>& A,
-                      const HODLRMatrix<scalar_t>& B);
+      ButterflyMatrix(const BPACKMatrix<scalar_t>& A,
+                      const BPACKMatrix<scalar_t>& B);
 
-      ButterflyMatrix(const HODLRMatrix<scalar_t>& A,
-                      const HODLRMatrix<scalar_t>& B,
+      ButterflyMatrix(const BPACKMatrix<scalar_t>& A,
+                      const BPACKMatrix<scalar_t>& B,
                       DenseMatrix<int>& neighbors_rows,
                       DenseMatrix<int>& neighbors_cols,
                       const opts_t& opts);
@@ -131,7 +131,7 @@ namespace strumpack {
        * the rows of F21 and the columns of F12.
        */
       void compress_schur(const ButterflyMatrix<scalar_t>& F21,
-                          const HODLRMatrix<scalar_t>& F11,
+                          const BPACKMatrix<scalar_t>& F11,
                           const ButterflyMatrix<scalar_t>& F12);
 
       /**
@@ -143,7 +143,7 @@ namespace strumpack {
        * needed, not replicated), and the extraction routine passed
        * to H.compress leaves this block out.
        */
-      void add_to_entries(HODLRMatrix<scalar_t>& H) const;
+      void add_to_entries(BPACKMatrix<scalar_t>& H) const;
 
       void mult(Trans op, const DenseM_t& X, DenseM_t& Y) const override;
 
@@ -210,7 +210,7 @@ namespace strumpack {
                         const CSRGraph<integer_t>& gA,
                         const CSRGraph<integer_t>& gB);
 
-  } // end namespace HODLR
+  } // end namespace bpack
 } // end namespace strumpack
 
 #endif // STRUMPACK_BUTTERFLY_MATRIX_HPP
