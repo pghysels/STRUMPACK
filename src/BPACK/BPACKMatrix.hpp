@@ -107,7 +107,7 @@ namespace strumpack {
       BPACKMatrix() {}
 
       /**
-       * Construct an HODLR approximation for the kernel matrix K.
+       * Construct a hierarchical approximation for the kernel matrix K.
        *
        * \param c MPI communicator, this communicator is copied
        * internally.
@@ -115,13 +115,13 @@ namespace strumpack {
        * kernel will be permuted according to the clustering algorithm
        * selected by the BPACKOptions objects. The permutation will be
        * stored in the kernel object.
-       * \param opts object containing a number of HODLR options
+       * \param opts object containing a number of ButterflyPACK options
        */
       BPACKMatrix(const MPIComm& c, kernel::Kernel<real_t>& K,
                   const opts_t& opts);
 
       /**
-       * Construct an HODLR approximation using a routine to evaluate
+       * Construct a hierarchical approximation using a routine to evaluate
        * individual matrix elements. This will construct an
        * approximation of a permuted matrix, with the permutation
        * available through this->perm() (and it's inverse
@@ -130,12 +130,12 @@ namespace strumpack {
        *
        * \param c MPI communicator, this communicator is copied
        * internally.
-       * \param t tree specifying the HODLR matrix partitioning
+       * \param t tree specifying the matrix partitioning
        * \param Aelem Routine, std::function, which can also be a
        * lambda function or a functor (class object implementing the
        * member "scalar_t operator()(int i, int j)"), that
        * evaluates/returns the matrix element A(i,j)
-       * \param opts object containing a number of HODLR options
+       * \param opts object containing a number of ButterflyPACK options
        */
       BPACKMatrix(const MPIComm& c, const structured::ClusterTree& tree,
                   const std::function<scalar_t(int i, int j)>& Aelem,
@@ -143,7 +143,7 @@ namespace strumpack {
 
 
       /**
-       * Construct an HODLR approximation using a routine to evaluate
+       * Construct a hierarchical approximation using a routine to evaluate
        * multiple sub-blocks of the matrix at once. This will
        * construct an approximation of a permuted matrix, with the
        * permutation available through this->perm() (and it's inverse
@@ -152,7 +152,7 @@ namespace strumpack {
        *
        * \param c MPI communicator, this communicator is copied
        * internally.
-       * \param t tree specifying the HODLR matrix partitioning
+       * \param t tree specifying the matrix partitioning
        * \param Aelem Routine, std::function, which can also be a
        * lambda function or a functor. This should have the signature:
        * void(std::vector<std::vector<std::size_t>>& I,
@@ -160,26 +160,26 @@ namespace strumpack {
        *       std::vector<DenseMatrixWrapper<scalar_t>>& B,
        *       ExtractionMeta&);
        * The ExtractionMeta object can be ignored.
-       * \param opts object containing a number of HODLR options
+       * \param opts object containing a number of ButterflyPACK options
        */
       BPACKMatrix(const MPIComm& c, const structured::ClusterTree& tree,
                   const elem_blocks_t& Aelem, const opts_t& opts);
 
 
       /**
-       * Construct an HODLR matrix using a specified HODLR tree and
+       * Construct a matrix using a specified cluster tree and
        * matrix-vector multiplication routine.
        *
        * \param c MPI communicator, this communicator is copied
        * internally.
-       * \param t tree specifying the HODLR matrix partitioning
+       * \param t tree specifying the matrix partitioning
        * \param Amult Routine for the matrix-vector product. Trans op
        * argument will be N, T or C for none, transpose or complex
        * conjugate. The const DenseM_t& argument is the random
        * matrix R, and the final DenseM_t& argument S is what the user
        * routine should compute as A*R, A^t*R or A^c*R. S will already
        * be allocated.
-       * \param opts object containing a number of options for HODLR
+       * \param opts object containing a number of options for the
        * compression
        * \see compress, BPACKOptions
        */
@@ -189,14 +189,14 @@ namespace strumpack {
                   const opts_t& opts);
 
       /**
-       * Construct an HODLR matrix using a specified HODLR tree. After
-       * construction, the HODLR matrix will be empty, and can be filled
+       * Construct a matrix using a specified cluster tree. After
+       * construction, the matrix will be empty, and can be filled
        * by calling one of the compress member routines.
        *
        * \param c MPI communicator, this communicator is copied
        * internally.
-       * \param t tree specifying the HODLR matrix partitioning
-       * \param opts object containing a number of options for HODLR
+       * \param t tree specifying the matrix partitioning
+       * \param opts object containing a number of options for the
        * compression
        * \see compress, BPACKOptions
        */
@@ -222,15 +222,15 @@ namespace strumpack {
                   const opts_t& opts);
 
       /**
-       * Construct an HODLR matrix using a specified HODLR tree. After
-       * construction, the HODLR matrix will be empty, and can be filled
+       * Construct a matrix using a specified cluster tree. After
+       * construction, the matrix will be empty, and can be filled
        * by calling one of the compress member routines.
        *
        * \param c MPI communicator, this communicator is copied
        * internally.
-       * \param t tree specifying the HODLR matrix partitioning
+       * \param t tree specifying the matrix partitioning
        * \param graph connectivity info for the dofs
-       * \param opts object containing a number of options for HODLR
+       * \param opts object containing a number of options for the
        * compression
        * \see compress, BPACKOptions
        */
@@ -309,7 +309,7 @@ namespace strumpack {
       const MPIComm& Comm() const { return *c_; }
 
       /**
-       * Return the memory for this HODLR matrix, on this rank, in
+       * Return the memory for this matrix, on this rank, in
        * bytes.
        */
       std::size_t memory() const override {
@@ -321,7 +321,7 @@ namespace strumpack {
       }
 
       /**
-       * Return the total memory for this HODLR matrix, summed over
+       * Return the total memory for this matrix, summed over
        * all ranks, in bytes.
        */
       std::size_t total_memory() const {
@@ -330,9 +330,8 @@ namespace strumpack {
 
       /**
        * Return the additional memory for the factorization of this
-       * HODLR matrix, in bytes. This memory is only for the
-       * additional storage for the factorization, not the HODLR
-       * matrix itself.
+       * matrix, in bytes. This memory is only for the additional
+       * storage for the factorization, not the matrix itself.
        */
       std::size_t factor_memory() const {
         return get_stat("Mem_Factor") * 1.e6;
@@ -340,22 +339,22 @@ namespace strumpack {
 
       /**
        * Return the total additional memory for the factorization of
-       * this HODLR matrix, in bytes, summed over all processes in
+       * this matrix, in bytes, summed over all processes in
        * Comm(). This call is collective on Comm(). This memory is
        * only for the additional storage for the factorization, not
-       * the HODLR matrix itself.
+       * the matrix itself.
        */
       std::size_t total_factor_memory() const {
         return c_->all_reduce(factor_memory(), MPI_SUM);
       }
 
       /**
-       * Return the maximal rank encountered in this HODLR matrix.
+       * Return the maximal rank encountered in this matrix.
        */
       std::size_t rank() const override { return get_stat("Rank_max"); }
 
       /**
-       * Return the maximal rank encountered in this HODLR matrix,
+       * Return the maximal rank encountered in this matrix,
        * taking the maximum over all processes. This is collective on
        * Comm().
        */
@@ -365,9 +364,8 @@ namespace strumpack {
 
 
       /**
-       * Get certain statistics about the HODLR matrix.  See the HODLR
-       * code at https://github.com/liuyangzhuan/ButterflyPACK for
-       * more info.
+       * Get certain statistics about the matrix.  See ButterflyPACK at
+       * https://github.com/liuyangzhuan/ButterflyPACK for more info.
        *
        * \param name fi : Rank_max, Mem_Factor, Mem_Fill, Flop_Fill,
        * Flop_Factor, Flop_C_Mult
@@ -377,7 +375,7 @@ namespace strumpack {
       void print_stats();
 
       /**
-       * Construct the compressed HODLR representation of the matrix,
+       * Construct the compressed representation of the matrix,
        * using only a matrix-(multiple)vector multiplication routine.
        *
        * \param Amult Routine for the matrix-vector product. Trans op
@@ -392,7 +390,7 @@ namespace strumpack {
                           DenseM_t& S)>& Amult);
 
       /**
-       * Construct the compressed HODLR representation of the matrix,
+       * Construct the compressed representation of the matrix,
        * using only a matrix-(multiple)vector multiplication routine.
        *
        * \param Amult Routine for the matrix-vector product. Trans op
@@ -409,7 +407,7 @@ namespace strumpack {
                     int rank_guess);
 
       /**
-       * Construct the compressed HODLR representation of the matrix,
+       * Construct the compressed representation of the matrix,
        * using only a element evaluation (multiple blocks at once).
        *
        * \param Aelem element extraction routine, extracting multiple
@@ -418,7 +416,7 @@ namespace strumpack {
       void compress(const delem_blocks_t& Aelem);
 
       /**
-       * Construct the compressed HODLR representation of the matrix,
+       * Construct the compressed representation of the matrix,
        * using only a element evaluation (multiple blocks at once).
        *
        * \param Aelem element extraction routine, extracting multiple
@@ -433,11 +431,11 @@ namespace strumpack {
       void clear_entry_addend();
 
       /**
-       * Multiply this HODLR matrix with a dense matrix: Y =
+       * Multiply this matrix with a dense matrix: Y =
        * op(this)*X, where op can be none, transpose or complex
        * conjugate. X and Y are the local parts of block-row
        * distributed matrices. The number of rows in X and Y should
-       * correspond to the distribution of this HODLR matrix.
+       * correspond to the distribution of this matrix.
        *
        * \param op Transpose, conjugate, or none.
        * \param X Right-hand side matrix. This is the local part of
@@ -449,7 +447,7 @@ namespace strumpack {
       void mult(Trans op, const DenseM_t& X, DenseM_t& Y) const override;
 
       /**
-       * Multiply this HODLR matrix with a dense matrix: Y =
+       * Multiply this matrix with a dense matrix: Y =
        * op(this)*X, where op can be none, transpose or complex
        * conjugate. X and Y are in 2D block cyclic distribution.
        *
@@ -463,7 +461,7 @@ namespace strumpack {
       void mult(Trans op, const DistM_t& X, DistM_t& Y) const override;
 
       /**
-       * Compute the factorization of this HODLR matrix. The matrix
+       * Compute the factorization of this matrix. The matrix
        * can still be used for multiplication.
        *
        * \see solve, inv_mult
@@ -561,7 +559,7 @@ namespace strumpack {
       void extract_elements(const Vec_t& I, const Vec_t& J, DenseM_t& B);
 
       /**
-       * Create a dense matrix from this HODLR compressed matrix. This
+       * Create a dense matrix from this compressed matrix. This
        * is mainly for debugging.
        *
        * \param g BLACSFGrid to be used for the output
@@ -593,7 +591,7 @@ namespace strumpack {
       const std::vector<int>& iperm() const { return iperm_; }
 
     private:
-      F2Cptr ho_bf_ = nullptr;     // HODLR handle returned by Fortran code
+      F2Cptr ho_bf_ = nullptr;     // ButterflyPACK handle from the Fortran code
       F2Cptr options_ = nullptr;   // options structure returned by Fortran code
       F2Cptr stats_ = nullptr;     // statistics structure returned by Fortran code
       F2Cptr msh_ = nullptr;       // mesh structure returned by Fortran code
@@ -602,7 +600,7 @@ namespace strumpack {
       MPI_Fint Fcomm_;             // the fortran MPI communicator
       const MPIComm* c_;
       int rows_ = 0, cols_ = 0, lrows_ = 0, lvls_ = 0;
-      std::vector<int> perm_, iperm_; // permutation used by the HODLR code
+      std::vector<int> perm_, iperm_; // permutation used by ButterflyPACK
       std::vector<int> dist_;         // begin rows of each rank
       std::vector<int> leafs_;        // leaf sizes of the tree
 

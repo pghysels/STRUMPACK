@@ -107,8 +107,8 @@ namespace strumpack {
 
     /**
      * \class BPACKOptions
-     * \brief Class containing several options for the HODLR code and
-     * data-structures
+     * \brief Class containing several options for the ButterflyPACK code
+     * and data-structures
      *
      * \tparam scalar_t scalar type, can be float, double,
      * std::complex<float> or std::complex<double>. This is used here
@@ -186,8 +186,8 @@ namespace strumpack {
       }
 
       /**
-       * Set the number of butterfly levels to use for each HODLR
-       * matrix.
+       * Set the number of butterfly levels to use for each off-diagonal
+       * block: 0 gives plain low rank, more gives butterfly.
        */
       void set_butterfly_levels(int bfl) {
         assert(bfl >= 0);
@@ -235,7 +235,7 @@ namespace strumpack {
 
       /**
        * Set the number of neighbors to use in construction of the
-       * HODLR or HODBF matrices.
+       * off-diagonal blocks (HODLR, HODBF or H2).
        */
       void set_knn_hodlrbf(int k) {
         assert(k >= 0);
@@ -263,7 +263,7 @@ namespace strumpack {
       void set_BF_entry_n15(int l) { BF_entry_n15_ = l; }
 
       /**
-       * Construct, factor and solve the HODLR matrix on the GPU
+       * Construct, factor and solve the matrix on the GPU
        * (ButterflyPACK's HODLR_use_gpu: 0 CPU, 1 GPU, 2 GPU with FP64
        * tensor-core GEMMs).  Requires a ButterflyPACK built with its
        * GPU backend, and butterfly_levels 0.  The sparse solver uses
@@ -286,7 +286,7 @@ namespace strumpack {
 
       /**
        * Get the clustering algorithm to be used. This is used when
-       * constructing an HODLR approximation of a kernel matrix.
+       * constructing a hierarchical approximation of a kernel matrix.
        * \return clustering algorithm
        * \see set_clustering_algorithm
        */
@@ -304,8 +304,8 @@ namespace strumpack {
       }
 
       /**
-       * get the number of butterfly levels to use for each HODLR
-       * matrix.
+       * get the number of butterfly levels to use for each off-diagonal
+       * block.
        */
       int butterfly_levels() const { return butterfly_levels_; }
 
@@ -330,8 +330,8 @@ namespace strumpack {
       int lr_leaf() const { return lr_leaf_; }
 
       /**
-       * The number of neighbors to use in the HODLR or HODBF
-       * construction.
+       * The number of neighbors to use in the construction (HODLR,
+       * HODBF or H2).
        */
       int knn_hodlrbf() const { return knn_hodlrbf_; }
 

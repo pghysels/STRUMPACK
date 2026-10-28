@@ -185,7 +185,7 @@ namespace strumpack {
       BPACK_set_I_option<scalar_t>(options_, "knn", opts.knn_hodlrbf());
       BPACK_set_I_option<scalar_t>(options_, "RecLR_leaf", opts.lr_leaf());
       if (opts.geo() == 1) {
-        // do not pass any neighbor info to the HODLR code
+        // do not pass any neighbor info to ButterflyPACK
         BPACK_set_I_option<scalar_t>(options_, "nogeo", 1);
         BPACK_construct_init<scalar_t,real_t>
           (rows_, 0, nullptr, nullptr, lvls_-1, leafs_.data(), perm_.data(),
@@ -195,7 +195,7 @@ namespace strumpack {
         BPACK_set_I_option<scalar_t>(options_, "Nmin_leaf", opts.leaf_size());
         BPACK_set_I_option<scalar_t>(options_, "xyzsort", 1);
         BPACK_set_I_option<scalar_t>(options_, "nogeo", 0);
-        // pass the data points to the HODLR code, let the HODLR code
+        // pass the data points to ButterflyPACK, let ButterflyPACK
         // figure out the permutation etc
         int root_size = rows_;
         BPACK_construct_init<scalar_t,real_t>
