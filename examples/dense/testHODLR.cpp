@@ -98,8 +98,25 @@ int main(int argc, char* argv[]) {
     //////////////////////////////////////////////////////////////////
 
 
-    // compute a factorization of the HODLR matrix. H can still be used
-    // for regular matrix vector multiplication
+    // The right-hand sides are formed here, before the factorization: a
+    // factored H cannot multiply any more.  ButterflyPACK keeps the forward
+    // operator only when ErrSol=1 or precon>1 ("no need to save the forward
+    // operator if ErrSol=0 and precon=1", BPACK_structure.f90), and this
+    // matrix is built with precon=1, so BPACK_Factorization releases the
+    // off-diagonal forward blocks that a multiply reads.
+    BLACSGrid grid(c);
+    DistributedMatrix<double> X2d(&grid, N, nrhs),
+      X2dexact(&grid, N, nrhs), B2d(&grid, N, nrhs);
+    X2dexact.random();                   // set a random X
+    H.mult(Trans::N, X2dexact, B2d);     // compute B = H*X, 2D block cyclic
+
+    int lrows = H.lrows();
+    DenseMatrix<double> Xloc(lrows, nrhs),
+      Bloc(lrows, nrhs), Xexactloc(lrows, nrhs);
+    Xexactloc.random();
+    H.mult(Trans::N, Xexactloc, Bloc);   // and again, 1D block row
+
+    // compute a factorization of the HODLR matrix
     H.factor();
 
     auto memfactor = H.total_factor_memory() / 1.e6;
@@ -110,17 +127,10 @@ int main(int argc, char* argv[]) {
     {
       //////////////////////////////////////////////////////////////////
       // solve with 2D block cyclic distributed vectors X and B
-      BLACSGrid grid(c);
-      // vector of unknowns and right-hand side
-      DistributedMatrix<double> X(&grid, N, nrhs),
-        Xexact(&grid, N, nrhs), B(&grid, N, nrhs);
-      // H*X = B
-      Xexact.random();               // set a random X
-      H.mult(Trans::N, Xexact, B);   // compute B = H*X
-      auto normXexact = Xexact.normF();
-      H.solve(B, X);
-      X.scaled_add(-1., Xexact);
-      auto normE = X.normF();
+      auto normXexact = X2dexact.normF();
+      H.solve(B2d, X2d);
+      X2d.scaled_add(-1., X2dexact);
+      auto normE = X2d.normF();
       if (c.is_root())
         cout << "# solving H*X=B with compressed HODLR matrix (2D block cyclic)" << endl
              << "# relative error = ||H\\(H*Xexact) - Xexact||_F/||Xexact||_F = "
@@ -131,11 +141,6 @@ int main(int argc, char* argv[]) {
     {
       //////////////////////////////////////////////////////////////////
       // solve with 1D block-row distributed vectors X and B
-      int lrows = H.lrows();
-      DenseMatrix<double> Xloc(lrows, nrhs),
-        Bloc(lrows, nrhs), Xexactloc(lrows, nrhs);
-      Xexactloc.random();
-      H.mult(Trans::N, Xexactloc, Bloc);   // compute B = H*X
       auto normXexact = Xexactloc.normF();
       normXexact = sqrt(c.all_reduce(normXexact*normXexact, MPI_SUM));
       H.solve(Bloc, Xloc);
