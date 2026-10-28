@@ -204,10 +204,12 @@ namespace strumpack {
     using F_t::sep_end_;
   };
 
-  // The coordinates of a set of reordered indices, for an H2 block.  The
-  // directions the points do not spread over are dropped: a separator is a
-  // slab, so one of the three is constant over it and the bounding box an H2
-  // builds from them would be degenerate.  Returns the dimension kept.
+  // The coordinates of a set of reordered indices, for an H2 block, in the
+  // dimension the coordinates themselves have.  The reordering that produced
+  // them is geometric, so an H2 clusters in the same space it used, and F11
+  // and F22 of one front agree -- a separator is a slab and spreads over
+  // fewer directions than the update set, but dropping the direction it is
+  // flat in would give the two blocks different dimensions.
   template<typename scalar_t> int
   front_points(const SPOptions<scalar_t>& opts,
                const std::vector<std::size_t>& idx,
@@ -215,23 +217,11 @@ namespace strumpack {
     const int d = opts.coordinate_dim();
     std::vector<double> xyz(std::size_t(d) * idx.size());
     opts.coordinates()(idx.size(), idx.data(), xyz.data());
-    std::vector<int> keep;
-    for (int c=0; c<d; c++) {
-      double lo = xyz[c], hi = xyz[c];
-      for (std::size_t k=1; k<idx.size(); k++) {
-        const double v = xyz[d*k + c];
-        lo = std::min(lo, v);
-        hi = std::max(hi, v);
-      }
-      if (hi > lo) keep.push_back(c);
-    }
-    if (keep.empty()) keep.push_back(0);
-    const int dk = int(keep.size());
-    points.resize(std::size_t(dk) * idx.size());
+    points.resize(std::size_t(d) * idx.size());
     for (std::size_t k=0; k<idx.size(); k++)
-      for (int c=0; c<dk; c++)
-        points[dk*k + c] = xyz[d*k + keep[c]];
-    return dk;
+      for (int c=0; c<d; c++)
+        points[d*k + c] = xyz[d*k + c];
+    return d;
   }
 
 } // end namespace strumpack
