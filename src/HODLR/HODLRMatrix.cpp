@@ -27,6 +27,8 @@
  *
  */
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 
 #include "misc/Tools.hpp"
 #include "misc/TaskTimer.hpp"
@@ -280,6 +282,7 @@ namespace strumpack {
           ("HODLRMatrix: an H2 takes 1 to 3 dimensional points");
       rows_ = cols_ = n;
       h2_ = true;
+      h2_dim_ = d;
       h2_compression_only_ = opts.compression_only();
       c_ = &c;
       if (c_->is_null()) return;
@@ -433,10 +436,34 @@ namespace strumpack {
         HODLR_set_I_option<scalar_t>(options_, "sym", 0);
         HODLR_set_I_option<scalar_t>(options_, "H2_unstructured", 1);
         HODLR_set_I_option<scalar_t>(options_, "nogeo", 0);
-        // an H2 refuses a leaf larger than the matrix, and a front's
-        // separator can be smaller than the leaf size the options ask for
-        HODLR_set_I_option<scalar_t>
-          (options_, "Nmin_leaf", std::min(opts.leaf_size(), rows_));
+        // An H2 refuses a leaf larger than the matrix, and a front's
+        // separator can be smaller than the leaf size the options ask for.
+        // The leaf also fixes the tree's depth: ButterflyPACK counts the
+        // doublings of llround(Nmin_leaf^(1/dim)) that still fit in
+        // llround(N^(1/dim)) (calc_num_levels in core/butterfly_init.hpp) and
+        // only ever makes the tree deeper afterwards.  One level -- the root
+        // its own leaf -- leaves no level-1 transition, so the root box's
+        // Schur complement is never assembled and the factorization throws
+        // "Root box schur complement not allocated".  Shrink the leaf until
+        // the tree has two levels, which needs
+        // llround(leaf^(1/dim)) <= llround(N^(1/dim)) / 2.  Measured: a 3D
+        // H2 of N points and leaf L needs N >= 2^dim * L, so 343 points with
+        // leaf 64 died while 512 did not.  Fronts large enough for the leaf
+        // they asked for are untouched.  Below about 2^(2 dim) points no leaf
+        // gives two levels; such a front is far smaller than any separator
+        // an H2 front is built from.
+        int h2_leaf = std::min(opts.leaf_size(), rows_);
+        const int h2_dim = h2_dim_ > 0 ? h2_dim_ : 3;
+        const std::int64_t g =
+          std::int64_t(std::llround(std::pow(double(rows_), 1. / h2_dim)));
+        std::int64_t gl = std::min<std::int64_t>
+          (std::llround(std::pow(double(h2_leaf), 1. / h2_dim)), g / 2);
+        if (gl >= 2) {
+          std::int64_t shrunk = 1;
+          for (int i=0; i<h2_dim; i++) shrunk *= gl;
+          h2_leaf = int(std::min<std::int64_t>(shrunk, h2_leaf));
+        }
+        HODLR_set_I_option<scalar_t>(options_, "Nmin_leaf", h2_leaf);
         // 1: the blocks are fetched in rounds, one collective callback call
         // each, as the HODLR path does.  With 2 an H2 calls the callback from
         // every thread as it needs an entry, and this caller's is not

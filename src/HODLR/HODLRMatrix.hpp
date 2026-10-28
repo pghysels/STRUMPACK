@@ -611,6 +611,9 @@ namespace strumpack {
       // call that registers it.
       bool h2_ = false;
       bool h2_compression_only_ = false;
+      // the spatial dimension of the points an H2 was built from, which sets
+      // how its tree splits (2^h2_dim_ children a level)
+      int h2_dim_ = 0;
       elem_blocks_t h2_elem_;
       // The permutation between the caller's order and the tree's, as an
       // exchange: on more than one rank a tree row's value usually lives on
