@@ -461,8 +461,12 @@ namespace strumpack {
       void mult(Trans op, const DistM_t& X, DistM_t& Y) const override;
 
       /**
-       * Compute the factorization of this matrix. The matrix
-       * can still be used for multiplication.
+       * Compute the factorization of this matrix.  The matrix can **not**
+       * be multiplied afterwards: ButterflyPACK frees the forward
+       * off-diagonal blocks during the factorization unless it was asked to
+       * keep them (ErrSol=1, precon>1 or IR_HODLR>0), so form any right-hand
+       * sides before calling this.  A multiply after a factorization aborts
+       * with a message from HODLR_Mult rather than returning wrong numbers.
        *
        * \see solve, inv_mult
        */
