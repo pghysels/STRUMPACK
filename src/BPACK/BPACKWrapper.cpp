@@ -1038,6 +1038,127 @@ namespace strumpack {
          &Xlrows, &Blrows, &rhs, &ho_bf, &options, &stats, &ptree);
     }
 
+    template<> void BPACK_partial_forward<float>
+    (float* out2, const float* b, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree) {
+      s_c_bpack_partial_forward
+        (out2, b, &lrows, &n22, &rhs,
+         &ho_bf, &options, &stats, &ptree);
+    }
+    template<> void BPACK_partial_forward<double>
+    (double* out2, const double* b, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree) {
+      d_c_bpack_partial_forward
+        (out2, b, &lrows, &n22, &rhs,
+         &ho_bf, &options, &stats, &ptree);
+    }
+    template<> void BPACK_partial_forward<std::complex<float>>
+    (std::complex<float>* out2, const std::complex<float>* b, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree) {
+      c_c_bpack_partial_forward
+        (reinterpret_cast<_Complex float*>(out2), reinterpret_cast<const _Complex float*>(b), &lrows, &n22, &rhs,
+         &ho_bf, &options, &stats, &ptree);
+    }
+    template<> void BPACK_partial_forward<std::complex<double>>
+    (std::complex<double>* out2, const std::complex<double>* b, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree) {
+      z_c_bpack_partial_forward
+        (reinterpret_cast<_Complex double*>(out2), reinterpret_cast<const _Complex double*>(b), &lrows, &n22, &rhs,
+         &ho_bf, &options, &stats, &ptree);
+    }
+    template<> void BPACK_partial_backward<float>
+    (float* x, const float* x2, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree) {
+      s_c_bpack_partial_backward
+        (x, x2, &lrows, &n22, &rhs,
+         &ho_bf, &options, &stats, &ptree);
+    }
+    template<> void BPACK_partial_backward<double>
+    (double* x, const double* x2, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree) {
+      d_c_bpack_partial_backward
+        (x, x2, &lrows, &n22, &rhs,
+         &ho_bf, &options, &stats, &ptree);
+    }
+    template<> void BPACK_partial_backward<std::complex<float>>
+    (std::complex<float>* x, const std::complex<float>* x2, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree) {
+      c_c_bpack_partial_backward
+        (reinterpret_cast<_Complex float*>(x), reinterpret_cast<const _Complex float*>(x2), &lrows, &n22, &rhs,
+         &ho_bf, &options, &stats, &ptree);
+    }
+    template<> void BPACK_partial_backward<std::complex<double>>
+    (std::complex<double>* x, const std::complex<double>* x2, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree) {
+      z_c_bpack_partial_backward
+        (reinterpret_cast<_Complex double*>(x), reinterpret_cast<const _Complex double*>(x2), &lrows, &n22, &rhs,
+         &ho_bf, &options, &stats, &ptree);
+    }
+    template<> void BPACK_partial_schur_extract<float>
+    (float* out, const int* rows, int nrows, const int* cols, int ncols,
+     F2Cptr ho_bf, F2Cptr options) {
+      s_c_bpack_partial_schur_extract
+        (out, rows, &nrows, cols, &ncols, &ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_extract<double>
+    (double* out, const int* rows, int nrows, const int* cols, int ncols,
+     F2Cptr ho_bf, F2Cptr options) {
+      d_c_bpack_partial_schur_extract
+        (out, rows, &nrows, cols, &ncols, &ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_extract<std::complex<float>>
+    (std::complex<float>* out, const int* rows, int nrows, const int* cols, int ncols,
+     F2Cptr ho_bf, F2Cptr options) {
+      c_c_bpack_partial_schur_extract
+        (reinterpret_cast<_Complex float*>(out), rows, &nrows, cols, &ncols, &ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_extract<std::complex<double>>
+    (std::complex<double>* out, const int* rows, int nrows, const int* cols, int ncols,
+     F2Cptr ho_bf, F2Cptr options) {
+      z_c_bpack_partial_schur_extract
+        (reinterpret_cast<_Complex double*>(out), rows, &nrows, cols, &ncols, &ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_mult<float>
+    (float* y2, const float* x2, int n22, int ncol,
+     F2Cptr ho_bf, F2Cptr options) {
+      s_c_bpack_partial_schur_mult
+        (y2, x2, &n22, &ncol, &ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_mult<double>
+    (double* y2, const double* x2, int n22, int ncol,
+     F2Cptr ho_bf, F2Cptr options) {
+      d_c_bpack_partial_schur_mult
+        (y2, x2, &n22, &ncol, &ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_mult<std::complex<float>>
+    (std::complex<float>* y2, const std::complex<float>* x2, int n22, int ncol,
+     F2Cptr ho_bf, F2Cptr options) {
+      c_c_bpack_partial_schur_mult
+        (reinterpret_cast<_Complex float*>(y2), reinterpret_cast<const _Complex float*>(x2), &n22, &ncol, &ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_mult<std::complex<double>>
+    (std::complex<double>* y2, const std::complex<double>* x2, int n22, int ncol,
+     F2Cptr ho_bf, F2Cptr options) {
+      z_c_bpack_partial_schur_mult
+        (reinterpret_cast<_Complex double*>(y2), reinterpret_cast<const _Complex double*>(x2), &n22, &ncol, &ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_release<float>
+    (F2Cptr ho_bf, F2Cptr options) {
+      s_c_bpack_partial_schur_release(&ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_release<double>
+    (F2Cptr ho_bf, F2Cptr options) {
+      d_c_bpack_partial_schur_release(&ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_release<std::complex<float>>
+    (F2Cptr ho_bf, F2Cptr options) {
+      c_c_bpack_partial_schur_release(&ho_bf, &options);
+    }
+    template<> void BPACK_partial_schur_release<std::complex<double>>
+    (F2Cptr ho_bf, F2Cptr options) {
+      z_c_bpack_partial_schur_release(&ho_bf, &options);
+    }
+
     int LRBF_treeindex_merged2child(int idx_merge) {
       int idx_child;
       d_c_bpack_treeindex_merged2child(&idx_merge, &idx_child);

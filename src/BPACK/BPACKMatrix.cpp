@@ -491,6 +491,20 @@ namespace strumpack {
                                      opts.H2_compress_factors());
         BPACK_set_I_option<scalar_t>(options_, "H2_ID_proxy",
                                      opts.H2_ID_proxy());
+        // H2_partial: F11 is the leading n11 points, F22 the rest, and the
+        // object serves the Schur complement of F22 instead of factoring it.
+        // ButterflyPACK's own validation requires H2_ID_proxy 0 there; say so
+        // here, where the option has a name the caller set.
+        if (opts.H2_partial() > 0) {
+          if (opts.H2_ID_proxy() != 0)
+            throw std::invalid_argument
+              ("a partial H2 factorization needs --h2_ID_proxy 0");
+          if (opts.H2_partial() >= rows_)
+            throw std::invalid_argument
+              ("H2_partial must be smaller than the matrix: F22 would be empty");
+          BPACK_set_I_option<scalar_t>(options_, "H2_partial", opts.H2_partial());
+          h2_partial_ = opts.H2_partial();
+        }
         // An absolute tolerance for the IDs: ButterflyPACK's rank rule is
         // |R_kk| > max(tol_comp |R_11|, tol_comp H2_s_op), so an absolute
         // floor of abs_tol is H2_s_op = abs_tol / tol_comp.  abs_tol 0
@@ -843,6 +857,80 @@ namespace strumpack {
       DenseM_t X(B.rows(), B.cols());
       inv_mult(Trans::N, B, X);
       B.copy(X);
+    }
+
+    template<typename scalar_t> void
+    BPACKMatrix<scalar_t>::partial_forward(const DenseM_t& B,
+                                           DenseM_t& out2) const {
+      if (c_->is_null()) return;
+      const int n22 = partial_schur_rows();
+      if (!h2_partial_)
+        throw std::logic_error("partial_forward needs a partial factorization");
+      assert(int(B.rows()) == lrows_ && int(out2.rows()) == n22);
+      // A solve's vectors over all the points are in the H2's own order, as
+      // mult and inv_mult do; out2 is not, being indexed by F22 position in
+      // input order like the Schur complement itself.
+      DenseM_t Bt(lrows_, B.cols());
+      h2_to_tree(B, Bt);
+      BPACK_partial_forward<scalar_t>
+        (out2.data(), Bt.data(), lrows_, n22, B.cols(),
+         ho_bf_, options_, stats_, ptree_);
+    }
+
+    template<typename scalar_t> void
+    BPACKMatrix<scalar_t>::partial_backward(DenseM_t& X,
+                                            const DenseM_t& X2) const {
+      if (c_->is_null()) return;
+      const int n22 = partial_schur_rows();
+      if (!h2_partial_)
+        throw std::logic_error("partial_backward needs a partial factorization");
+      assert(int(X.rows()) == lrows_ && int(X2.rows()) == n22);
+      // ... and the F11 part comes back in the H2's order
+      DenseM_t Xt(lrows_, X.cols());
+      BPACK_partial_backward<scalar_t>
+        (Xt.data(), X2.data(), lrows_, n22, X.cols(),
+         ho_bf_, options_, stats_, ptree_);
+      h2_from_tree(Xt, X);
+    }
+
+    template<typename scalar_t> void
+    BPACKMatrix<scalar_t>::partial_schur_extract
+    (const std::vector<std::size_t>& I, const std::vector<std::size_t>& J,
+     DenseM_t& B) const {
+      if (c_->is_null()) return;
+      if (!h2_partial_)
+        throw std::logic_error("the Schur complement needs a partial factorization");
+      assert(B.rows() == I.size() && B.cols() == J.size());
+      // c_bpack_partial_schur_extract takes 0-based indices into the N22 x
+      // N22 Schur complement and hands them to partial_schur_entries, which
+      // checks 0 <= f < N22.  The other route to the same values,
+      // c_bpack_extractelement, is the Fortran-facing one and is 1-based --
+      // do not carry a conversion over from it.
+      std::vector<int> rows(I.size()), cols(J.size());
+      for (std::size_t i=0; i<I.size(); i++) rows[i] = int(I[i]);
+      for (std::size_t j=0; j<J.size(); j++) cols[j] = int(J[j]);
+      BPACK_partial_schur_extract<scalar_t>
+        (B.data(), rows.data(), int(rows.size()),
+         cols.data(), int(cols.size()), ho_bf_, options_);
+    }
+
+    template<typename scalar_t> void
+    BPACKMatrix<scalar_t>::partial_schur_mult(const DenseM_t& X2,
+                                              DenseM_t& Y2) const {
+      if (c_->is_null()) return;
+      const int n22 = partial_schur_rows();
+      if (!h2_partial_)
+        throw std::logic_error("the Schur complement needs a partial factorization");
+      assert(int(X2.rows()) == n22 && int(Y2.rows()) == n22 &&
+             X2.cols() == Y2.cols());
+      BPACK_partial_schur_mult<scalar_t>
+        (Y2.data(), X2.data(), n22, X2.cols(), ho_bf_, options_);
+    }
+
+    template<typename scalar_t> void
+    BPACKMatrix<scalar_t>::partial_schur_release() {
+      if (c_->is_null() || !h2_partial_) return;
+      BPACK_partial_schur_release<scalar_t>(ho_bf_, options_);
     }
 
     template<typename scalar_t> void

@@ -432,6 +432,22 @@ namespace strumpack {
       void set_H2_ID_proxy(int p) { H2_ID_proxy_ = p; }
 
       /**
+       * ButterflyPACK's H2_partial: the number of leading points that form
+       * F11 of a partial factorization, the rest being F22 (0: factor
+       * everything).  A front sets it to its separator size; it is not a
+       * command-line option, the value being per matrix rather than per run.
+       * The partial path needs H2_ID_proxy 0.
+       *
+       * \see H2_partial, set_H2_ID_proxy
+       */
+      void set_H2_partial(int n11) { H2_partial_ = n11; }
+
+      /**
+       * \see set_H2_partial
+       */
+      int H2_partial() const { return H2_partial_; }
+
+      /**
        * \see set_H2_ID_proxy
        */
       int H2_ID_proxy() const { return H2_ID_proxy_; }
@@ -456,6 +472,7 @@ namespace strumpack {
       bool compression_only_ = false;
       int H2_compress_factors_ = 0;
       int H2_ID_proxy_ = 0;
+      int H2_partial_ = 0;
       int rank_guess_ = 128;
       double rank_rate_ = 2.;
       ClusteringAlgorithm clustering_algo_ = ClusteringAlgorithm::COBBLE;

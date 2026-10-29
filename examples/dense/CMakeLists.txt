@@ -41,9 +41,12 @@ if(STRUMPACK_USE_MPI)
       testHODLR.cpp)
     add_executable(test_HODLR_HODBF      EXCLUDE_FROM_ALL
       test_HODLR_HODBF.cpp)
+    add_executable(testH2Partial         EXCLUDE_FROM_ALL
+      testH2Partial.cpp)
     target_link_libraries(testHODLR strumpack)
     target_link_libraries(test_HODLR_HODBF strumpack)
+    target_link_libraries(testH2Partial strumpack)
 
-    add_dependencies(examples testHODLR test_HODLR_HODBF)
+    add_dependencies(examples testHODLR test_HODLR_HODBF testH2Partial)
   endif()
 endif()

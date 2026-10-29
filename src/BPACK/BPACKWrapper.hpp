@@ -231,6 +231,39 @@ namespace strumpack {
     (char op, const scalar_t* B, scalar_t* X, int Xlrows, int Blrows, int rhs,
      F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree);
 
+    // The partial factorization (ButterflyPACK's H2_partial = the number of
+    // leading points forming F11): factor eliminates F11 only, and the
+    // object then serves the Schur complement CB = F22 - F21 F11^-1 F12 of
+    // the trailing N22 = N - H2_partial points.  It needs the production
+    // configuration -- H2_use_sketch 2, H2_lazy_schur 2, LU for X_RR,
+    // H2_unstructured 1, a nonsymmetric factorization and H2_ID_proxy 0 --
+    // which validate_h2_backend_selection enforces.
+
+    // the F22 part of the forward solve; the state it leaves is what
+    // BPACK_partial_backward reads, for the same right-hand side count
+    template<typename scalar_t> void BPACK_partial_forward
+    (scalar_t* out2, const scalar_t* b, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree);
+
+    // the F11 part of the solution, from the F22 part the parent solved
+    template<typename scalar_t> void BPACK_partial_backward
+    (scalar_t* x, const scalar_t* x2, int lrows, int n22, int rhs,
+     F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree);
+
+    // one block of the CB, by 1-based indices into the N22 x N22 matrix
+    template<typename scalar_t> void BPACK_partial_schur_extract
+    (scalar_t* out, const int* rows, int nrows, const int* cols, int ncols,
+     F2Cptr ho_bf, F2Cptr options);
+
+    // y2 = CB x2, the whole N22 x ncol product
+    template<typename scalar_t> void BPACK_partial_schur_mult
+    (scalar_t* y2, const scalar_t* x2, int n22, int ncol,
+     F2Cptr ho_bf, F2Cptr options);
+
+    // the CB's own storage, once the parent has read it
+    template<typename scalar_t> void BPACK_partial_schur_release
+    (F2Cptr ho_bf, F2Cptr options);
+
     int LRBF_treeindex_merged2child(int idx_merge);
 
   } // end namespace bpack

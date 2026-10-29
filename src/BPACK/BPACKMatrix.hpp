@@ -587,6 +587,53 @@ namespace strumpack {
        * The permutation for the matrix, which is applied to both rows
        * and columns. This is 1-based!.
        */
+      /**
+       * The F11 size of a partial factorization, 0 for a full one.
+       * \see BPACKOptions::set_H2_partial
+       */
+      int partial() const { return h2_partial_; }
+
+      /**
+       * The F22 points a partial factorization keeps, which is the order of
+       * the Schur complement it serves.
+       */
+      int partial_schur_rows() const {
+        return h2_partial_ > 0 ? rows_ - h2_partial_ : 0;
+      }
+
+      /**
+       * The F22 part of the forward solve.  B has this matrix's rows, out2
+       * the F22 ones.  partial_backward must follow with the same number of
+       * columns, the state between them living in the factorization.
+       */
+      void partial_forward(const DenseM_t& B, DenseM_t& out2) const;
+
+      /**
+       * The F11 part of the solution, from the F22 part the parent solved.
+       * \see partial_forward
+       */
+      void partial_backward(DenseM_t& X, const DenseM_t& X2) const;
+
+      /**
+       * A block of the Schur complement, by 0-based indices into its
+       * partial_schur_rows() x partial_schur_rows() extent.
+       */
+      void partial_schur_extract(const std::vector<std::size_t>& I,
+                                 const std::vector<std::size_t>& J,
+                                 DenseM_t& B) const;
+
+      /**
+       * Y2 = CB X2, over all the F22 points.
+       */
+      void partial_schur_mult(const DenseM_t& X2, DenseM_t& Y2) const;
+
+      /**
+       * Give back the Schur complement's storage, once the parent has read
+       * it.  The factorization's own blocks stay, so the partial solves
+       * still work.
+       */
+      void partial_schur_release();
+
       const std::vector<int>& perm() const { return perm_; }
       /**
        * The inverse permutation for the matrix, which is applied to
@@ -614,6 +661,7 @@ namespace strumpack {
       // call that registers it.
       bool h2_ = false;
       bool h2_compression_only_ = false;
+      int h2_partial_ = 0;         // H2_partial: the leading F11 points
       // the spatial dimension of the points an H2 was built from, which sets
       // how its tree splits (2^h2_dim_ children a level)
       int h2_dim_ = 0;
