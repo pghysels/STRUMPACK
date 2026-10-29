@@ -236,7 +236,6 @@ namespace strumpack {
           int o;
           iss >> o;
           h2_only_ = o != 0;
-          set_H2_ID_proxy(H2_ID_proxy_);
         } break;
         case 'v': this->set_verbose(true); break;
         case 'q': this->set_verbose(false); break;
@@ -336,6 +335,10 @@ namespace strumpack {
                 << H2_ID_proxy() << ")" << std::endl
                 << "#          ID proxy mode: 0 none, 1 geometric surface,"
                 << " 2 adaptive row sampling" << std::endl
+                << "#   --h2_only [0|1] (default "
+                << h2_only() << ")" << std::endl
+                << "#          1 holds the whole front as one partially"
+                << " factored H2, with no butterfly blocks" << std::endl
                 << "#  the butterfly blocks of an H2 front"
                 << " (F12, F21 and the Schur):" << std::endl
                 << "#   --h2_BF_levels int (default "

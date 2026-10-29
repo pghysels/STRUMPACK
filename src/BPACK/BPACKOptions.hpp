@@ -436,7 +436,7 @@ namespace strumpack {
        * F11 of a partial factorization, the rest being F22 (0: factor
        * everything).  A front sets it to its separator size; it is not a
        * command-line option, the value being per matrix rather than per run.
-       * The partial path needs H2_ID_proxy 0.
+       * All three H2_ID_proxy modes work with it.
        *
        * \see H2_partial, set_H2_ID_proxy
        */
@@ -444,11 +444,11 @@ namespace strumpack {
 
       /**
        * Use one H2 over the whole front instead of four blocks: with
-       * --sp_compression h2, 1 selects FrontH2Only, which holds a single H2
-       * over the separator points followed by the update ones and factors it
-       * partially, so no butterfly F12/F21 and no sampled Schur are built.
-       * 0 (the default) keeps FrontHODLR's H2 F11 with butterfly
-       * off-diagonal blocks.
+       * --sp_compression h2, 1 selects FrontH2Only (FrontH2OnlyMPI for a
+       * distributed front), which holds a single H2 over the separator
+       * points followed by the update ones and factors it partially, so no
+       * butterfly F12/F21 and no sampled Schur are built.  0 (the default)
+       * keeps FrontHODLR's H2 F11 with butterfly off-diagonal blocks.
        *
        * \see h2_only
        */

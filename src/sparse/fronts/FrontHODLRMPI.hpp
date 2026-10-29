@@ -114,7 +114,7 @@ namespace strumpack {
     void partition(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
                    bool is_root=true, int task_depth=0) override;
 
-  private:
+  protected:
     bpack::BPACKMatrix<scalar_t> F11_;
     bpack::ButterflyMatrix<scalar_t> F12_, F21_;
     std::unique_ptr<bpack::BPACKMatrix<scalar_t>> F22_;
@@ -153,7 +153,16 @@ namespace strumpack {
     void compress_flops_F22();
     void compress_flops_Schur(long long int invf11_mult_flops);
 
-    DistM_t get_dense_CB() const;
+    // Every path that hands this front's contribution block to the parent
+    // goes through these three -- the extend-adds and get_dense_CB, the CB
+    // samples, the CB extractions -- so a front that stores the block
+    // differently (FrontH2OnlyMPI holds it inside one partially factored
+    // H2) overrides them instead of every caller.
+    virtual void CB_mult(Trans op, const DistM_t& R, DistM_t& S) const;
+    virtual void CB_extract(const VecVec_t& I, const VecVec_t& J,
+                            std::vector<DistM_t>& B) const;
+
+    virtual DistM_t get_dense_CB() const;
 
     using F_t::lchild_;
     using F_t::rchild_;

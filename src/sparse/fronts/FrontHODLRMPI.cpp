@@ -92,12 +92,24 @@ namespace strumpack {
     }
   }
 
+  template<typename scalar_t,typename integer_t> void
+  FrontHODLRMPI<scalar_t,integer_t>::CB_mult
+  (Trans op, const DistM_t& R, DistM_t& S) const {
+    F22_->mult(op, R, S);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontHODLRMPI<scalar_t,integer_t>::CB_extract
+  (const VecVec_t& I, const VecVec_t& J, std::vector<DistM_t>& B) const {
+    F22_->extract_elements(I, J, B);
+  }
+
   template<typename scalar_t,typename integer_t> DistributedMatrix<scalar_t>
   FrontHODLRMPI<scalar_t,integer_t>::get_dense_CB() const {
     auto dupd = dim_upd();
     DistM_t dF22(grid(), dupd, dupd), eye(grid(), dupd, dupd);
     eye.eye();
-    F22_->mult(Trans::N, eye, dF22);
+    CB_mult(Trans::N, eye, dF22);
     return dF22;
   }
 
@@ -106,7 +118,7 @@ namespace strumpack {
   (std::vector<std::vector<scalar_t>>& sbuf, const FMPI_t* pa) const {
     if (!dim_upd()) return;
     if (Comm().is_null()) return;
-    auto dF22 = F22_->dense(grid());
+    auto dF22 = get_dense_CB();
     ExtendAdd<scalar_t,integer_t>::extend_add_copy_to_buffers
       (dF22, sbuf, pa, this->upd_to_parent(pa));
   }
@@ -116,7 +128,7 @@ namespace strumpack {
   (std::vector<std::vector<scalar_t>>& sbuf, const FBLRMPI_t* pa) const {
     if (!dim_upd()) return;
     if (Comm().is_null()) return;
-    auto dF22 = F22_->dense(grid());
+    auto dF22 = get_dense_CB();
     BLR::BLRExtendAdd<scalar_t,integer_t>::copy_to_buffers
       (dF22, sbuf, pa, this->upd_to_parent(pa));
   }
@@ -127,7 +139,7 @@ namespace strumpack {
   integer_t begin_col, integer_t end_col, const SPOptions<scalar_t>& opts) const {
     if (!dim_upd()) return;
     if (Comm().is_null()) return;
-    auto dF22 = F22_->dense(grid());
+    auto dF22 = get_dense_CB();
     BLR::BLRExtendAdd<scalar_t,integer_t>::copy_to_buffers_col
       (dF22, sbuf, pa, this->upd_to_parent(pa), begin_col, end_col);
   }
@@ -156,7 +168,7 @@ namespace strumpack {
     if (Comm().is_null()) return;
     S = DistM_t(grid(), dim_upd(), R.cols());
     TIMER_TIME(TaskType::F22_MULT, 2, t_sprod);
-    F22_->mult(op, R, S);
+    CB_mult(op, R, S);
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -219,7 +231,7 @@ namespace strumpack {
     xlap(xp.cb_find);
     {
       TIMER_TIME(TaskType::EXTRACT_ELEMS, 2, t_a2a);
-      F22_->extract_elements(lI, lJ, Bloc);
+      CB_extract(lI, lJ, Bloc);
     }
     xlap(xp.cb_extract);
     // The repack, batched over the call's blocks: per block,

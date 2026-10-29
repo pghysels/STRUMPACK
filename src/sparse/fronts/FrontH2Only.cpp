@@ -8,14 +8,19 @@
 namespace strumpack {
 
   template<typename scalar_t,typename integer_t>
-  const bpack::BPACKOptions<scalar_t>&
-  bpack_options(const SPOptions<scalar_t>& opts);
-
-  template<typename scalar_t,typename integer_t>
   FrontH2Only<scalar_t,integer_t>::FrontH2Only
   (integer_t sep, integer_t sep_begin, integer_t sep_end,
    std::vector<integer_t>& upd)
     : FrontHODLR<scalar_t,integer_t>(sep, sep_begin, sep_end, upd) {}
+
+  template<typename scalar_t,typename integer_t>
+  FrontH2Only<scalar_t,integer_t>::~FrontH2Only() {
+#if defined(STRUMPACK_COUNT_FLOPS)
+    if (H_)
+      STRUMPACK_SUB_MEMORY((H_->get_stat("Mem_Fill") +
+                            H_->get_stat("Mem_Factor")) * 1.e6);
+#endif
+  }
 
   template<typename scalar_t,typename integer_t> ReturnCode
   FrontH2Only<scalar_t,integer_t>::multifrontal_factorization
@@ -69,6 +74,14 @@ namespace strumpack {
     };
     H_->compress(Aelem);
     H_->factor();
+
+#if defined(STRUMPACK_COUNT_FLOPS)
+    auto peak_mem = H_->get_stat("Mem_Peak");
+    STRUMPACK_ADD_MEMORY(peak_mem*1.e6);
+    STRUMPACK_SUB_MEMORY(peak_mem*1.e6);
+    STRUMPACK_ADD_MEMORY((H_->get_stat("Mem_Fill") +
+                          H_->get_stat("Mem_Factor")) * 1.e6);
+#endif
 
     if (lchild_) lchild_->release_work_memory();
     if (rchild_) rchild_->release_work_memory();

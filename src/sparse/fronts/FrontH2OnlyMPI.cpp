@@ -1,0 +1,276 @@
+/*
+ * STRUMPACK -- STRUctured Matrices PACKage.
+ * See the license in the other files of this directory.
+ */
+#include "StrumpackParameters.hpp"
+#include "FrontH2OnlyMPI.hpp"
+#include "FrontHODLR.hpp"
+#include "BPACK/BPACKWrapper.hpp"
+
+namespace strumpack {
+
+  template<typename scalar_t,typename integer_t>
+  FrontH2OnlyMPI<scalar_t,integer_t>::FrontH2OnlyMPI
+  (integer_t sep, integer_t sep_begin, integer_t sep_end,
+   std::vector<integer_t>& upd, const MPIComm& comm, int total_procs)
+    : FrontHODLRMPI<scalar_t,integer_t>
+    (sep, sep_begin, sep_end, upd, comm, total_procs) {}
+
+  template<typename scalar_t,typename integer_t>
+  FrontH2OnlyMPI<scalar_t,integer_t>::~FrontH2OnlyMPI() {
+#if defined(STRUMPACK_COUNT_FLOPS)
+    if (H_)
+      STRUMPACK_SUB_MEMORY((H_->get_stat("Mem_Fill") +
+                            H_->get_stat("Mem_Factor")) * 1.e6);
+#endif
+  }
+
+  template<typename scalar_t,typename integer_t> ReturnCode
+  FrontH2OnlyMPI<scalar_t,integer_t>::multifrontal_factorization
+  (const SpMat_t& A, const Opts_t& opts, int etree_level, int task_depth) {
+    ReturnCode err_code = ReturnCode::SUCCESS;
+    if (visit(lchild_)) {
+      auto el = lchild_->multifrontal_factorization
+        (A, opts, etree_level+1, task_depth);
+      if (el != ReturnCode::SUCCESS) err_code = el;
+    }
+    if (visit(rchild_)) {
+      auto er = rchild_->multifrontal_factorization
+        (A, opts, etree_level+1, task_depth);
+      if (er != ReturnCode::SUCCESS) err_code = er;
+    }
+    if (!dim_blk()) return err_code;
+    TaskTimer t("FrontH2OnlyMPI_factor");
+    if (opts.print_compressed_front_stats()) t.start();
+    const int dsep = dim_sep(), dupd = dim_upd(), n = dsep + dupd;
+
+    auto h2opts = opts.H2_options();
+    // as FrontHODLRMPI does, the tolerance tightens with the level
+    h2opts.set_rel_tol(h2opts.rel_tol() / (etree_level + 1));
+    h2opts.set_format(7);
+    // Only the separator is eliminated; the update set is retained and its
+    // Schur complement served to the parent.  A front with nothing to
+    // retain (the root) is an ordinary H2 factorization.
+    if (dupd) h2opts.set_H2_partial(dsep);
+
+    if (!opts.coordinates())
+      throw std::invalid_argument
+        ("--h2_only needs the coordinates of the degrees of freedom: the "
+         "sparse solver sets them itself after a GEOMETRIC reordering, and "
+         "an application can set its own with SPOptions::set_coordinates");
+    std::vector<std::size_t> idx(n);
+    for (int i=0; i<n; i++) idx[i] = front_to_global(i);
+    std::vector<typename RealType<scalar_t>::value_type> points;
+    const int d = front_points(opts, idx, points);
+    H_.reset(new bpack::BPACKMatrix<scalar_t>
+             (Comm(), n, points.data(), d, h2opts));
+
+    // The front's entries, over its own index space: the sparse matrix's
+    // separator part and both children's contribution blocks, which is what
+    // FrontMPI's extract_2d serves once the indices are global.  An H2 over
+    // the front's ranks reaches its entries through the collective rounds
+    // (elem_extract 1), which hand every rank the same block list, so this
+    // callback is called in lockstep and may stay collective.
+    auto Aelem = [&](VecVec_t& I, VecVec_t& J, std::vector<DistMW_t>& B,
+                     bpack::ExtractionMeta&) {
+      for (auto& Ik : I) for (auto& i : Ik) i = front_to_global(i);
+      for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
+      this->extract_2d(A, I, J, B);
+    };
+    { TIMER_TIME(TaskType::HSS_COMPRESS, 0, t_compress);
+      H_->compress(Aelem); }
+    { TIMER_TIME(TaskType::HSS_FACTOR, 0, t_fact);
+      H_->factor(); }
+
+#if defined(STRUMPACK_COUNT_FLOPS)
+    auto peak_mem = H_->get_stat("Mem_Peak");
+    STRUMPACK_ADD_MEMORY(peak_mem*1.e6);
+    STRUMPACK_SUB_MEMORY(peak_mem*1.e6);
+    STRUMPACK_ADD_MEMORY((H_->get_stat("Mem_Fill") +
+                          H_->get_stat("Mem_Factor")) * 1.e6);
+#endif
+    if (opts.print_compressed_front_stats()) {
+      auto time = t.elapsed();
+      const float perbyte = 1.0e6 / sizeof(scalar_t);
+      float nnz[2] = {float(H_->get_stat("Mem_Fill") * perbyte),
+                      float(H_->get_stat("Mem_Factor") * perbyte)};
+      double rank = H_->get_stat("Rank_max");
+      Comm().reduce(nnz, 2, MPI_SUM);
+      Comm().reduce(&rank, 1, MPI_MAX);
+      if (Comm().is_root())
+        std::cout << "#   - H2OnlyMPI front: Nsep= " << dsep
+                  << " , Nupd= " << dupd << " level= " << etree_level
+                  << "\n#        nnz(H2)= " << nnz[0]
+                  << " , nnz(factor)= " << nnz[1]
+                  << " , rank= " << rank << " , "
+                  << (float(nnz[0]+nnz[1]) / (float(n)*n) * 100.)
+                  << " %compression, time= " << time << " sec" << std::endl;
+    }
+    if (lchild_) lchild_->release_work_memory();
+    if (rchild_) rchild_->release_work_memory();
+    return err_code;
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontH2OnlyMPI<scalar_t,integer_t>::CB_mult
+  (Trans op, const DistM_t& R, DistM_t& S) const {
+    if (!H_ || !H_->partial()) { S.zero(); return; }
+    // The Schur complement's own product, over all of the update set.  It is
+    // symmetric in shape but not in value, so a transpose would need its own
+    // call; nothing asks for one yet.
+    if (op != Trans::N)
+      throw std::invalid_argument
+        ("FrontH2OnlyMPI: the Schur complement is applied untransposed only");
+    // the partial factorization's vectors are replicated, over all of F22
+    DenseM_t X2(R.all_gather()), Y2(X2.rows(), X2.cols());
+    H_->partial_schur_mult(X2, Y2);
+    S.scatter(Y2);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontH2OnlyMPI<scalar_t,integer_t>::CB_extract
+  (const VecVec_t& I, const VecVec_t& J, std::vector<DistM_t>& B) const {
+    if (!H_ || !H_->partial()) {
+      for (auto& Bk : B) Bk.zero();
+      return;
+    }
+    // On a partial factorization ButterflyPACK's block extraction serves
+    // the Schur complement's blocks, each whole onto one rank and then
+    // spread over the destination's grid, so the indices are positions in
+    // the update set and nothing is replicated.
+    H_->extract_elements(I, J, B);
+  }
+
+  template<typename scalar_t,typename integer_t> DistributedMatrix<scalar_t>
+  FrontH2OnlyMPI<scalar_t,integer_t>::get_dense_CB() const {
+    const int dupd = dim_upd();
+    DistM_t CB(grid(), dupd, dupd);
+    if (!dupd || !H_ || !H_->partial()) { CB.zero(); return CB; }
+    // The whole Schur complement, in the update set's own order, as one
+    // strip of columns per grid rank: a strip is served whole onto one rank
+    // before it is spread over the grid, so no rank holds the whole block.
+    const int ngrid = std::max(grid() ? grid()->npactives() : 1, 1);
+    const int nstrip = std::min(ngrid, dupd);
+    const int cw = (dupd + nstrip - 1) / nstrip;
+    VecVec_t I(nstrip), J(nstrip);
+    std::vector<DistM_t> S(nstrip);
+    for (int q=0; q<nstrip; q++) {
+      const int c0 = std::min(q*cw, dupd), c1 = std::min(c0+cw, dupd);
+      I[q].resize(dupd);
+      for (int i=0; i<dupd; i++) I[q][i] = i;
+      J[q].resize(c1-c0);
+      for (int c=c0; c<c1; c++) J[q][c-c0] = c;
+      S[q] = DistM_t(grid(), dupd, c1-c0);
+    }
+    H_->extract_elements(I, J, S);
+    for (int q=0; q<nstrip; q++)
+      if (S[q].cols())
+        copy(dupd, S[q].cols(), S[q], 0, 0, CB, 0, std::min(q*cw, dupd),
+             grid()->ctxt_all());
+    return CB;
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontH2OnlyMPI<scalar_t,integer_t>::forward_multifrontal_solve
+  (DenseM_t& bloc, DistM_t* bdist, DistM_t& bupd, DenseM_t& seqbupd,
+   int etree_level) const {
+    DistM_t CBl, CBr;
+    DenseM_t seqCBl, seqCBr;
+    if (visit(lchild_))
+      lchild_->forward_multifrontal_solve
+        (bloc, bdist, CBl, seqCBl, etree_level+1);
+    if (visit(rchild_))
+      rchild_->forward_multifrontal_solve
+        (bloc, bdist, CBr, seqCBr, etree_level+1);
+    DistM_t& b = bdist[this->sep_];
+    bupd = DistM_t(grid(), dim_upd(), b.cols());
+    bupd.zero();
+    this->extend_add_b(b, bupd, CBl, CBr, seqCBl, seqCBr);
+    if (!dim_sep() || !H_ || Comm().is_null()) return;
+    TIMER_TIME(TaskType::SOLVE_LOWER, 0, t_s);
+    const int dsep = dim_sep(), dupd = dim_upd();
+    if (!dupd) {               // the root: an ordinary H2 solve
+      DistM_t rhs(b);
+      H_->solve(rhs, b);
+      return;
+    }
+    // The front's right-hand side, the separator's rows then the update
+    // set's, in the H2's own 1D row distribution: one call then gives the
+    // update set's right-hand side, b2 - F21 F11^-1 b1, and leaves the
+    // state the backward solve reads.
+    DistM_t rhs(grid(), dsep + dupd, b.cols());
+    copy(dsep, b.cols(), b, 0, 0, rhs, 0, 0, grid()->ctxt_all());
+    copy(dupd, b.cols(), bupd, 0, 0, rhs, dsep, 0, grid()->ctxt_all());
+    DenseM_t B1D(H_->lrows(), b.cols());
+    H_->redistribute_2D_to_1D(rhs, B1D);
+    DenseM_t out2(dupd, b.cols());
+    H_->partial_forward(B1D, out2);
+    bupd.scatter(out2);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontH2OnlyMPI<scalar_t,integer_t>::backward_multifrontal_solve
+  (DenseM_t& yloc, DistM_t* ydist, DistM_t& yupd, DenseM_t& seqyupd,
+   int etree_level) const {
+    DistM_t& y = ydist[this->sep_];
+    // With no update set the forward solve already left F11^-1 b1 in place,
+    // which is the answer: solving again here would apply the inverse twice,
+    // as FrontHODLRMPI's backward also does nothing for the node in that
+    // case.
+    if (dim_sep() && dim_upd() && H_ && !Comm().is_null()) {
+      TIMER_TIME(TaskType::SOLVE_UPPER, 0, t_s);
+      const int dsep = dim_sep(), dupd = dim_upd();
+      // the separator's part of the solution, from the update set's
+      DenseM_t X2(yupd.all_gather());
+      DenseM_t X1D(H_->lrows(), y.cols());
+      X1D.zero();
+      H_->partial_backward(X1D, X2);
+      DistM_t x(grid(), dsep + dupd, y.cols());
+      H_->redistribute_1D_to_2D(X1D, x);
+      copy(dsep, y.cols(), x, 0, 0, y, 0, 0, grid()->ctxt_all());
+    }
+    DistM_t CBl, CBr;
+    DenseM_t seqCBl, seqCBr;
+    this->extract_b(y, yupd, CBl, CBr, seqCBl, seqCBr);
+    if (visit(lchild_))
+      lchild_->backward_multifrontal_solve
+        (yloc, ydist, CBl, seqCBl, etree_level+1);
+    if (visit(rchild_))
+      rchild_->backward_multifrontal_solve
+        (yloc, ydist, CBr, seqCBr, etree_level+1);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontH2OnlyMPI<scalar_t,integer_t>::release_work_memory() {
+    if (H_ && H_->partial()) H_->partial_schur_release();
+  }
+
+  template<typename scalar_t,typename integer_t> integer_t
+  FrontH2OnlyMPI<scalar_t,integer_t>::front_rank(int task_depth) const {
+    return H_ ? integer_t(H_->get_stat("Rank_max")) : 0;
+  }
+
+  template<typename scalar_t,typename integer_t> long long
+  FrontH2OnlyMPI<scalar_t,integer_t>::node_factor_nonzeros() const {
+    if (!H_) return 0;
+    return (H_->get_stat("Mem_Fill") + H_->get_stat("Mem_Factor"))
+      * 1.e6 / sizeof(scalar_t);
+  }
+
+  // explicit template instantiations
+  template class FrontH2OnlyMPI<float,int>;
+  template class FrontH2OnlyMPI<double,int>;
+  template class FrontH2OnlyMPI<std::complex<float>,int>;
+  template class FrontH2OnlyMPI<std::complex<double>,int>;
+
+  template class FrontH2OnlyMPI<float,long int>;
+  template class FrontH2OnlyMPI<double,long int>;
+  template class FrontH2OnlyMPI<std::complex<float>,long int>;
+  template class FrontH2OnlyMPI<std::complex<double>,long int>;
+
+  template class FrontH2OnlyMPI<float,long long int>;
+  template class FrontH2OnlyMPI<double,long long int>;
+  template class FrontH2OnlyMPI<std::complex<float>,long long int>;
+  template class FrontH2OnlyMPI<std::complex<double>,long long int>;
+
+} // end namespace strumpack

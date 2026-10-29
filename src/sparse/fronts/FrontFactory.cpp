@@ -45,6 +45,7 @@
 #include "FrontBLRMPI.hpp"
 #if defined(STRUMPACK_USE_BPACK)
 #include "FrontHODLRMPI.hpp"
+#include "FrontH2OnlyMPI.hpp"
 #endif
 #endif
 #if defined(STRUMPACK_USE_MAGMA)
@@ -258,8 +259,15 @@ namespace strumpack {
     case CompressionType::HODLR: {
 #if defined(STRUMPACK_USE_BPACK)
       if (is_HODLR(dsep, dupd, opts)) {
-        front = std::make_unique<FrontHODLRMPI<scalar_t,integer_t>>
-          (s, sbegin, send, upd, comm, P);
+        // the two schemes --sp_compression h2 carries, as in the
+        // sequential factory above
+        if (opts.compression() == CompressionType::H2 &&
+            opts.H2_options().h2_only())
+          front = std::make_unique<FrontH2OnlyMPI<scalar_t,integer_t>>
+            (s, sbegin, send, upd, comm, P);
+        else
+          front = std::make_unique<FrontHODLRMPI<scalar_t,integer_t>>
+            (s, sbegin, send, upd, comm, P);
         if (root) fc.HODLR++;
       }
 #endif

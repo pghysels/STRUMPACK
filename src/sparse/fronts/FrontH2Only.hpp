@@ -46,6 +46,8 @@ namespace strumpack {
     FrontH2Only(integer_t sep, integer_t sep_begin, integer_t sep_end,
                 std::vector<integer_t>& upd);
 
+    ~FrontH2Only();
+
     std::string type() const override { return "FrontH2Only"; }
 
     ReturnCode multifrontal_factorization(const SpMat_t& A, const Opts_t& opts,
