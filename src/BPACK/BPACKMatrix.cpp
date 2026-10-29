@@ -493,12 +493,10 @@ namespace strumpack {
                                      opts.H2_ID_proxy());
         // H2_partial: F11 is the leading n11 points, F22 the rest, and the
         // object serves the Schur complement of F22 instead of factoring it.
-        // ButterflyPACK's own validation requires H2_ID_proxy 0 there; say so
-        // here, where the option has a name the caller set.
+        // All three H2_ID_proxy modes work here (ButterflyPACK 99f9b43); the
+        // requirement is the tree-order handle from c_bpack_construct_init,
+        // which the H2 constructor below uses.
         if (opts.H2_partial() > 0) {
-          if (opts.H2_ID_proxy() != 0)
-            throw std::invalid_argument
-              ("a partial H2 factorization needs --h2_ID_proxy 0");
           if (opts.H2_partial() >= rows_)
             throw std::invalid_argument
               ("H2_partial must be smaller than the matrix: F22 would be empty");

@@ -19,17 +19,13 @@
  * factorization, which is the control for telling a harness problem from a
  * partial-path one.
  *
- * Known limit: with a leaf small enough to deepen the tree (--h2_leaf_size 64
- * at g=16) the partial factorization throws "H2 entries: a block not fetched
- * yet (collective callback)".  The F22 step of
- * h2_parallel/unstructured/partial.hpp requests kernel entries for the pairs
- * no elimination touched without the item discipline of
- * core/collective_entries.hpp (entry_item_begin / entry_checkpoint, which the
- * F11 path in factorization_impl.hpp does use), so a miss throws instead of
- * being recorded and retried in a later round.  It appears only when the
- * entries come from a user callback -- ButterflyPACK's own driver reads its
- * kernel directly and never meets it -- and a full factorization on the same
- * tree with the same callback is fine.
+ * The element callback is the distributed one (delem_blocks_t), which routes
+ * through ButterflyPACK's distributed bridge as FrontHODLRMPI does.  The
+ * sequential one (elem_blocks_t, BPACK_block_evaluation_seq) cannot serve a
+ * multi-rank entry round: a round gives each intersection to the rank that
+ * asked for it, while the seq bridge lays every intersection out as
+ * consecutive local data, so it overruns on 2 ranks and up -- for a full
+ * factorization just as much as a partial one.
  */
 #include <iostream>
 #include <vector>
@@ -111,13 +107,18 @@ int main(int argc, char* argv[]) {
     bpack::BPACKMatrix<double> H(c, N, xyz.data(), 3, opts);
     const auto& iperm = H.iperm();           // not needed: entries use original ids
     (void)iperm;
+    // each intersection arrives on the rank that asked for it, as a wrapper
+    // on a 1x1 grid, and on a null grid elsewhere
     auto Aelem = [&](vector<vector<size_t>>& I, vector<vector<size_t>>& J,
-                     vector<DenseMatrixWrapper<double>>& B,
+                     vector<DistributedMatrixWrapper<double>>& B,
                      bpack::ExtractionMeta&) {
-      for (size_t b=0; b<I.size(); b++)
-        for (size_t j=0; j<J[b].size(); j++)
-          for (size_t i=0; i<I[b].size(); i++)
-            B[b](i, j) = kernel(int(I[b][i]), int(J[b][j]));
+      for (size_t b=0; b<I.size(); b++) {
+        if (!B[b].active()) continue;
+        for (int j=0; j<B[b].lcols(); j++)
+          for (int i=0; i<B[b].lrows(); i++)
+            B[b](i, j) = kernel(int(I[b][B[b].rowl2g(i)]),
+                                int(J[b][B[b].coll2g(j)]));
+      }
     };
     H.compress(Aelem);
     H.factor();
@@ -169,28 +170,46 @@ int main(int argc, char* argv[]) {
     // gives b2 - F21 F11^-1 b1 = CB x2_true, and the backward solve fed
     // x2_true gives x1_true back.  Checked separately, so a failure says
     // which half it is.
+    //
+    // The vectors over all the points are the rank's own slice of the 1D
+    // block-row distribution, rows [begin_row(), end_row()) in input order --
+    // h2_to_tree indexes them locally.  out2 and x2 are global and
+    // replicated, like the Schur complement.
     {
       DenseMatrix<double> xtrue(N, 1), b(N, 1);
       xtrue.random();
-      gemm(Trans::N, Trans::N, 1., A, xtrue, 0., b);     // b = A x_true
+      c.broadcast(xtrue.data(), N);                     // the same on all ranks
+      gemm(Trans::N, Trans::N, 1., A, xtrue, 0., b);    // b = A x_true
 
       DenseMatrix<double> x2true(n22, 1);
       for (int i=0; i<n22; i++) x2true(i, 0) = xtrue(n11+i, 0);
 
+      const int lr = int(H.lrows()), r0 = int(H.begin_row());
+      DenseMatrix<double> bloc(lr, 1);
+      for (int i=0; i<lr; i++) bloc(i, 0) = b(r0 + i, 0);
+
       DenseMatrix<double> out2(n22, 1), cbx2(n22, 1);
-      H.partial_forward(b, out2);
+      H.partial_forward(bloc, out2);
       gemm(Trans::N, Trans::N, 1., CB, x2true, 0., cbx2);
       const double ef = relerr(out2, cbx2);
       if (c.is_root())
         cout << "# forward:  ||out2 - CB*x2_true|| / ||CB*x2_true|| = " << ef << endl;
       if (!(ef < 1e-4)) fail++;
 
-      DenseMatrix<double> x(N, 1);
-      x.zero();
-      H.partial_backward(x, x2true);                     // should give x1_true
-      DenseMatrix<double> x1(n11, 1), x1true(n11, 1);
-      for (int i=0; i<n11; i++) { x1(i, 0) = x(i, 0); x1true(i, 0) = xtrue(i, 0); }
-      const double eb = relerr(x1, x1true);
+      DenseMatrix<double> xloc(lr, 1);
+      xloc.zero();
+      H.partial_backward(xloc, x2true);                 // the F11 part
+      double num = 0., den = 0.;
+      for (int i=0; i<lr; i++) {
+        const int gi = r0 + i;
+        if (gi >= n11) continue;                        // F11 rows only
+        const double d = xloc(i, 0) - xtrue(gi, 0);
+        num += d * d;
+        den += xtrue(gi, 0) * xtrue(gi, 0);
+      }
+      num = c.all_reduce(num, MPI_SUM);
+      den = c.all_reduce(den, MPI_SUM);
+      const double eb = den > 0. ? sqrt(num / den) : 0.;
       if (c.is_root())
         cout << "# backward: ||x1 - x1_true|| / ||x1_true|| = " << eb << endl;
       if (!(eb < 1e-4)) fail++;
