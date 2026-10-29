@@ -93,6 +93,30 @@ namespace strumpack {
     release_work_memory();
   }
 
+  template<typename scalar_t,typename integer_t> void
+  FrontHODLR<scalar_t,integer_t>::CB_mult
+  (Trans op, const DenseM_t& R, DenseM_t& S) const {
+    F22_->mult(op, R, S);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontHODLR<scalar_t,integer_t>::CB_extract
+  (const VecVec_t& I, const VecVec_t& J, std::vector<DenseM_t>& B) const {
+    F22_->extract_elements(I, J, B);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontHODLR<scalar_t,integer_t>::CB_extract
+  (const std::vector<std::size_t>& I, const std::vector<std::size_t>& J,
+   DenseM_t& B) const {
+    F22_->extract_elements(I, J, B);
+  }
+
+  template<typename scalar_t,typename integer_t> long long
+  FrontHODLR<scalar_t,integer_t>::CB_mult_flops() const {
+    return F22_->get_stat("Flop_C_Mult");
+  }
+
   template<typename scalar_t,typename integer_t> DenseMatrix<scalar_t>
   FrontHODLR<scalar_t,integer_t>::get_dense_CB() const {
     const std::size_t dupd = dim_upd();
@@ -267,11 +291,11 @@ namespace strumpack {
     auto cR = R.extract_rows(I);
     DenseM_t cS(dim_upd(), R.cols());
     TIMER_TIME(TaskType::F22_MULT, 1, t_f22mult);
-    F22_->mult(op, cR, cS);
+    CB_mult(op, cR, cS);
     TIMER_STOP(t_f22mult);
     S.scatter_rows_add(I, cS, task_depth);
 #if defined(STRUMPACK_COUNT_FLOPS)
-    long long int f = F22_->get_stat("Flop_C_Mult") + cS.rows()*cS.cols();
+    long long int f = CB_mult_flops() + cS.rows()*cS.cols();
     STRUMPACK_CB_SAMPLE_FLOPS(f);
     STRUMPACK_FLOPS(f);
 #endif
@@ -292,13 +316,13 @@ namespace strumpack {
     }
     DenseM_t cS(dupd, Rcols);
     TIMER_TIME(TaskType::F22_MULT, 1, t_f22mult);
-    F22_->mult(op, cR, cS);
+    CB_mult(op, cR, cS);
     TIMER_STOP(t_f22mult);
     for (std::size_t c=0; c<Rcols; c++)
       for (std::size_t r=0; r<u2s; r++)
         S(Ir[r],c) += cS(r,c);
 #if defined(STRUMPACK_COUNT_FLOPS)
-    long long int f = F22_->get_stat("Flop_C_Mult") + Rcols*u2s;
+    long long int f = CB_mult_flops() + Rcols*u2s;
     STRUMPACK_CB_SAMPLE_FLOPS(f);
     STRUMPACK_FLOPS(f);
 #endif
@@ -321,13 +345,13 @@ namespace strumpack {
           cR(r,c) = R(Ir[r]-pds,c);
       }
       TIMER_TIME(TaskType::F22_MULT, 1, t_f22mult);
-      F22_->mult(op, cR, cS);
+      CB_mult(op, cR, cS);
       TIMER_STOP(t_f22mult);
       for (std::size_t c=0; c<Rcols; c++)
         for (std::size_t r=0; r<u2s; r++)
           S(Ir[r],c) += cS(r,c);
 #if defined(STRUMPACK_COUNT_FLOPS)
-      long long int f = F22_->get_stat("Flop_C_Mult") + Rcols*u2s;
+      long long int f = CB_mult_flops() + Rcols*u2s;
       STRUMPACK_CB_SAMPLE_FLOPS(f);
       STRUMPACK_FLOPS(f);
 #endif
@@ -337,13 +361,13 @@ namespace strumpack {
         for (std::size_t r=u2s; r<dupd; r++) cR(r,c) = scalar_t(0.);
       }
       TIMER_TIME(TaskType::F22_MULT, 1, t_f22mult);
-      F22_->mult(op, cR, cS);
+      CB_mult(op, cR, cS);
       TIMER_STOP(t_f22mult);
       for (std::size_t c=0; c<Rcols; c++)
         for (std::size_t r=u2s; r<dupd; r++)
           S(Ir[r]-pds,c) += cS(r,c);
 #if defined(STRUMPACK_COUNT_FLOPS)
-      long long int f = F22_->get_stat("Flop_C_Mult") + Rcols*(dupd-u2s);
+      long long int f = CB_mult_flops() + Rcols*(dupd-u2s);
       STRUMPACK_CB_SAMPLE_FLOPS(f);
       STRUMPACK_FLOPS(f);
 #endif
@@ -366,13 +390,13 @@ namespace strumpack {
         for (std::size_t r=u2s; r<dupd; r++) cR(r,c) = scalar_t(0.);
       }
       TIMER_TIME(TaskType::F22_MULT, 1, t_f22mult);
-      F22_->mult(op, cR, cS);
+      CB_mult(op, cR, cS);
       TIMER_STOP(t_f22mult);
       for (std::size_t c=0; c<Rcols; c++)
         for (std::size_t r=u2s; r<dupd; r++)
           S(Ir[r]-pds,c) += cS(r,c);
 #if defined(STRUMPACK_COUNT_FLOPS)
-      long long int f = F22_->get_stat("Flop_C_Mult") + Rcols*(dupd-u2s);
+      long long int f = CB_mult_flops() + Rcols*(dupd-u2s);
       STRUMPACK_CB_SAMPLE_FLOPS(f);
       STRUMPACK_FLOPS(f);
 #endif
@@ -383,13 +407,13 @@ namespace strumpack {
           cR(r,c) = R(Ir[r]-pds,c);
       }
       TIMER_TIME(TaskType::F22_MULT, 1, t_f22mult);
-      F22_->mult(op, cR, cS);
+      CB_mult(op, cR, cS);
       TIMER_STOP(t_f22mult);
       for (std::size_t c=0; c<Rcols; c++)
         for (std::size_t r=0; r<u2s; r++)
           S(Ir[r],c) += cS(r,c);
 #if defined(STRUMPACK_COUNT_FLOPS)
-      long long int f = F22_->get_stat("Flop_C_Mult") + Rcols*u2s;
+      long long int f = CB_mult_flops() + Rcols*u2s;
       STRUMPACK_CB_SAMPLE_FLOPS(f);
       STRUMPACK_FLOPS(f);
 #endif
@@ -413,13 +437,13 @@ namespace strumpack {
     }
     DenseM_t cS(dupd, Rcols);
     TIMER_TIME(TaskType::F22_MULT, 1, t_f22mult);
-    F22_->mult(op, cR, cS);
+    CB_mult(op, cR, cS);
     TIMER_STOP(t_f22mult);
     for (std::size_t c=0; c<Rcols; c++)
       for (std::size_t r=u2s; r<dupd; r++)
         S(Ir[r]-pds,c) += cS(r,c);
 #if defined(STRUMPACK_COUNT_FLOPS)
-    long long int f = F22_->get_stat("Flop_C_Mult") + Rcols*(dupd-u2s);
+    long long int f = CB_mult_flops() + Rcols*(dupd-u2s);
     STRUMPACK_CB_SAMPLE_FLOPS(f);
     STRUMPACK_FLOPS(f);
 #endif
@@ -946,7 +970,7 @@ namespace strumpack {
     }
 #endif
     DenseM_t Bloc(m, n);
-    F22_->extract_elements(lI, lJ, Bloc);
+    CB_extract(lI, lJ, Bloc);
     for (std::size_t j=0; j<n; j++)
       for (std::size_t i=0; i<m; i++)
         B(oI[i], oJ[j]) += Bloc(i, j);
@@ -974,7 +998,7 @@ namespace strumpack {
 #endif
       Bloc[b] = DenseM_t(lI[b].size(), lJ[b].size());
     }
-    F22_->extract_elements(lI, lJ, Bloc);
+    CB_extract(lI, lJ, Bloc);
     for (std::size_t b=0; b<nB; b++) {
       Bseq.emplace_back(I[b].size(), J[b].size());
       Bseq[b].zero();
@@ -1006,7 +1030,7 @@ namespace strumpack {
     }
     for (std::size_t b=0; b<nB; b++)
       Bloc[b] = DenseM_t(lI[b].size(), lJ[b].size());
-    F22_->extract_elements(lI, lJ, Bloc);
+    CB_extract(lI, lJ, Bloc);
     for (std::size_t b=0; b<nB; b++) {
       for (std::size_t j=0; j<lJ[b].size(); j++)
         for (std::size_t i=0; i<lI[b].size(); i++)

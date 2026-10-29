@@ -37,6 +37,7 @@
 #include "FrontBLR.hpp"
 #if defined(STRUMPACK_USE_BPACK)
 #include "FrontHODLR.hpp"
+#include "FrontH2Only.hpp"
 #endif
 #if defined(STRUMPACK_USE_MPI)
 #include "FrontDenseMPI.hpp"
@@ -91,8 +92,17 @@ namespace strumpack {
     case CompressionType::HODLR: {
 #if defined(STRUMPACK_USE_BPACK)
       if (is_HODLR(dsep, dupd, opts)) {
-        front = std::make_unique<FrontHODLR<scalar_t,integer_t>>
-          (s, sbegin, send, upd);
+        // --sp_compression h2 carries two schemes: --h2_only 1 holds the
+        // whole front as one partially factored H2 (no butterfly blocks),
+        // anything else keeps the H2 F11 with butterfly F12/F21 and a
+        // compression-only F22.
+        if (opts.compression() == CompressionType::H2 &&
+            opts.H2_options().h2_only())
+          front = std::make_unique<FrontH2Only<scalar_t,integer_t>>
+            (s, sbegin, send, upd);
+        else
+          front = std::make_unique<FrontHODLR<scalar_t,integer_t>>
+            (s, sbegin, send, upd);
         if (root) fc.HODLR++;
       }
 #endif

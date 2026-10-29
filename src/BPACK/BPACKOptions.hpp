@@ -443,6 +443,23 @@ namespace strumpack {
       void set_H2_partial(int n11) { H2_partial_ = n11; }
 
       /**
+       * Use one H2 over the whole front instead of four blocks: with
+       * --sp_compression h2, 1 selects FrontH2Only, which holds a single H2
+       * over the separator points followed by the update ones and factors it
+       * partially, so no butterfly F12/F21 and no sampled Schur are built.
+       * 0 (the default) keeps FrontHODLR's H2 F11 with butterfly
+       * off-diagonal blocks.
+       *
+       * \see h2_only
+       */
+      void set_h2_only(bool o) { h2_only_ = o; }
+
+      /**
+       * \see set_h2_only
+       */
+      bool h2_only() const { return h2_only_; }
+
+      /**
        * \see set_H2_partial
        */
       int H2_partial() const { return H2_partial_; }
@@ -473,6 +490,7 @@ namespace strumpack {
       int H2_compress_factors_ = 0;
       int H2_ID_proxy_ = 0;
       int H2_partial_ = 0;
+      bool h2_only_ = false;
       int rank_guess_ = 128;
       double rank_rate_ = 2.;
       ClusteringAlgorithm clustering_algo_ = ClusteringAlgorithm::COBBLE;

@@ -122,6 +122,7 @@ namespace strumpack {
          {"h2_use_gpu",                  required_argument, 0, 19},
          {"h2_compress_factors",         required_argument, 0, 20},
          {"h2_ID_proxy",                 required_argument, 0, 21},
+         {"h2_only",                     required_argument, 0, 22},
          {"h2_verbose",                  no_argument, 0, 'v'},
          {"h2_quiet",                    no_argument, 0, 'q'},
          {"help",                        no_argument, 0, 'h'},
@@ -229,6 +230,12 @@ namespace strumpack {
         case 21: {
           std::istringstream iss(optarg);
           iss >> H2_ID_proxy_;
+        } break;
+        case 22: {
+          std::istringstream iss(optarg);
+          int o;
+          iss >> o;
+          h2_only_ = o != 0;
           set_H2_ID_proxy(H2_ID_proxy_);
         } break;
         case 'v': this->set_verbose(true); break;
