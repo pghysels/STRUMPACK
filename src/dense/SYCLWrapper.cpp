@@ -255,6 +255,9 @@ namespace strumpack {
       DeviceManager::instance().select_device(rank % devs);
     }
 
+    // the device manager's selection holds for every thread
+    void activate() {}
+
     void device_memset(void* dptr, int value, std::size_t count) {
       get_sycl_queue().memset(dptr, value, count).wait();
     }

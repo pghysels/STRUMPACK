@@ -316,6 +316,13 @@ namespace strumpack {
       }
     }
 
+    // the device init() picked for this rank (-1: none, the default)
+    static int device_ = -1;
+
+    void activate() {
+      if (device_ >= 0) gpu_check(cudaSetDevice(device_));
+    }
+
     void init() {
 #if defined(STRUMPACK_USE_MPI)
       int devs;
@@ -327,10 +334,23 @@ namespace strumpack {
           MPIComm c;
           rank = c.rank();
         }
-        gpu_check(cudaSetDevice(rank % devs));
+        // the rank on its node when the launcher says, as ButterflyPACK's
+        // GPU backend picks its device, so that the two libraries share
+        // one device a rank (that backend also sets it on its threads)
+        for (const char* name : {"SLURM_LOCALID", "PALS_LOCAL_RANKID",
+              "OMPI_COMM_WORLD_LOCAL_RANK", "MPI_LOCALRANKID",
+              "MV2_COMM_WORLD_LOCAL_RANK", "PMI_LOCAL_RANK"}) {
+          if (const char* v = std::getenv(name)) {
+            char* end = nullptr;
+            const long r = std::strtol(v, &end, 10);
+            if (end != v && r >= 0) { rank = int(r); break; }
+          }
+        }
+        device_ = rank % devs;
+        gpu_check(cudaSetDevice(device_));
 #pragma omp parallel
         {
-          gpu_check(cudaSetDevice(rank % devs));
+          gpu_check(cudaSetDevice(device_));
         }
       }
 #endif

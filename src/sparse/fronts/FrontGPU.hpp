@@ -62,9 +62,25 @@ namespace strumpack {
                                           int etree_level=0,
                                           int task_depth=0) override;
 
+    // A compressed (HODLR or H2) parent reads this front's contribution
+    // block by entries and by products, after the factorization, from
+    // the copy on the host that a subtree root keeps (as FrontDense).
     void extract_CB_sub_matrix(const std::vector<std::size_t>& I,
                                const std::vector<std::size_t>& J,
-                               DenseM_t& B, int task_depth) const override {}
+                               DenseM_t& B, int task_depth) const override;
+    void sample_CB(const Opts_t& opts, const DenseM_t& R,
+                   DenseM_t& Sr, DenseM_t& Sc, F_t* pa, int task_depth)
+      override;
+    void sample_CB(Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa,
+                   int task_depth=0) const override;
+    void sample_CB_to_F11(Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa,
+                          int task_depth=0) const override;
+    void sample_CB_to_F12(Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa,
+                          int task_depth=0) const override;
+    void sample_CB_to_F21(Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa,
+                          int task_depth=0) const override;
+    void sample_CB_to_F22(Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa,
+                          int task_depth=0) const override;
 
     std::string type() const override { return "FrontGPU"; }
     bool isGPU() const override { return true; }
@@ -104,6 +120,7 @@ namespace strumpack {
 
     ReturnCode split_smaller(const SpMat_t& A, const SPOptions<scalar_t>& opts,
                              int etree_level=0, int task_depth=0);
+    ReturnCode factor_node(const SPOptions<scalar_t>& opts, int task_depth);
 
     void fwd_solve_phase2(DenseM_t& b, DenseM_t& bupd,
                           int etree_level, int task_depth) const override;
@@ -121,6 +138,7 @@ namespace strumpack {
 
     // suppress warnings
     using F_t::extend_add_to_dense;
+    using F_t::sample_CB;
 
     template<typename T,typename I> friend class LevelInfo;
   };

@@ -129,6 +129,37 @@ namespace strumpack {
 
     scalar_t* get_device_F22(scalar_t* dF22) override;
 
+    // A dense contribution block CB of front f, held on the host, as a
+    // parent reads it: its entries, and its products with the parent's
+    // random vectors.  FrontDense serves its F22_ with these, and so does
+    // FrontGPU, whose subtree root keeps its F22 on the host.
+    static void dense_CB_extract(const F_t& f, const DenseM_t& CB,
+                                 const std::vector<std::size_t>& I,
+                                 const std::vector<std::size_t>& J,
+                                 DenseM_t& B);
+    static void dense_CB_sample(const F_t& f, const DenseM_t& CB,
+                                const DenseM_t& R, DenseM_t& Sr,
+                                DenseM_t& Sc, const F_t* pa, int task_depth);
+    static void dense_CB_sample(const F_t& f, const DenseM_t& CB, Trans op,
+                                const DenseM_t& R, DenseM_t& S,
+                                const F_t* pa, int task_depth);
+    static void dense_CB_sample_to_F11(const F_t& f, const DenseM_t& CB,
+                                       Trans op, const DenseM_t& R,
+                                       DenseM_t& S, const F_t* pa,
+                                       int task_depth);
+    static void dense_CB_sample_to_F12(const F_t& f, const DenseM_t& CB,
+                                       Trans op, const DenseM_t& R,
+                                       DenseM_t& S, const F_t* pa,
+                                       int task_depth);
+    static void dense_CB_sample_to_F21(const F_t& f, const DenseM_t& CB,
+                                       Trans op, const DenseM_t& R,
+                                       DenseM_t& S, const F_t* pa,
+                                       int task_depth);
+    static void dense_CB_sample_to_F22(const F_t& f, const DenseM_t& CB,
+                                       Trans op, const DenseM_t& R,
+                                       DenseM_t& S, const F_t* pa,
+                                       int task_depth);
+
   protected:
     DenseM_t F11_, F12_, F21_;
     DenseMW_t F22_;

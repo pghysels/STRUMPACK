@@ -278,6 +278,56 @@ namespace strumpack {
     release_work_memory();
   }
 
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::extract_CB_sub_matrix
+  (const std::vector<std::size_t>& I, const std::vector<std::size_t>& J,
+   DenseM_t& B, int task_depth) const {
+    FrontDense<scalar_t,integer_t>::dense_CB_extract(*this, F22_, I, J, B);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::sample_CB
+  (const Opts_t& opts, const DenseM_t& R, DenseM_t& Sr,
+   DenseM_t& Sc, F_t* pa, int task_depth) {
+    FrontDense<scalar_t,integer_t>::dense_CB_sample
+      (*this, F22_, R, Sr, Sc, pa, task_depth);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::sample_CB
+  (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    FrontDense<scalar_t,integer_t>::dense_CB_sample
+      (*this, F22_, op, R, S, pa, task_depth);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::sample_CB_to_F11
+  (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    FrontDense<scalar_t,integer_t>::dense_CB_sample_to_F11
+      (*this, F22_, op, R, S, pa, task_depth);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::sample_CB_to_F12
+  (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    FrontDense<scalar_t,integer_t>::dense_CB_sample_to_F12
+      (*this, F22_, op, R, S, pa, task_depth);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::sample_CB_to_F21
+  (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    FrontDense<scalar_t,integer_t>::dense_CB_sample_to_F21
+      (*this, F22_, op, R, S, pa, task_depth);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::sample_CB_to_F22
+  (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    FrontDense<scalar_t,integer_t>::dense_CB_sample_to_F22
+      (*this, F22_, op, R, S, pa, task_depth);
+  }
+
   template<typename scalar_t,typename integer_t>
   std::size_t peak_device_memory
   (const std::vector<LevelInfo<scalar_t,integer_t>>& ldata) {
@@ -370,6 +420,80 @@ namespace strumpack {
     gpu::factor_block_batch<scalar_t,32>(L.N32, L.f32, replace, thresh, dinfo+L.N8+L.N16+L.N24);
   }
 
+  // This front's LU and Schur update, once F11_, F12_, F21_ and F22_
+  // (on the host) hold it assembled: on the device when all of its
+  // buffers fit there, else on the host.  The device may be mostly
+  // taken: in a HODLR or H2 solve ButterflyPACK reserves most of the
+  // free memory on its first use and keeps it.  Either way F11 = LU,
+  // F12 = F11^{-1} F12 and F22 -= F21 F12, which is what the solve reads.
+  template<typename scalar_t,typename integer_t> ReturnCode
+  FrontGPU<scalar_t,integer_t>::factor_node
+  (const SPOptions<scalar_t>& opts, int task_depth) {
+    const std::size_t dupd = dim_upd(), dsep = dim_sep();
+    ReturnCode err_code = ReturnCode::SUCCESS;
+    gpu::activate();
+    gpu::Handle h;
+    const std::size_t lwork = gpu::getrf_buffersize<scalar_t>(h, dsep);
+    // every buffer before any factor changes: running out halfway would
+    // leave nothing to take the host factorization up from
+    const std::size_t delems = dsep*dsep + lwork + 2*dsep*dupd + dupd*dupd;
+    gpu::DeviceMemory<scalar_t> dm;
+    gpu::DeviceMemory<int> dpiv;
+    if (delems*sizeof(scalar_t) < 0.9 * gpu::available_memory()) {
+      try {
+        dm = gpu::DeviceMemory<scalar_t>(delems);
+        dpiv = gpu::DeviceMemory<int>(dsep+1); // and ierr
+      } catch (const std::bad_alloc&) {
+        dm.release();
+        dpiv.release();
+      }
+    }
+    if (!dpiv.size()) {
+      if (F11_.LU(pivot_mem_, task_depth)) err_code = ReturnCode::ZERO_PIVOT;
+      piv_ = pivot_mem_.data();
+      if (opts.replace_tiny_pivots()) {
+        auto thresh = opts.pivot_threshold();
+        for (std::size_t i=0; i<dsep; i++)
+          if (std::abs(F11_(i,i)) < thresh)
+            F11_(i,i) = (std::real(F11_(i,i)) < 0) ? -thresh : thresh;
+      }
+      if (dupd) {
+        F11_.solve_LU_in_place(F12_, piv_, task_depth);
+        gemm(Trans::N, Trans::N, scalar_t(-1.), F21_, F12_,
+             scalar_t(1.), F22_, task_depth);
+      }
+      return err_code;
+    }
+    DenseMW_t dF11(dsep, dsep, dm, dsep);
+    scalar_t* dwork = dm + dsep*dsep;
+    DenseMW_t dF12(dsep, dupd, dwork + lwork, dsep);
+    DenseMW_t dF21(dupd, dsep, dF12.data() + dsep*dupd, dupd);
+    DenseMW_t dF22(dupd, dupd, dF21.data() + dupd*dsep, dupd);
+    gpu::copy_host_to_device(dF11, F11_);
+    gpu::getrf(h, dF11, dwork, lwork, dpiv, dpiv+dsep);
+    if (opts.replace_tiny_pivots())
+      gpu::replace_pivots
+        (F11_.rows(), dF11.data(), opts.pivot_threshold());
+    int info;
+    gpu::copy_device_to_host(&info, dpiv+dsep, 1);
+    if (info) err_code = ReturnCode::ZERO_PIVOT;
+    pivot_mem_.resize(dsep);
+    piv_ = pivot_mem_.data();
+    gpu::copy_device_to_host(piv_, dpiv.as<int>(), dsep);
+    gpu::copy_device_to_host(F11_, dF11);
+    if (dupd) {
+      gpu::copy_host_to_device(dF12, F12_);
+      gpu::getrs(h, Trans::N, dF11, dpiv, dF12, dpiv+dsep);
+      gpu::copy_device_to_host(F12_, dF12);
+      gpu::copy_host_to_device(dF21, F21_);
+      gpu::copy_host_to_device(dF22, host_Schur_.get());
+      gpu::gemm(h, Trans::N, Trans::N, scalar_t(-1.),
+                dF21, dF12, scalar_t(1.), dF22);
+      gpu::copy_device_to_host(host_Schur_.get(), dF22);
+    }
+    return err_code;
+  }
+
   template<typename scalar_t,typename integer_t> ReturnCode
   FrontGPU<scalar_t,integer_t>::split_smaller
   (const SpMat_t& A, const SPOptions<scalar_t>& opts,
@@ -415,39 +539,8 @@ namespace strumpack {
     // TaskTimer tl("");
     // tl.start();
     if (dsep) {
-      gpu::Handle h;
-      auto lwork = gpu::getrf_buffersize<scalar_t>(h, dsep);
-      gpu::DeviceMemory<scalar_t> dm11(dsep*dsep + lwork);
-      gpu::DeviceMemory<int> dpiv(dsep+1); // and ierr
-      DenseMW_t dF11(dsep, dsep, dm11, dsep);
-      gpu::copy_host_to_device(dF11, F11_);
-      gpu::getrf(h, dF11, dm11 + dsep*dsep, lwork, dpiv, dpiv+dsep);
-      if (opts.replace_tiny_pivots())
-        gpu::replace_pivots
-          (F11_.rows(), dF11.data(), opts.pivot_threshold());
-      int info;
-      gpu::copy_device_to_host(&info, dpiv+dsep, 1);
-      if (info) err_code = ReturnCode::ZERO_PIVOT;
-      pivot_mem_.resize(dsep);
-      piv_ = pivot_mem_.data();
-      gpu::copy_device_to_host(piv_, dpiv.as<int>(), dsep);
-      gpu::copy_device_to_host(F11_, dF11);
-      if (dupd) {
-        gpu::DeviceMemory<scalar_t> dm12(dsep*dupd);
-        DenseMW_t dF12(dsep, dupd, dm12, dsep);
-        gpu::copy_host_to_device(dF12, F12_);
-        gpu::getrs(h, Trans::N, dF11, dpiv, dF12, dpiv+dsep);
-        gpu::copy_device_to_host(F12_, dF12);
-        dm11.release();
-        gpu::DeviceMemory<scalar_t> dm2122((dsep+dupd)*dupd);
-        DenseMW_t dF21(dupd, dsep, dm2122, dupd);
-        DenseMW_t dF22(dupd, dupd, dm2122+(dsep*dupd), dupd);
-        gpu::copy_host_to_device(dF21, F21_);
-        gpu::copy_host_to_device(dF22, host_Schur_.get());
-        gpu::gemm(h, Trans::N, Trans::N, scalar_t(-1.),
-                  dF21, dF12, scalar_t(1.), dF22);
-        gpu::copy_device_to_host(host_Schur_.get(), dF22);
-      }
+      auto ef = factor_node(opts, task_depth);
+      if (ef != ReturnCode::SUCCESS) err_code = ef;
     }
     // count flops
     auto level_flops = LU_flops(F11_) +
@@ -472,6 +565,8 @@ namespace strumpack {
   (const SpMat_t& A, const SPOptions<scalar_t>& opts,
    int etree_level, int task_depth) {
     ReturnCode err_code = ReturnCode::SUCCESS;
+    // this thread, and below each task's, may be newer than gpu::init()
+    gpu::activate();
     const int max_streams = opts.gpu_streams();
     std::vector<gpu::Handle> handles(max_streams);
     const int lvls = this->levels();
@@ -517,7 +612,13 @@ namespace strumpack {
     for (int l=lvls-1; l>=0; l--)
       peak_hea_mem = std::max(peak_hea_mem, ldata[l].ea_bytes);
     gpu::HostMemory<char> hea_mem(peak_hea_mem);
-    gpu::DeviceMemory<char> all_dmem(peak_dmem);
+    gpu::DeviceMemory<char> all_dmem;
+    try {
+      all_dmem = gpu::DeviceMemory<char>(peak_dmem);
+    } catch (const std::bad_alloc&) {
+      // nothing is factored yet: front by front, each where it fits
+      return split_smaller(A, opts, etree_level, task_depth);
+    }
     char* old_work = nullptr;
     for (int l=lvls-1; l>=0; l--) {
       // TaskTimer tl("");
@@ -605,6 +706,7 @@ namespace strumpack {
               if (c) {
 #pragma omp task
                 {
+                  gpu::activate();
                   copy_stream.synchronize();
                   auto fc = factors_chunk[c-1];
 #if defined(STRUMPACK_USE_OPENMP_TASKLOOP)
@@ -617,6 +719,7 @@ namespace strumpack {
               }
 #pragma omp task
               {
+                gpu::activate();
                 for (std::size_t ci=0; ci<chunks[c]; ci++, n++) {
                   auto& f = *(L.f[n]);
                   gpu::getrf

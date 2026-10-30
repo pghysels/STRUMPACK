@@ -289,6 +289,13 @@ namespace strumpack {
       }
     }
 
+    // the device init() picked for this rank (-1: none, the default)
+    static int device_ = -1;
+
+    void activate() {
+      if (device_ >= 0) gpu_check(hipSetDevice(device_));
+    }
+
     void init() {
 #if defined(STRUMPACK_USE_MPI)
       int devs;
@@ -300,10 +307,11 @@ namespace strumpack {
           MPIComm c;
           rank = c.rank();
         }
-        gpu_check(hipSetDevice(rank % devs));
+        device_ = rank % devs;
+        gpu_check(hipSetDevice(device_));
 #pragma omp parallel
         {
-          gpu_check(hipSetDevice(rank % devs));
+          gpu_check(hipSetDevice(device_));
         }
       }
 #endif

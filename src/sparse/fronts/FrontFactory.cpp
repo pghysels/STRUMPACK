@@ -156,6 +156,16 @@ namespace strumpack {
     };
     if (front) return front;
     if (is_GPU(opts)) {
+#if defined(STRUMPACK_USE_GPU)
+      // A HODLR or H2 parent reads a dense child's contribution block
+      // on the host, by entries and by products, which FrontGPU serves;
+      // FrontMAGMA and FrontGPUSPD do not.
+      if (opts.compression() == CompressionType::HODLR ||
+          opts.compression() == CompressionType::H2)
+        front = std::make_unique<FrontGPU<scalar_t,integer_t>>
+          (s, sbegin, send, upd);
+      else
+#endif
 #if defined(STRUMPACK_USE_CUDA)
       if (is_symmetric(opts) && is_positive_definite(opts))
         front = std::make_unique<FrontGPUSPD<scalar_t,integer_t>>

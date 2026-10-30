@@ -189,6 +189,15 @@ namespace strumpack {
     };
 
     void init();
+    /**
+     * Make the device init() picked for this rank current on the
+     * calling thread.  init() sets it on the threads that exist then,
+     * but a thread issuing GPU work can be newer: after a team smaller
+     * than the last (a library's num_threads clause), the OpenMP
+     * runtime ends the surplus threads and later starts fresh ones, on
+     * the default device.
+     */
+    void activate();
     void peek_at_last_error();
     /**
      * This is used to reset the last error. Some MAGMA internal CUDA

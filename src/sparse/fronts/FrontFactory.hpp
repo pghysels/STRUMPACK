@@ -30,6 +30,7 @@
 #define FRONT_FACTORY_HPP
 
 #include <array>
+#include <stdexcept>
 
 #include "StrumpackConfig.hpp"
 #if defined(STRUMPACK_USE_MPI)
@@ -54,8 +55,31 @@ namespace strumpack {
 #endif
   };
 
+  /**
+   * Whether the dense fronts are factored on the GPU.  Without
+   * compression or with BLR: when the solver uses the GPU.  In a HODLR
+   * or H2 solve: exactly when the compressed fronts are (--hodlr_use_gpu
+   * or --h2_use_gpu), so that a GPU factorization has no half left on
+   * the CPU, and a CPU one none on the GPU.  The compressed parents read
+   * the dense fronts' contribution blocks on the host (FrontGPU keeps
+   * its subtree root's there), and the two kinds of front never hold the
+   * device at the same time.
+   */
   template<typename scalar_t> bool is_GPU
   (const SPOptions<scalar_t>& opts) {
+    if (opts.compression() == CompressionType::HODLR ||
+        opts.compression() == CompressionType::H2) {
+      const int bpack_gpu = opts.compression() == CompressionType::H2 ?
+        opts.H2_options().use_gpu() : opts.HODLR_options().use_gpu();
+      if (bpack_gpu <= 0) return false;
+#if defined(STRUMPACK_USE_CUDA)
+      if (opts.use_gpu()) return true;
+#endif
+      throw std::invalid_argument
+        ("--hodlr_use_gpu/--h2_use_gpu put the compressed fronts on the "
+         "GPU, and the dense fronts go with them: that needs STRUMPACK "
+         "configured with STRUMPACK_USE_CUDA=ON, and no --sp_disable_gpu");
+    }
 #if defined(STRUMPACK_USE_GPU)
     return opts.use_gpu() &&
       (opts.compression() == CompressionType::NONE ||
