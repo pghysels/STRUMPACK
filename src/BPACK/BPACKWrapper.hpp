@@ -209,6 +209,19 @@ namespace strumpack {
      std::int64_t Nalldat_loc, int* allrows, int* allcols, scalar_t* alldat_loc,
      int* rowidx, int* colidx, int* pgidx, int Npmap, int* pmaps);
 
+    // The sketched blocks Y_n = Omega_n A(rows, columns), or with transposed
+    // Omega_n A(columns, rows)^T, each to one rank (pgidx and pmaps of 1 x 1
+    // grids), Omega_n given by omegaidx[n] (row, destination, value)
+    // triplets, 1-based (c_bpack_extractsketch_bridge, BPACK_wrapper.h).  A
+    // partial H2 sketches its Schur complement as it computes it.
+    template<typename scalar_t> void BPACK_extract_sketches
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
+     F2Cptr& ptree, int Nsketch, int Nallrows, int Nallcols,
+     std::int64_t Nallomega, std::int64_t Nalldat_loc, int* allrows,
+     int* allcols, int* rowidx, int* colidx, int* sketchdim, int* omegaidx,
+     int* omega_row, int* omega_dest, double* omega_val, scalar_t* alldat_loc,
+     int* pgidx, int Npmap, int* pmaps, bool transposed);
+
     template<typename scalar_t> void LRBF_extract_elements
     (F2Cptr& lr_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
      F2Cptr& ptree, int Ninter, int Nallrows, int Nallcols,

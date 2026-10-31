@@ -189,37 +189,29 @@ namespace strumpack {
   }
 
   template<typename scalar_t,typename integer_t> bool
-  FrontH2OnlyMPI<scalar_t,integer_t>::CB_pieces
-  (const VecVec_t& R, const VecVec_t& C, std::vector<CBPiece>& pieces) const {
+  FrontH2OnlyMPI<scalar_t,integer_t>::CB_sketches
+  (const VecVec_t& I, const VecVec_t& J,
+   const std::vector<bpack::SketchOmega>& W, bool transposed,
+   std::vector<CBSketch>& sketches) const {
     if (!H_ || !H_->partial()) return true;  // (no contribution block)
-    // the blocks' parts in the update set, those with entries
-    const std::size_t nB = R.size();
-    VecVec_t lI, lJ;
+    // each request's part in the update set
+    VecVec_t lW, lO;
+    std::vector<bpack::SketchOmega> lw;
     std::vector<std::size_t> of;
-    std::vector<std::vector<std::size_t>> oI, oJ;
-    for (std::size_t k=0; k<nB; k++) {
-      std::vector<std::size_t> li, lj, oi, oj;
-      this->find_upd_indices(R[k], li, oi);
-      this->find_upd_indices(C[k], lj, oj);
-      if (li.empty() || lj.empty()) continue;
+    std::vector<std::vector<std::size_t>> oO;
+    CB_sketch_requests(*this, I, J, W, of, lW, lO, oO, lw);
 #if defined(STRUMPACK_PERMUTE_CB)
-      if (this->CB_perm_.size() == std::size_t(dim_upd())) {
-        for (auto& l : li) l = this->CB_perm_[l];
-        for (auto& l : lj) l = this->CB_perm_[l];
-      }
+    if (this->CB_perm_.size() == std::size_t(this->dim_upd()))
+      for (auto* L : {&lW, &lO})
+        for (auto& l : *L)
+          for (auto& x : l) x = this->CB_perm_[x];
 #endif
-      of.push_back(k);
-      lI.push_back(std::move(li));
-      lJ.push_back(std::move(lj));
-      oI.push_back(std::move(oi));
-      oJ.push_back(std::move(oj));
-    }
-    // each block whole on the rank with the fewest entries so far, the
+    // each sketch whole on the rank with the fewest values so far, the
     // largest first (the same choice on every rank)
     const int P = Comm().size(), rank = Comm().rank();
     std::vector<std::size_t> order(of.size());
     std::iota(order.begin(), order.end(), 0);
-    auto size = [&](std::size_t q) { return double(lI[q].size()) * lJ[q].size(); };
+    auto size = [&](std::size_t q) { return double(lw[q].d) * lO[q].size(); };
     std::stable_sort(order.begin(), order.end(),
                      [&](std::size_t a, std::size_t b) { return size(a) > size(b); });
     std::vector<int> owner(of.size());
@@ -229,13 +221,12 @@ namespace strumpack {
       owner[q] = p;
       load[p] += size(q);
     }
-    std::vector<DenseM_t> B;
-    H_->extract_elements_owned(lI, lJ, owner, B);
+    std::vector<DenseM_t> Y;
+    H_->extract_sketches_owned(lW, lO, lw, owner, transposed, Y);
     for (std::size_t q=0; q<of.size(); q++) {
       if (owner[q] != rank) continue;
-      pieces.push_back(CBPiece{of[q], std::vector<int>(oI[q].begin(), oI[q].end()),
-                               std::vector<int>(oJ[q].begin(), oJ[q].end()),
-                               std::move(B[q])});
+      sketches.push_back(CBSketch{of[q], std::vector<int>(oO[q].begin(), oO[q].end()),
+                                  std::move(Y[q])});
     }
     return true;
   }

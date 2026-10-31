@@ -125,6 +125,32 @@ namespace strumpack {
     H_->partial_schur_extract(I, J, B);
   }
 
+  template<typename scalar_t,typename integer_t> bool
+  FrontH2Only<scalar_t,integer_t>::CB_sketches
+  (const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   const std::vector<bpack::SketchOmega>& W, bool transposed,
+   std::vector<CBSketch<scalar_t>>& sketches) const {
+    if (!H_ || !H_->partial()) return true;  // (no contribution block)
+    std::vector<std::vector<std::size_t>> lW, lO, oO;
+    std::vector<bpack::SketchOmega> lw;
+    std::vector<std::size_t> of;
+    CB_sketch_requests(*this, I, J, W, of, lW, lO, oO, lw);
+#if defined(STRUMPACK_PERMUTE_CB)
+    if (this->CB_perm_.size() == std::size_t(this->dim_upd()))
+      for (auto* L : {&lW, &lO})
+        for (auto& l : *L)
+          for (auto& x : l) x = this->CB_perm_[x];
+#endif
+    std::vector<DenseM_t> Y;
+    H_->extract_sketches_owned(lW, lO, lw, std::vector<int>(of.size(), 0),
+                               transposed, Y);
+    for (std::size_t q=0; q<of.size(); q++)
+      sketches.push_back(CBSketch<scalar_t>{of[q], std::vector<int>(oO[q].begin(), oO[q].end()),
+                                            std::move(Y[q])});
+    return true;
+  }
+
   template<typename scalar_t,typename integer_t> long long
   FrontH2Only<scalar_t,integer_t>::CB_mult_flops() const {
     return H_ ? (long long)H_->get_stat("Flop_C_Mult") : 0;

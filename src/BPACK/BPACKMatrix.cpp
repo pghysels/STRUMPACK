@@ -1108,55 +1108,56 @@ namespace strumpack {
       }
     }
 
-    template<typename scalar_t> void BPACKMatrix<scalar_t>::extract_elements_owned
-    (const VecVec_t& I, const VecVec_t& J, const std::vector<int>& owner,
-     std::vector<DenseM_t>& B) {
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::extract_sketches_owned
+    (const VecVec_t& I, const VecVec_t& J, const std::vector<SketchOmega>& W,
+     const std::vector<int>& owner, bool transposed,
+     std::vector<DenseM_t>& Y) {
       if (!h2_)
         throw std::logic_error
-          ("BPACKMatrix::extract_elements_owned: only for an H2");
-      const int Ninter = I.size(), P = c_->size(), rank = c_->rank();
-      B.clear();
-      B.resize(Ninter);
-      if (!Ninter) return;
-      int total_rows = 0, total_cols = 0;
+          ("BPACKMatrix::extract_sketches_owned: only for an H2");
+      const int ns = I.size(), P = c_->size(), rank = c_->rank();
+      Y.clear();
+      Y.resize(ns);
+      if (!ns) return;
+      std::vector<int> allrows, allcols, rowidx(ns), colidx(ns), dims(ns),
+        oidx(ns), orow, odest, pgids(ns), pmaps(3*P);
+      std::vector<double> oval;
       std::int64_t total_dat = 0;
-      for (auto& Ik : I) total_rows += Ik.size();
-      for (auto& Jk : J) total_cols += Jk.size();
-      std::unique_ptr<int[]> iwork
-        (new int[total_rows + total_cols + 3*Ninter + 3*P]);
-      auto allrows = iwork.get();
-      auto allcols = allrows + total_rows;
-      auto rowidx = allcols + total_cols;
-      auto colidx = rowidx + Ninter;
-      auto pgids = colidx + Ninter;
-      auto pmaps = pgids + Ninter;
       for (int p=0; p<P; p++) {
         pmaps[p] = 1;          // one row ...
         pmaps[P+p] = 1;        // ... by one column
         pmaps[2*P+p] = p;      // held by rank p
       }
-      for (int k=0, i=0, j=0; k<Ninter; k++) {
+      for (int k=0; k<ns; k++) {
         rowidx[k] = I[k].size();
         colidx[k] = J[k].size();
+        dims[k] = W[k].d;
+        oidx[k] = W[k].row.size();
         pgids[k] = owner[k];
-        if (owner[k] == rank)
-          total_dat += std::int64_t(rowidx[k]) * colidx[k];
-        for (auto l : I[k]) { assert(int(l) < rows_); allrows[i++] = l+1; }
-        for (auto l : J[k]) { assert(int(l) < cols_); allcols[j++] = l+1; }
+        if (owner[k] == rank) total_dat += std::int64_t(dims[k]) * colidx[k];
+        for (auto l : I[k]) allrows.push_back(l+1);
+        for (auto l : J[k]) allcols.push_back(l+1);
+        for (std::size_t e=0; e<W[k].row.size(); e++) {
+          orow.push_back(W[k].row[e]+1);
+          odest.push_back(W[k].dest[e]+1);
+          oval.push_back(W[k].val[e]);
+        }
       }
       std::unique_ptr<scalar_t[]> alldat_loc
         (new scalar_t[std::max<std::int64_t>(total_dat, 1)]);
-      BPACK_extract_elements<scalar_t>
-        (ho_bf_, options_, msh_, stats_, ptree_, Ninter,
-         total_rows, total_cols, total_dat, allrows, allcols,
-         alldat_loc.get(), rowidx, colidx, pgids, P, pmaps);
-      // (this rank's blocks in request order, each column major)
+      BPACK_extract_sketches<scalar_t>
+        (ho_bf_, options_, msh_, stats_, ptree_, ns, allrows.size(),
+         allcols.size(), oval.size(), total_dat, allrows.data(),
+         allcols.data(), rowidx.data(), colidx.data(), dims.data(),
+         oidx.data(), orow.data(), odest.data(), oval.data(),
+         alldat_loc.get(), pgids.data(), P, pmaps.data(), transposed);
+      // (this rank's sketches in request order, each column major)
       auto ptr = alldat_loc.get();
-      for (int k=0; k<Ninter; k++) {
+      for (int k=0; k<ns; k++) {
         if (owner[k] != rank) continue;
-        B[k] = DenseM_t(rowidx[k], colidx[k]);
-        std::copy(ptr, ptr + std::size_t(rowidx[k])*colidx[k], B[k].data());
-        ptr += std::size_t(rowidx[k]) * colidx[k];
+        Y[k] = DenseM_t(dims[k], colidx[k]);
+        std::copy(ptr, ptr + std::size_t(dims[k])*colidx[k], Y[k].data());
+        ptr += std::size_t(dims[k]) * colidx[k];
       }
     }
 

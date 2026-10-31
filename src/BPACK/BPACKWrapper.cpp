@@ -826,6 +826,63 @@ namespace strumpack {
 #endif
     }
 
+    template<> void BPACK_extract_sketches<float>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
+     F2Cptr& ptree, int Nsketch, int Nallrows, int Nallcols,
+     std::int64_t Nallomega, std::int64_t Nalldat_loc, int* allrows,
+     int* allcols, int* rowidx, int* colidx, int* sketchdim, int* omegaidx,
+     int* omega_row, int* omega_dest, double* omega_val, float* alldat_loc,
+     int* pgidx, int Npmap, int* pmaps, bool transposed) {
+      (transposed ? s_c_bpack_extractsketch_transpose_bridge
+       : s_c_bpack_extractsketch_bridge)
+        (&ho_bf, &options, &msh, &stats, &ptree, &ptree, &Nsketch,
+         &Nallrows, &Nallcols, &Nallomega, &Nalldat_loc, allrows, allcols,
+         rowidx, colidx, sketchdim, omegaidx, omega_row, omega_dest,
+         omega_val, alldat_loc, pgidx, &Npmap, pmaps);
+    }
+    template<> void BPACK_extract_sketches<double>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
+     F2Cptr& ptree, int Nsketch, int Nallrows, int Nallcols,
+     std::int64_t Nallomega, std::int64_t Nalldat_loc, int* allrows,
+     int* allcols, int* rowidx, int* colidx, int* sketchdim, int* omegaidx,
+     int* omega_row, int* omega_dest, double* omega_val, double* alldat_loc,
+     int* pgidx, int Npmap, int* pmaps, bool transposed) {
+      (transposed ? d_c_bpack_extractsketch_transpose_bridge
+       : d_c_bpack_extractsketch_bridge)
+        (&ho_bf, &options, &msh, &stats, &ptree, &ptree, &Nsketch,
+         &Nallrows, &Nallcols, &Nallomega, &Nalldat_loc, allrows, allcols,
+         rowidx, colidx, sketchdim, omegaidx, omega_row, omega_dest,
+         omega_val, alldat_loc, pgidx, &Npmap, pmaps);
+    }
+    template<> void BPACK_extract_sketches<std::complex<float>>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
+     F2Cptr& ptree, int Nsketch, int Nallrows, int Nallcols,
+     std::int64_t Nallomega, std::int64_t Nalldat_loc, int* allrows,
+     int* allcols, int* rowidx, int* colidx, int* sketchdim, int* omegaidx,
+     int* omega_row, int* omega_dest, double* omega_val, std::complex<float>* alldat_loc,
+     int* pgidx, int Npmap, int* pmaps, bool transposed) {
+      (transposed ? c_c_bpack_extractsketch_transpose_bridge
+       : c_c_bpack_extractsketch_bridge)
+        (&ho_bf, &options, &msh, &stats, &ptree, &ptree, &Nsketch,
+         &Nallrows, &Nallcols, &Nallomega, &Nalldat_loc, allrows, allcols,
+         rowidx, colidx, sketchdim, omegaidx, omega_row, omega_dest,
+         omega_val, reinterpret_cast<_Complex float*>(alldat_loc), pgidx, &Npmap, pmaps);
+    }
+    template<> void BPACK_extract_sketches<std::complex<double>>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
+     F2Cptr& ptree, int Nsketch, int Nallrows, int Nallcols,
+     std::int64_t Nallomega, std::int64_t Nalldat_loc, int* allrows,
+     int* allcols, int* rowidx, int* colidx, int* sketchdim, int* omegaidx,
+     int* omega_row, int* omega_dest, double* omega_val, std::complex<double>* alldat_loc,
+     int* pgidx, int Npmap, int* pmaps, bool transposed) {
+      (transposed ? z_c_bpack_extractsketch_transpose_bridge
+       : z_c_bpack_extractsketch_bridge)
+        (&ho_bf, &options, &msh, &stats, &ptree, &ptree, &Nsketch,
+         &Nallrows, &Nallcols, &Nallomega, &Nalldat_loc, allrows, allcols,
+         rowidx, colidx, sketchdim, omegaidx, omega_row, omega_dest,
+         omega_val, reinterpret_cast<_Complex double*>(alldat_loc), pgidx, &Npmap, pmaps);
+    }
+
     template<> void LRBF_extract_elements<float>
     (F2Cptr& lr_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
      F2Cptr& ptree, int Ninter, int Nallrows, int Nallcols, std::int64_t Nalldat_loc,

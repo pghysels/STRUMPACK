@@ -30,6 +30,7 @@
 #define FRONTAL_MATRIX_HODLR_MPI_HPP
 
 #include "FrontMPI.hpp"
+#include "FrontHODLR.hpp"
 #include "BPACK/BPACKMatrix.hpp"
 #include "BPACK/ButterflyMatrix.hpp"
 
@@ -111,20 +112,18 @@ namespace strumpack {
     void extract_CB_sub_matrix_2d(const VecVec_t& I, const VecVec_t& J,
                                   std::vector<DistM_t>& B) const override;
 
-    // A piece of a parent's block R[k] x C[k] (global indices): its entries
-    // B at the block's rows rp and columns cp (positions in R[k], C[k]).
-    struct CBPiece {
-      std::size_t k;
-      std::vector<int> rp, cp;
-      DenseM_t B;
-    };
-    // As a child of a front whose H2 asks for sketches: this front's
-    // contribution to each block, whole on one of its ranks (pieces holds
-    // this rank's), so that the parent sketches it there.  Collective over
-    // this front's ranks.  False: not served so (the parent sketches the
-    // tiles of get_submatrix_2d).
-    virtual bool CB_pieces(const VecVec_t& R, const VecVec_t& C,
-                           std::vector<CBPiece>& pieces) const {
+    // This front's part of a parent's sketch W[k] A(I[k], J[k]) (or with
+    // transposed W[k] A(J[k], I[k])^T), whole on one of its ranks.
+    using CBSketch = strumpack::CBSketch<scalar_t>;
+    // As a child of a front whose H2 asks for sketches, the sketches of
+    // its contribution block computed where it is (sketches holds this
+    // rank's), never forming the blocks.  Collective over this front's
+    // ranks.  False: not served so (the parent sketches the tiles of
+    // get_submatrix_2d).
+    virtual bool CB_sketches(const VecVec_t& I, const VecVec_t& J,
+                             const std::vector<bpack::SketchOmega>& W,
+                             bool transposed,
+                             std::vector<CBSketch>& sketches) const {
       return false;
     }
 

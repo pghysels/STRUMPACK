@@ -38,6 +38,56 @@
 
 namespace strumpack {
 
+  // An H2 front's sketch of its contribution to a parent's sketch request k
+  // (CB_sketches): Y (d x |cp|) at the sketch's columns cp (positions in
+  // J[k]).
+  template<typename scalar_t> struct CBSketch {
+    std::size_t k;
+    std::vector<int> cp;
+    DenseMatrix<scalar_t> Y;
+  };
+
+  // A parent's sketch requests W[k] A(I[k], J[k]) on a front's update set:
+  // of[q] the requests whose rows and columns both meet it and whose W[k]
+  // has entries on those rows, lW[q] and lO[q] the update-set indices of
+  // the rows and the columns, oO[q] the columns' positions in J[k], w[q]
+  // W[k]'s entries on lW[q], renumbered.
+  template<typename scalar_t,typename integer_t> void CB_sketch_requests
+  (const Front<scalar_t,integer_t>& f,
+   const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   const std::vector<bpack::SketchOmega>& W, std::vector<std::size_t>& of,
+   std::vector<std::vector<std::size_t>>& lW,
+   std::vector<std::vector<std::size_t>>& lO,
+   std::vector<std::vector<std::size_t>>& oO,
+   std::vector<bpack::SketchOmega>& w) {
+    for (std::size_t k=0; k<I.size(); k++) {
+      if (!W[k].d) continue;
+      std::vector<std::size_t> li, lj, oi, oj;
+      f.find_upd_indices(I[k], li, oi);
+      if (li.empty()) continue;
+      f.find_upd_indices(J[k], lj, oj);
+      if (lj.empty()) continue;
+      std::vector<int> at(I[k].size(), -1);
+      for (std::size_t t=0; t<oi.size(); t++) at[oi[t]] = t;
+      bpack::SketchOmega wk;
+      wk.d = W[k].d;
+      for (std::size_t e=0; e<W[k].row.size(); e++) {
+        const int t = at[W[k].row[e]];
+        if (t < 0) continue;
+        wk.row.push_back(t);
+        wk.dest.push_back(W[k].dest[e]);
+        wk.val.push_back(W[k].val[e]);
+      }
+      if (wk.row.empty()) continue;
+      of.push_back(k);
+      lW.push_back(std::move(li));
+      lO.push_back(std::move(lj));
+      oO.push_back(std::move(oj));
+      w.push_back(std::move(wk));
+    }
+  }
+
   template<typename scalar_t,typename integer_t> class FrontHODLR
     : public Front<scalar_t,integer_t> {
     using F_t = Front<scalar_t,integer_t>;

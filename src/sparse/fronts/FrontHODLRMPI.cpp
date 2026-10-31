@@ -28,6 +28,7 @@
  */
 #include "StrumpackParameters.hpp"
 #include "FrontHODLRMPI.hpp"
+#include "FrontH2Only.hpp"
 #include "BPACK/BPACKWrapper.hpp"
 #include "FrontHODLR.hpp"
 #include "FrontBLRMPI.hpp"
@@ -399,21 +400,33 @@ namespace strumpack {
     };
     for (auto* ch : {lchild_.get(), rchild_.get()}) {
       if (!visit(ch)) continue;
-      // an H2 child hands each block over whole on one of its ranks, which
-      // sketches it, so a column's sketch travels once; others are
-      // sketched in the tiles of their grid (a partial sum a process row)
-      std::vector<CBPiece> pieces;
+      // an H2 child sketches its contribution where it is, each request's
+      // sketch whole on one of its ranks
       auto hc = dynamic_cast<const FrontHODLRMPI<scalar_t,integer_t>*>(ch);
-      if (hc && hc->CB_pieces(R, C, pieces)) {
+      auto sc = dynamic_cast<const FrontH2Only<scalar_t,integer_t>*>(ch);
+      std::vector<CBSketch> sks;
+      if ((hc && hc->CB_sketches(I, J, W, transposed, sks)) ||
+          (sc && sc->CB_sketches(I, J, W, transposed, sks))) {
         xlap(xp.sk_children);
 #pragma omp parallel for schedule(dynamic, 1)
-        for (std::size_t q=0; q<pieces.size(); q++) {
-          const auto& pc = pieces[q];
-          sketch(pc.k, pc.rp, pc.cp, [&](int r, int c) { return pc.B(r, c); });
+        for (std::size_t q=0; q<sks.size(); q++) {
+          const auto& sk = sks[q];
+          const std::size_t k = sk.k;
+          if (hit[k].empty()) {
+            Yp[k] = DenseM_t(W[k].d, J[k].size());
+            Yp[k].zero();
+            hit[k].assign(J[k].size(), 0);
+          }
+          for (std::size_t c=0; c<sk.cp.size(); c++) {
+            hit[k][sk.cp[c]] = 1;
+            for (int i=0; i<W[k].d; i++) Yp[k](i, sk.cp[c]) += sk.Y(i, c);
+          }
         }
         xlap(xp.sk_sketch);
         continue;
       }
+      // others are sketched in the tiles of their grid (a partial sum a
+      // process row)
       std::vector<DistM_t> Bd;
       std::vector<DenseM_t> Bs;
       ch->get_submatrix_2d(R, C, Bd, Bs);

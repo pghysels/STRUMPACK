@@ -68,6 +68,14 @@ namespace strumpack {
     integer_t front_rank(int task_depth=0) const override;
     void print_rank_statistics(std::ostream& out) const override;
 
+    // As a child of a distributed front whose H2 asks for sketches, the
+    // sketches of its contribution block (FrontHODLRMPI::CB_sketches), on
+    // this front's rank
+    bool CB_sketches(const std::vector<std::vector<std::size_t>>& I,
+                     const std::vector<std::vector<std::size_t>>& J,
+                     const std::vector<bpack::SketchOmega>& W, bool transposed,
+                     std::vector<CBSketch<scalar_t>>& sketches) const;
+
   protected:
     // the contribution block, served out of the partial factorization
     void CB_mult(Trans op, const DenseM_t& R, DenseM_t& S) const override;
