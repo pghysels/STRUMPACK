@@ -110,8 +110,11 @@ namespace strumpack {
       for (auto& Bk : B) Bk.zero();
       return;
     }
-    for (std::size_t k=0; k<I.size(); k++)
-      H_->partial_schur_extract(I[k], J[k], B[k]);
+    // All the blocks in one call, as FrontHODLR::CB_extract does:
+    // ButterflyPACK's block extraction (extract_elements on a partial
+    // factorization) plans the request once, where a call a block paid the
+    // planning, and on the GPU a device round trip, for every block.
+    H_->extract_elements(I, J, B);
   }
 
   template<typename scalar_t,typename integer_t> void

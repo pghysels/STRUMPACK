@@ -51,6 +51,10 @@ namespace strumpack {
     // the blocks from the child's F22 (extract_elements, the H2 wrapper
     // and its scatter included); the repack and all-to-all around it
     double cb_find = 0, cb_extract = 0, cb_repack = 0, cb_route = 0;
+    // the entries requested (each call's blocks, every rank of the front
+    // passes the same ones), the blocks, and the part of them a compressed
+    // child served (its update set's share, this rank's calls)
+    double entries = 0, blocks = 0, cb_entries = 0;
   };
   inline Extract2dProfile& extract2d_profile() {
     static Extract2dProfile p;

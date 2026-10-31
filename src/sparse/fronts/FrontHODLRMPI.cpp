@@ -227,6 +227,7 @@ namespace strumpack {
       }
 #endif
       Bloc[i] = DistM_t(grid(), lI[i].size(), lJ[i].size());
+      xp.cb_entries += double(lI[i].size()) * lJ[i].size();
     }
     xlap(xp.cb_find);
     {

@@ -105,6 +105,37 @@ namespace strumpack {
                   << " , rank= " << rank << " , "
                   << (float(nnz[0]+nnz[1]) / (float(n)*n) * 100.)
                   << " %compression, time= " << time << " sec" << std::endl;
+      if (etree_level == 0) {
+        // the entry callbacks of every distributed front (FrontMPI.hpp)
+        auto& ep = extract2d_profile();
+        double esum[14] = {ep.children, ep.allreduce, ep.sparse, ep.pack,
+                           ep.a2a, ep.unpack, ep.calls, ep.cb_find,
+                           ep.cb_extract, ep.cb_repack, ep.cb_route,
+                           ep.entries, ep.blocks, ep.cb_entries}, emax[14];
+        std::copy(esum, esum+14, emax);
+        Comm().reduce(esum, 14, MPI_SUM);
+        Comm().reduce(emax, 14, MPI_MAX);
+        if (Comm().is_root()) {
+          const char* en[6] = {"children", "allreduce", "sparse",
+                               "pack", "a2a", "unpack"};
+          std::cout << "#   - extract_2d profile, all fronts"
+                    << " (sum over ranks / max per rank, sec):\n";
+          for (int x=0; x<6; x++)
+            std::cout << "#        " << en[x] << "= " << esum[x]
+                      << " / " << emax[x] << "\n";
+          std::cout << "#        calls= " << esum[6] << " / " << emax[6]
+                    << " , entries= " << esum[11] << " / " << emax[11]
+                    << " , blocks= " << esum[12] << " / " << emax[12] << "\n"
+                    << "#   - of children, the compressed-child CB path"
+                    << " (sum / max, sec):\n"
+                    << "#        find+make blocks= " << esum[7] << " / " << emax[7]
+                    << "\n#        serve CB= " << esum[8] << " / " << emax[8]
+                    << "\n#        repack= " << esum[9] << " / " << emax[9]
+                    << "\n#        a2a= " << esum[10] << " / " << emax[10]
+                    << "\n#        CB entries= " << esum[13] << " / " << emax[13]
+                    << std::endl;
+        }
+      }
     }
     if (lchild_) lchild_->release_work_memory();
     if (rchild_) rchild_->release_work_memory();
