@@ -133,6 +133,52 @@ namespace strumpack {
       temp->Aelem->operator()(I, J, B, e);
     }
 
+    // The sketched blocks (BPACK_set_sketch_callbacks), unpacked for the
+    // front's delem_sketch_t: 0-based indices and Omega entries, each
+    // request's sketch wrapped on its owner (1 x 1 grids, as the blocks)
+    template<typename scalar_t, bool transposed> void BPACK_sketch_evaluation
+    (int* Nsketch, int* Nallrows, int* Nallcols, std::int64_t* Nallomega,
+     std::int64_t* Nalldat_loc, int* allrows, int* allcols, int* rowids,
+     int* colids, int* sketchdim, int* omegaidx, int* omega_row,
+     int* omega_dest, double* omega_val, scalar_t* alldat_loc, int* pgids,
+     int* Npmap, int* pmaps, C2Fptr AC) {
+      using DistMW_t = DistributedMatrixWrapper<scalar_t>;
+      auto temp = static_cast<AelemCommPtrs<scalar_t>*>(AC);
+      const int ns = *Nsketch;
+      std::vector<std::vector<std::size_t>> I(ns), J(ns);
+      std::vector<SketchOmega> W(ns);
+      std::vector<DistMW_t> Y(ns);
+      std::vector<int> owner(ns);
+      auto rank = temp->c->rank();
+      auto data = alldat_loc;
+      for (int isec=0, r0=0, c0=0, e0=0; isec<ns; isec++) {
+        const int m = rowids[isec], n = colids[isec], d = sketchdim[isec];
+        I[isec].reserve(m);
+        J[isec].reserve(n);
+        for (int i=0; i<m; i++)
+          I[isec].push_back(allrows[r0+i]-1);
+        for (int i=0; i<n; i++)
+          J[isec].push_back(std::abs(allcols[c0+i])-1);
+        auto& w = W[isec];
+        w.d = d;
+        w.row.resize(omegaidx[isec]);
+        w.dest.resize(omegaidx[isec]);
+        w.val.assign(omega_val + e0, omega_val + e0 + omegaidx[isec]);
+        for (int e=0; e<omegaidx[isec]; e++) {
+          w.row[e] = omega_row[e0+e] - 1;
+          w.dest[e] = omega_dest[e0+e] - 1;
+        }
+        auto p0 = pmaps[2*(*Npmap)+pgids[isec]];
+        owner[isec] = p0;
+        Y[isec] = DistMW_t(rank == p0 ? temp->gl : temp->g0, d, n, data);
+        r0 += m;
+        c0 += n;
+        e0 += omegaidx[isec];
+        if (rank == p0) data += std::int64_t(d)*n;
+      }
+      temp->Asketch->operator()(I, J, W, Y, owner, transposed);
+    }
+
     template<typename scalar_t> void BPACK_block_evaluation_seq
     (int* Ninter, int* Nallrows, int* Nallcols, std::int64_t* Nalldat_loc,
      int* allrows, int* allcols, scalar_t* alldat_loc,
@@ -715,7 +761,8 @@ namespace strumpack {
         h2_gloc_.reset(new BLACSGrid(MPIComm(MPI_COMM_SELF), 1));
         h2_gnull_.reset(new BLACSGrid(MPIComm(MPI_COMM_NULL), 1));
         h2_delem_ptrs_.reset(new AelemCommPtrs<scalar_t>
-                             {&h2_delem_, c_, h2_gloc_.get(), h2_gnull_.get()});
+                             {&h2_delem_, c_, h2_gloc_.get(), h2_gnull_.get(),
+                              h2_dsketch_ ? &h2_dsketch_ : nullptr});
         BPACK_construct_element_compute<scalar_t>
           (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
            &(BPACK_element_evaluation<scalar_t>),
@@ -729,6 +776,20 @@ namespace strumpack {
         (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
          &(BPACK_element_evaluation<scalar_t>),
          &(BPACK_block_evaluation<scalar_t>), &AC);
+    }
+
+    template<typename scalar_t> void
+    BPACKMatrix<scalar_t>::compress
+    (const delem_blocks_t& Aelem, const delem_sketch_t& Asketch) {
+      // (ButterflyPACK reads the callbacks when the construction sets up
+      // its collective rounds, so they are set first)
+      if (h2_ && Asketch) {
+        h2_dsketch_ = Asketch;
+        BPACK_set_sketch_callbacks<scalar_t>
+          (ho_bf_, &(BPACK_sketch_evaluation<scalar_t,false>),
+           &(BPACK_sketch_evaluation<scalar_t,true>));
+      }
+      compress(Aelem);
     }
 
     template<typename scalar_t> void

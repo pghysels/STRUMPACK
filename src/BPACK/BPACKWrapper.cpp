@@ -494,6 +494,35 @@ namespace strumpack {
          fdata);
     }
 
+    template<> void BPACK_set_sketch_callbacks<float>
+    (F2Cptr& ho_bf, BPACK_sketch_fn<float> sketch,
+     BPACK_sketch_fn<float> sketch_transposed) {
+      s_c_bpack_set_sketch_callback(&ho_bf, sketch);
+      s_c_bpack_set_sketch_transpose_callback(&ho_bf, sketch_transposed);
+    }
+    template<> void BPACK_set_sketch_callbacks<double>
+    (F2Cptr& ho_bf, BPACK_sketch_fn<double> sketch,
+     BPACK_sketch_fn<double> sketch_transposed) {
+      d_c_bpack_set_sketch_callback(&ho_bf, sketch);
+      d_c_bpack_set_sketch_transpose_callback(&ho_bf, sketch_transposed);
+    }
+    template<> void BPACK_set_sketch_callbacks<std::complex<float>>
+    (F2Cptr& ho_bf, BPACK_sketch_fn<std::complex<float>> sketch,
+     BPACK_sketch_fn<std::complex<float>> sketch_transposed) {
+      using fn = c_c_bpack_func_zmn_sketch;
+      c_c_bpack_set_sketch_callback(&ho_bf, reinterpret_cast<fn>(sketch));
+      c_c_bpack_set_sketch_transpose_callback
+        (&ho_bf, reinterpret_cast<fn>(sketch_transposed));
+    }
+    template<> void BPACK_set_sketch_callbacks<std::complex<double>>
+    (F2Cptr& ho_bf, BPACK_sketch_fn<std::complex<double>> sketch,
+     BPACK_sketch_fn<std::complex<double>> sketch_transposed) {
+      using fn = z_c_bpack_func_zmn_sketch;
+      z_c_bpack_set_sketch_callback(&ho_bf, reinterpret_cast<fn>(sketch));
+      z_c_bpack_set_sketch_transpose_callback
+        (&ho_bf, reinterpret_cast<fn>(sketch_transposed));
+    }
+
     template<> void BPACK_construct_matvec_compute<float>
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats, F2Cptr& msh,
      F2Cptr& kerquant, F2Cptr& ptree, void (*matvec)

@@ -55,6 +55,12 @@ namespace strumpack {
     // passes the same ones), the blocks, and the part of them a compressed
     // child served (its update set's share, this rank's calls)
     double entries = 0, blocks = 0, cb_entries = 0;
+    // the sketched blocks (FrontHODLRMPI::extract_sketch_2d): the children's
+    // and the sparse matrix's pieces, sketching them, the two all-to-alls,
+    // the owners' sums; the calls, the requests, their blocks' entries and
+    // the sketch values this rank sent
+    double sk_children = 0, sk_sparse = 0, sk_sketch = 0, sk_route = 0,
+      sk_add = 0, sk_calls = 0, sk_requests = 0, sk_entries = 0, sk_sent = 0;
   };
   inline Extract2dProfile& extract2d_profile() {
     static Extract2dProfile p;

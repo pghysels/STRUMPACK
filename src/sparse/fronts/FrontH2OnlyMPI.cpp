@@ -77,8 +77,19 @@ namespace strumpack {
       for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
       this->extract_2d(A, I, J, B);
     };
+    // The ID's sketches of its kernel rows, Omega A(rows, B) and Omega A(B,
+    // rows)^T, sketched where the pieces of those blocks lie, so that only
+    // d x |B| values a block travel instead of the rows' entries.
+    auto Asketch = [&](VecVec_t& I, VecVec_t& J,
+                       const std::vector<bpack::SketchOmega>& W,
+                       std::vector<DistMW_t>& Y, const std::vector<int>& owner,
+                       bool transposed) {
+      for (auto& Ik : I) for (auto& i : Ik) i = front_to_global(i);
+      for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
+      this->extract_sketch_2d(A, I, J, W, Y, owner, transposed);
+    };
     { TIMER_TIME(TaskType::HSS_COMPRESS, 0, t_compress);
-      H_->compress(Aelem); }
+      H_->compress(Aelem, Asketch); }
     { TIMER_TIME(TaskType::HSS_FACTOR, 0, t_fact);
       H_->factor(); }
 
@@ -135,6 +146,8 @@ namespace strumpack {
                     << "\n#        CB entries= " << esum[13] << " / " << emax[13]
                     << std::endl;
         }
+        const auto sk = FHOD_t::sketch_profile(Comm());
+        if (!sk.empty()) std::cout << sk << std::flush;
       }
     }
     if (lchild_) lchild_->release_work_memory();

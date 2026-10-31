@@ -34,6 +34,9 @@
 #include "ExtendAdd.hpp"
 #include "BLR/BLRExtendAdd.hpp"
 
+#include <numeric>
+#include <sstream>
+
 namespace strumpack {
 
   // The ButterflyPACK option set this front's blocks are built from:
@@ -297,6 +300,192 @@ namespace strumpack {
         (B[i], oI[i], oJ[i], Bloc[i], pbuf);
   }
 
+  template<typename scalar_t,typename integer_t> void
+  FrontHODLRMPI<scalar_t,integer_t>::extract_sketch_2d
+  (const SpMat_t& A, const VecVec_t& I, const VecVec_t& J,
+   const std::vector<bpack::SketchOmega>& W, std::vector<DistMW_t>& Y,
+   const std::vector<int>& owner, bool transposed) const {
+    auto& xp = extract2d_profile();
+    xp.sk_calls += 1;
+    double t_xp = MPI_Wtime();
+    auto xlap = [&](double& into) {
+      const double now = MPI_Wtime();
+      into += now - t_xp;
+      t_xp = now;
+    };
+    const std::size_t nk = I.size();
+    // the blocks: A(I, J), or A(J, I) with W over its columns
+    const VecVec_t& R = transposed ? J : I;
+    const VecVec_t& C = transposed ? I : J;
+    // W[k]'s entries by their position among I[k] (wstart[k][p] to
+    // wstart[k][p+1]), and this rank's partial sketches, d x |J[k]|, with
+    // the columns its pieces reach
+    std::vector<std::vector<int>> wstart(nk), wdest(nk);
+    std::vector<std::vector<double>> wval(nk);
+    for (std::size_t k=0; k<nk; k++) {
+      const auto& w = W[k];
+      auto& st = wstart[k];
+      st.assign(I[k].size()+1, 0);
+      for (int r : w.row) st[r+1]++;
+      for (std::size_t p=0; p<I[k].size(); p++) st[p+1] += st[p];
+      wdest[k].resize(w.row.size());
+      wval[k].resize(w.row.size());
+      std::vector<int> fill(st.begin(), st.end()-1);
+      for (std::size_t e=0; e<w.row.size(); e++) {
+        const int at = fill[w.row[e]]++;
+        wdest[k][at] = w.dest[e];
+        wval[k][at] = w.val[e];
+      }
+      xp.sk_entries += double(I[k].size()) * J[k].size();
+    }
+    xp.sk_requests += nk;
+    std::vector<DenseM_t> Yp(nk);
+    std::vector<std::vector<char>> hit(nk);
+    // the lr x lc values v(r, c) of block k at its rows rp[r] and columns
+    // cp[c], into this rank's partial sketch
+    auto sketch = [&](std::size_t k, const std::vector<int>& rp,
+                      const std::vector<int>& cp, const auto& v) {
+      const int lr = rp.size(), lc = cp.size();
+      if (!lr || !lc || !W[k].d) return;
+      if (hit[k].empty()) {
+        Yp[k] = DenseM_t(W[k].d, J[k].size());
+        Yp[k].zero();
+        hit[k].assign(J[k].size(), 0);
+      }
+      auto& Yk = Yp[k];
+      auto& h = hit[k];
+      const auto& st = wstart[k];
+      const auto& wd = wdest[k];
+      const auto& wv = wval[k];
+      // (W is over I: the block's rows, or with transposed its columns)
+      for (int c=0; c<lc; c++)
+        for (int r=0; r<lr; r++) {
+          const scalar_t x = v(r, c);
+          if (x == scalar_t(0)) continue;
+          const int p = transposed ? cp[c] : rp[r],
+            q = transposed ? rp[r] : cp[c];
+          if (st[p] == st[p+1]) continue;
+          h[q] = 1;
+          for (int e=st[p]; e<st[p+1]; e++)
+            Yk(wd[e], q) += scalar_t(wv[e]) * x;
+        }
+    };
+    auto local_positions = [](const DistM_t& F, std::vector<int>& rp,
+                              std::vector<int>& cp) {
+      rp.resize(F.lrows());
+      cp.resize(F.lcols());
+      for (int r=0; r<F.lrows(); r++) rp[r] = F.rowl2g(r);
+      for (int c=0; c<F.lcols(); c++) cp[c] = F.coll2g(c);
+    };
+    // (one set of pieces: a block's at most once, so in parallel over them)
+    auto sketch_pieces = [&](const std::vector<DistM_t>& Bd,
+                             const std::vector<DenseM_t>& Bs) {
+#pragma omp parallel for schedule(dynamic, 1)
+      for (std::size_t k=0; k<Bd.size(); k++) {
+        const auto& F = Bd[k];
+        if (!F.active() || !F.lrows() || !F.lcols()) continue;
+        std::vector<int> rp, cp;
+        local_positions(F, rp, cp);
+        sketch(k, rp, cp, [&](int r, int c) { return F(r, c); });
+      }
+#pragma omp parallel for schedule(dynamic, 1)
+      for (std::size_t k=0; k<Bs.size(); k++) {
+        const auto& F = Bs[k];
+        std::vector<int> rp(F.rows()), cp(F.cols());
+        std::iota(rp.begin(), rp.end(), 0);
+        std::iota(cp.begin(), cp.end(), 0);
+        sketch(k, rp, cp, [&](int r, int c) { return F(r, c); });
+      }
+    };
+    for (auto* ch : {lchild_.get(), rchild_.get()}) {
+      if (!visit(ch)) continue;
+      std::vector<DistM_t> Bd;
+      std::vector<DenseM_t> Bs;
+      ch->get_submatrix_2d(R, C, Bd, Bs);
+      xlap(xp.sk_children);
+      sketch_pieces(Bd, Bs);
+      xlap(xp.sk_sketch);
+    }
+    {
+      std::vector<DistM_t> Bd;
+      Bd.reserve(nk);
+      for (std::size_t k=0; k<nk; k++) {
+        Bd.emplace_back(grid(), R[k].size(), C[k].size());
+        A.extract_separator_2d(this->sep_end_, R[k], C[k], Bd.back());
+      }
+      xlap(xp.sk_sparse);
+      sketch_pieces(Bd, {});
+      xlap(xp.sk_sketch);
+    }
+    // the sketched columns to the owners: (block, count, columns) and the
+    // columns' d values, every list ended by -1
+    const int P = this->P();
+    std::vector<std::vector<int>> sidx(P);
+    std::vector<std::vector<scalar_t>> sval(P);
+    for (std::size_t k=0; k<nk; k++) {
+      if (hit[k].empty()) continue;
+      std::vector<int> cols;
+      for (std::size_t q=0; q<hit[k].size(); q++)
+        if (hit[k][q]) cols.push_back(q);
+      if (cols.empty()) continue;
+      const int d = W[k].d;
+      auto& si = sidx[owner[k]];
+      si.push_back(k);
+      si.push_back(cols.size());
+      si.insert(si.end(), cols.begin(), cols.end());
+      auto& sv = sval[owner[k]];
+      for (int q : cols)
+        for (int i=0; i<d; i++) sv.push_back(Yp[k](i, q));
+      xp.sk_sent += double(d) * cols.size();
+    }
+    for (auto& si : sidx) si.push_back(-1);
+    xlap(xp.sk_sketch);
+    std::vector<int> ridx;
+    std::vector<int*> pidx;
+    Comm().all_to_all_v(sidx, ridx, pidx);
+    std::vector<scalar_t,NoInit<scalar_t>> rval;
+    std::vector<scalar_t*> pval;
+    Comm().all_to_all_v(sval, rval, pval);
+    xlap(xp.sk_route);
+    for (std::size_t k=0; k<nk; k++)
+      if (Y[k].active()) Y[k].zero();
+    for (int p=0; p<P; p++) {
+      const int* ip = pidx[p];
+      const scalar_t* vp = pval[p];
+      while (*ip >= 0) {
+        const int k = ip[0], n = ip[1], d = W[k].d;
+        auto& Yk = Y[k];
+        for (int t=0; t<n; t++)
+          for (int i=0; i<d; i++) Yk(i, ip[2+t]) += *vp++;
+        ip += 2 + n;
+      }
+    }
+    xlap(xp.sk_add);
+  }
+
+  template<typename scalar_t,typename integer_t> std::string
+  FrontHODLRMPI<scalar_t,integer_t>::sketch_profile(const MPIComm& comm) {
+    const auto& xp = extract2d_profile();
+    double sum[9] = {xp.sk_children, xp.sk_sparse, xp.sk_sketch, xp.sk_route,
+                     xp.sk_add, xp.sk_calls, xp.sk_requests, xp.sk_entries,
+                     xp.sk_sent}, mx[9];
+    std::copy(sum, sum+9, mx);
+    comm.reduce(sum, 9, MPI_SUM);
+    comm.reduce(mx, 9, MPI_MAX);
+    if (!comm.is_root() || mx[5] == 0) return "";
+    std::ostringstream os;
+    os << "#   - sketched blocks, all fronts (sum over ranks / max per rank,"
+       << " sec):\n";
+    const char* nm[5] = {"children", "sparse", "sketch", "route", "add"};
+    for (int x=0; x<5; x++)
+      os << "#        " << nm[x] << "= " << sum[x] << " / " << mx[x] << "\n";
+    os << "#        calls= " << mx[5] << " , requests= " << mx[6]
+       << " , their entries= " << mx[7] << " , values sent= " << sum[8]
+       << "\n";
+    return os.str();
+  }
+
+
   template<typename scalar_t,typename integer_t> ReturnCode
   FrontHODLRMPI<scalar_t,integer_t>::multifrontal_factorization
   (const SpMat_t& A, const Opts_t& opts, int etree_level, int task_depth) {
@@ -393,6 +582,7 @@ namespace strumpack {
         Comm().reduce(esum, 11, MPI_SUM);
         Comm().reduce(emax, 11, MPI_MAX);
       }
+      const std::string sk = etree_level == 0 ? sketch_profile(Comm()) : "";
       if (Comm().is_root()) {
         std::cout << "#   - HODLRMPI front: Nsep= " << dim_sep()
                   << " , Nupd= " << dim_upd()
@@ -458,7 +648,7 @@ namespace strumpack {
                << "\n#        serve F22= " << esum[8] << " / " << emax[8]
                << "\n#        repack= " << esum[9] << " / " << emax[9]
                << "\n#        a2a= " << esum[10] << " / " << emax[10]
-               << "\n";
+               << "\n" << sk;
           }
           std::cout << os.str() << std::flush;
         }
@@ -492,8 +682,17 @@ namespace strumpack {
         for (auto& Jk : J) for (auto& j : Jk) j += sep_begin_;
         this->extract_2d(A, I, J, B);
       };
+    // (an H2 F11's ID sketches, as FrontH2OnlyMPI's; a HODLR ignores them)
+    auto sketch_F11 =
+      [&](VecVec_t& I, VecVec_t& J, const std::vector<bpack::SketchOmega>& W,
+          std::vector<DistMW_t>& Y, const std::vector<int>& owner,
+          bool transposed) {
+        for (auto& Ik : I) for (auto& i : Ik) i += sep_begin_;
+        for (auto& Jk : J) for (auto& j : Jk) j += sep_begin_;
+        this->extract_sketch_2d(A, I, J, W, Y, owner, transposed);
+      };
     { TIMER_TIME(TaskType::HSS_COMPRESS, 0, t_f11_compress);
-      F11_.compress(extract_F11); }
+      F11_.compress(extract_F11, sketch_F11); }
     step_time_[0] = lap();
     { TIMER_TIME(TaskType::HSS_FACTOR, 0, t_fact);
       F11_.factor(); }

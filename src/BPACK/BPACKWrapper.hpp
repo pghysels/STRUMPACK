@@ -114,6 +114,23 @@ namespace strumpack {
       int* rowids, int* colids, int* pgids, int* Npmap, int* pmaps,
       C2Fptr elems), C2Fptr K);
 
+    // Sketched blocks for an H2 (format 7) whose entries come through the
+    // collective block callback: request n asks for Y_n = Omega_n A(rows,
+    // columns), sketchdim[n] x colids[n] on its owner, Omega_n given by
+    // omegaidx[n] (row, destination, value) triplets, 1-based
+    // (BPACK_wrapper.h).  Set before BPACK_construct_element_compute; the
+    // transposed callback serves Y_n = Omega_n A(columns, rows)^T, which a
+    // nonsymmetric H2 needs as well.
+    template<typename scalar_t> using BPACK_sketch_fn = void (*)
+      (int* Nsketch, int* Nallrows, int* Nallcols, std::int64_t* Nallomega,
+       std::int64_t* Nalldat_loc, int* allrows, int* allcols, int* rowids,
+       int* colids, int* sketchdim, int* omegaidx, int* omega_row,
+       int* omega_dest, double* omega_val, scalar_t* alldat_loc, int* pgids,
+       int* Npmap, int* pmaps, C2Fptr fdata);
+    template<typename scalar_t> void BPACK_set_sketch_callbacks
+    (F2Cptr& ho_bf, BPACK_sketch_fn<scalar_t> sketch,
+     BPACK_sketch_fn<scalar_t> sketch_transposed);
+
     template<typename scalar_t> void BPACK_construct_matvec_compute
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats,
      F2Cptr& msh, F2Cptr& kerquant, F2Cptr& ptree,

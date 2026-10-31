@@ -60,6 +60,17 @@ namespace strumpack {
     };
 
     /**
+     * The random matrix of one sketched block, d x |rows|: its nonzero
+     * entries Omega(dest[e], row[e]) = val[e], 0-based (row: a position
+     * among the block's rows, dest: a row of the sketch).
+     */
+    struct SketchOmega {
+      int d = 0;
+      std::vector<int> row, dest;
+      std::vector<double> val;
+    };
+
+    /**
      * \class BPACKMatrix
      *
      * \brief Hierarchically low-rank matrix representation.
@@ -100,6 +111,17 @@ namespace strumpack {
       using elem_blocks_t = typename std::function
         <void(VecVec_t& I, VecVec_t& J, std::vector<DenseMW_t>& B,
               ExtractionMeta&)>;
+      /**
+       * Sketched blocks of an H2 (format 7) over distributed entries:
+       * Y[k] = W[k] A(I[k], J[k]), or with transposed W[k] A(J[k],
+       * I[k])^T, W[k].d x J[k].size(), into Y[k] on rank owner[k] of the
+       * matrix's communicator (a one-rank matrix there, empty elsewhere).
+       * Collective: every rank gets the same requests.
+       */
+      using delem_sketch_t = typename std::function
+        <void(VecVec_t& I, VecVec_t& J, const std::vector<SketchOmega>& W,
+              std::vector<DistMW_t>& Y, const std::vector<int>& owner,
+              bool transposed)>;
 
       /**
        * Default constructor, makes an empty 0 x 0 matrix.
@@ -416,6 +438,14 @@ namespace strumpack {
       void compress(const delem_blocks_t& Aelem);
 
       /**
+       * As compress(Aelem), and an H2's ID asks for the sketches of its
+       * kernel rows (Omega A(rows, B) and Omega A(B, rows)^T) through
+       * Asketch instead of their entries.  Other formats ignore it.
+       */
+      void compress(const delem_blocks_t& Aelem,
+                    const delem_sketch_t& Asketch);
+
+      /**
        * Construct the compressed representation of the matrix,
        * using only a element evaluation (multiple blocks at once).
        *
@@ -677,6 +707,7 @@ namespace strumpack {
       // factor() reads the entries: the callback, the one-rank and null grids
       // the blocks are wrapped on, and the struct handed to ButterflyPACK.
       delem_blocks_t h2_delem_;
+      delem_sketch_t h2_dsketch_;
       std::unique_ptr<BLACSGrid> h2_gloc_, h2_gnull_;
       std::unique_ptr<AelemCommPtrs<scalar_t>> h2_delem_ptrs_;
 
@@ -698,6 +729,7 @@ namespace strumpack {
       const MPIComm* c;
       const BLACSGrid* gl;
       const BLACSGrid* g0;
+      const typename BPACKMatrix<scalar_t>::delem_sketch_t* Asketch = nullptr;
     };
 
     template<typename scalar_t> void BPACK_block_evaluation

@@ -164,6 +164,22 @@ namespace strumpack {
 
     virtual DistM_t get_dense_CB() const;
 
+    // The sketched blocks of an H2 over this front's entries (BPACKMatrix's
+    // delem_sketch_t; I and J global indices): Y[k] = W[k] A(I[k], J[k]),
+    // or with transposed W[k] A(J[k], I[k])^T, on rank owner[k].  The
+    // blocks' pieces are those extract_2d gathers, each sketched where it
+    // lies; only the sketched columns travel, to the owner, which adds
+    // them up.
+    void extract_sketch_2d(const SpMat_t& A, const VecVec_t& I,
+                           const VecVec_t& J,
+                           const std::vector<bpack::SketchOmega>& W,
+                           std::vector<DistMW_t>& Y,
+                           const std::vector<int>& owner,
+                           bool transposed) const;
+    // (the sketches' part of extract2d_profile, summed and maxed over
+    // comm, for the root's stats; empty except on comm's root)
+    static std::string sketch_profile(const MPIComm& comm);
+
     using F_t::lchild_;
     using F_t::rchild_;
     using F_t::sep_begin_;
