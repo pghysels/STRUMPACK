@@ -577,6 +577,16 @@ namespace strumpack {
                             std::vector<DistM_t>& B);
       void extract_elements(const VecVec_t& I, const VecVec_t& J,
                             std::vector<DenseM_t>& B);
+      /**
+       * An H2's blocks I[k] x J[k], each whole on rank owner[k] of the
+       * matrix's communicator (B[k], I[k].size() x J[k].size(); empty on
+       * the other ranks): ButterflyPACK's own layout, which
+       * extract_elements then spreads over a grid.  Collective, every
+       * rank passing the same request.
+       */
+      void extract_elements_owned(const VecVec_t& I, const VecVec_t& J,
+                                  const std::vector<int>& owner,
+                                  std::vector<DenseM_t>& B);
 
       /**
        * Extract a submatrix defined by index sets I (rows) and J

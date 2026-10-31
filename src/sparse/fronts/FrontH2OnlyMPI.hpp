@@ -71,6 +71,10 @@ namespace strumpack {
     long long node_factor_nonzeros() const override;
     integer_t front_rank(int task_depth=0) const override;
 
+    using CBPiece = typename FHOD_t::CBPiece;
+    bool CB_pieces(const VecVec_t& R, const VecVec_t& C,
+                   std::vector<CBPiece>& pieces) const override;
+
   protected:
     // the contribution block, served out of the partial factorization
     void CB_mult(Trans op, const DistM_t& R, DistM_t& S) const override;

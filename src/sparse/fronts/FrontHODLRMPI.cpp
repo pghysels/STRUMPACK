@@ -399,6 +399,21 @@ namespace strumpack {
     };
     for (auto* ch : {lchild_.get(), rchild_.get()}) {
       if (!visit(ch)) continue;
+      // an H2 child hands each block over whole on one of its ranks, which
+      // sketches it, so a column's sketch travels once; others are
+      // sketched in the tiles of their grid (a partial sum a process row)
+      std::vector<CBPiece> pieces;
+      auto hc = dynamic_cast<const FrontHODLRMPI<scalar_t,integer_t>*>(ch);
+      if (hc && hc->CB_pieces(R, C, pieces)) {
+        xlap(xp.sk_children);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (std::size_t q=0; q<pieces.size(); q++) {
+          const auto& pc = pieces[q];
+          sketch(pc.k, pc.rp, pc.cp, [&](int r, int c) { return pc.B(r, c); });
+        }
+        xlap(xp.sk_sketch);
+        continue;
+      }
       std::vector<DistM_t> Bd;
       std::vector<DenseM_t> Bs;
       ch->get_submatrix_2d(R, C, Bd, Bs);

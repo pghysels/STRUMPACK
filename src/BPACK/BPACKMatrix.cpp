@@ -1108,6 +1108,58 @@ namespace strumpack {
       }
     }
 
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::extract_elements_owned
+    (const VecVec_t& I, const VecVec_t& J, const std::vector<int>& owner,
+     std::vector<DenseM_t>& B) {
+      if (!h2_)
+        throw std::logic_error
+          ("BPACKMatrix::extract_elements_owned: only for an H2");
+      const int Ninter = I.size(), P = c_->size(), rank = c_->rank();
+      B.clear();
+      B.resize(Ninter);
+      if (!Ninter) return;
+      int total_rows = 0, total_cols = 0;
+      std::int64_t total_dat = 0;
+      for (auto& Ik : I) total_rows += Ik.size();
+      for (auto& Jk : J) total_cols += Jk.size();
+      std::unique_ptr<int[]> iwork
+        (new int[total_rows + total_cols + 3*Ninter + 3*P]);
+      auto allrows = iwork.get();
+      auto allcols = allrows + total_rows;
+      auto rowidx = allcols + total_cols;
+      auto colidx = rowidx + Ninter;
+      auto pgids = colidx + Ninter;
+      auto pmaps = pgids + Ninter;
+      for (int p=0; p<P; p++) {
+        pmaps[p] = 1;          // one row ...
+        pmaps[P+p] = 1;        // ... by one column
+        pmaps[2*P+p] = p;      // held by rank p
+      }
+      for (int k=0, i=0, j=0; k<Ninter; k++) {
+        rowidx[k] = I[k].size();
+        colidx[k] = J[k].size();
+        pgids[k] = owner[k];
+        if (owner[k] == rank)
+          total_dat += std::int64_t(rowidx[k]) * colidx[k];
+        for (auto l : I[k]) { assert(int(l) < rows_); allrows[i++] = l+1; }
+        for (auto l : J[k]) { assert(int(l) < cols_); allcols[j++] = l+1; }
+      }
+      std::unique_ptr<scalar_t[]> alldat_loc
+        (new scalar_t[std::max<std::int64_t>(total_dat, 1)]);
+      BPACK_extract_elements<scalar_t>
+        (ho_bf_, options_, msh_, stats_, ptree_, Ninter,
+         total_rows, total_cols, total_dat, allrows, allcols,
+         alldat_loc.get(), rowidx, colidx, pgids, P, pmaps);
+      // (this rank's blocks in request order, each column major)
+      auto ptr = alldat_loc.get();
+      for (int k=0; k<Ninter; k++) {
+        if (owner[k] != rank) continue;
+        B[k] = DenseM_t(rowidx[k], colidx[k]);
+        std::copy(ptr, ptr + std::size_t(rowidx[k])*colidx[k], B[k].data());
+        ptr += std::size_t(rowidx[k]) * colidx[k];
+      }
+    }
+
     template<typename scalar_t> void BPACKMatrix<scalar_t>::extract_elements
     (const VecVec_t& I, const VecVec_t& J, std::vector<DistM_t>& B) {
       if (I.empty()) return;

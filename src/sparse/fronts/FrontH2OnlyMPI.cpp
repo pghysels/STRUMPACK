@@ -7,6 +7,9 @@
 #include "FrontHODLR.hpp"
 #include "BPACK/BPACKWrapper.hpp"
 
+#include <algorithm>
+#include <numeric>
+
 namespace strumpack {
 
   template<typename scalar_t,typename integer_t>
@@ -183,6 +186,58 @@ namespace strumpack {
     // spread over the destination's grid, so the indices are positions in
     // the update set and nothing is replicated.
     H_->extract_elements(I, J, B);
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  FrontH2OnlyMPI<scalar_t,integer_t>::CB_pieces
+  (const VecVec_t& R, const VecVec_t& C, std::vector<CBPiece>& pieces) const {
+    if (!H_ || !H_->partial()) return true;  // (no contribution block)
+    // the blocks' parts in the update set, those with entries
+    const std::size_t nB = R.size();
+    VecVec_t lI, lJ;
+    std::vector<std::size_t> of;
+    std::vector<std::vector<std::size_t>> oI, oJ;
+    for (std::size_t k=0; k<nB; k++) {
+      std::vector<std::size_t> li, lj, oi, oj;
+      this->find_upd_indices(R[k], li, oi);
+      this->find_upd_indices(C[k], lj, oj);
+      if (li.empty() || lj.empty()) continue;
+#if defined(STRUMPACK_PERMUTE_CB)
+      if (this->CB_perm_.size() == std::size_t(dim_upd())) {
+        for (auto& l : li) l = this->CB_perm_[l];
+        for (auto& l : lj) l = this->CB_perm_[l];
+      }
+#endif
+      of.push_back(k);
+      lI.push_back(std::move(li));
+      lJ.push_back(std::move(lj));
+      oI.push_back(std::move(oi));
+      oJ.push_back(std::move(oj));
+    }
+    // each block whole on the rank with the fewest entries so far, the
+    // largest first (the same choice on every rank)
+    const int P = Comm().size(), rank = Comm().rank();
+    std::vector<std::size_t> order(of.size());
+    std::iota(order.begin(), order.end(), 0);
+    auto size = [&](std::size_t q) { return double(lI[q].size()) * lJ[q].size(); };
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t a, std::size_t b) { return size(a) > size(b); });
+    std::vector<int> owner(of.size());
+    std::vector<double> load(P, 0.);
+    for (auto q : order) {
+      const int p = std::min_element(load.begin(), load.end()) - load.begin();
+      owner[q] = p;
+      load[p] += size(q);
+    }
+    std::vector<DenseM_t> B;
+    H_->extract_elements_owned(lI, lJ, owner, B);
+    for (std::size_t q=0; q<of.size(); q++) {
+      if (owner[q] != rank) continue;
+      pieces.push_back(CBPiece{of[q], std::vector<int>(oI[q].begin(), oI[q].end()),
+                               std::vector<int>(oJ[q].begin(), oJ[q].end()),
+                               std::move(B[q])});
+    }
+    return true;
   }
 
   template<typename scalar_t,typename integer_t> DistributedMatrix<scalar_t>
