@@ -57,7 +57,8 @@ namespace strumpack {
     float dsep_work, dleaf_work;
     MPIComm::control_start("symbolic_factorization");
     prop_map_ = opts.proportional_mapping();
-    symb_fact(lupd, ltree_work, dist_upd, dsep_work, dleaf_upd, dleaf_work);
+    symb_fact(opts, lupd, ltree_work, dist_upd, dsep_work, dleaf_upd,
+              dleaf_work);
     MPIComm::control_stop("symbolic_factorization");
 
     {
@@ -375,9 +376,32 @@ namespace strumpack {
     out.erase(std::unique(out.begin(), out.end()), out.end());
   }
 
+  /**
+   * The FLOPS mapping's work for one front: the flops of its dense LU,
+   * or, for a front compressed as an H2 matrix, its cost in those same
+   * flops.  An H2 front's time grows about linearly with its dimension,
+   * 1.8e-4 s a row on CPU and GPU alike (Poisson 400^3 on 64 Perlmutter
+   * ranks, 960 sequential fronts of 8,000 to 60,000 rows, 13% rms),
+   * while the dense fronts there ran at 0.70 TFlop/s on the GPU and 0.24
+   * on the CPU.  Counted by their dense flops instead, the compressed
+   * separators made sibling subtrees look several times apart, and the
+   * mapping gave some ranks four times the work of others.
+   */
+  template<typename scalar_t,typename integer_t> float
+  EliminationTreeMPIDist<scalar_t,integer_t>::front_flops
+  (const Opts_t& opts, float d1, float d2) const {
+    if (opts.compression() == CompressionType::H2 &&
+        is_HODLR(int(d1), int(d2), opts))
+      return (is_GPU(opts) ? 1.8e-4f * 0.70e12f : 1.8e-4f * 0.24e12f)
+        * (d1 + d2);
+    //     getrf            + 2 * trsm     + gemm
+    return 2.0/3.0*d1*d1*d1 + 2.0*d1*d1*d2 + 2.0*d2*d2*d1;
+  }
+
   template<typename scalar_t,typename integer_t> float
   EliminationTreeMPIDist<scalar_t,integer_t>::symb_fact_loc
-  (integer_t sep, std::vector<std::vector<integer_t>>& upd,
+  (const Opts_t& opts, integer_t sep,
+   std::vector<std::vector<integer_t>>& upd,
    std::vector<float>& work, int depth) {
     auto chl = nd_.ltree().lch[sep];
     auto chr = nd_.ltree().rch[sep];
@@ -387,18 +411,18 @@ namespace strumpack {
       if (chl != -1)
 #pragma omp task untied default(shared)                                 \
   final(depth >= params::task_recursion_cutoff_level-1) mergeable
-        fl = symb_fact_loc(chl, upd, work, depth+1);
+        fl = symb_fact_loc(opts, chl, upd, work, depth+1);
       if (chr != -1)
 #pragma omp task untied default(shared)                                 \
   final(depth >= params::task_recursion_cutoff_level-1) mergeable
-        fr = symb_fact_loc(chr, upd, work, depth+1);
+        fr = symb_fact_loc(opts, chr, upd, work, depth+1);
 #pragma omp taskwait
       fs += fl + fr;
     } else {
       if (chl != -1)
-        fs += symb_fact_loc(chl, upd, work, depth);
+        fs += symb_fact_loc(opts, chl, upd, work, depth);
       if (chr != -1)
-        fs += symb_fact_loc(chr, upd, work, depth);
+        fs += symb_fact_loc(opts, chr, upd, work, depth);
     }
     auto sep_begin = nd_.ltree().sizes[sep] +
       nd_.sub_graph_range.first;
@@ -427,8 +451,7 @@ namespace strumpack {
     fs += d1*(d1 + 2.*d2); // factor size up to and including this node
     switch (prop_map_) {
     case ProportionalMapping::FLOPS: {
-      //          getrf            + 2 * trsm     + gemm
-      work[sep] = 2.0/3.0*d1*d1*d1 + 2.0*d1*d1*d2 + 2.0*d2*d2*d1;
+      work[sep] = front_flops(opts, d1, d2);
       if (chl != -1) work[sep] += work[chl];
       if (chr != -1) work[sep] += work[chr];
     } break;
@@ -469,7 +492,7 @@ namespace strumpack {
    */
   template<typename scalar_t,typename integer_t> void
   EliminationTreeMPIDist<scalar_t,integer_t>::symb_fact
-  (std::vector<std::vector<integer_t>>& local_upd,
+  (const Opts_t& opts, std::vector<std::vector<integer_t>>& local_upd,
    std::vector<float>& local_subtree_work,
    std::vector<integer_t>& dist_upd, float& dsep_work,
    std::vector<integer_t>& dleaf_upd, float& dleaf_work) {
@@ -480,7 +503,7 @@ namespace strumpack {
 #pragma omp parallel
 #pragma omp single
       fs = symb_fact_loc
-        (nd_.ltree().root(), local_upd, local_subtree_work, 0);
+        (opts, nd_.ltree().root(), local_upd, local_subtree_work, 0);
     }
 
     dsep_work = dleaf_work = 0.;
@@ -511,7 +534,7 @@ namespace strumpack {
           fs = d1*(d1 + 2.0*d2);
           switch (prop_map_) {
           case ProportionalMapping::FLOPS: {
-            dleaf_work = 2.0/3.0*d1*d1*d1 + 2.0*d1*d1*d2 + 2.0*d2*d2*d1;
+            dleaf_work = front_flops(opts, d1, d2);
           } break;
           case ProportionalMapping::FACTOR_MEMORY: {
             dleaf_work = fs;
@@ -556,8 +579,7 @@ namespace strumpack {
         fs += d1*(d1 + 2.*d2);   // factor size up to and including this node
         switch (prop_map_) {
         case ProportionalMapping::FLOPS: {
-          //          getrf            + 2 * trsm     + gemm
-          dsep_work = 2.0/3.0*d1*d1*d1 + 2.0*d1*d1*d2 + 2.0*d2*d2*d1;
+          dsep_work = front_flops(opts, d1, d2);
           for (int i=0; i<nr_children; i++)
             dsep_work += wch[i];
         } break;

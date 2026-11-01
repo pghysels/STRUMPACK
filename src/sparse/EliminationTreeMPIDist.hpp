@@ -148,14 +148,17 @@ namespace strumpack {
         is active. */
     std::vector<ParallelFront> all_pfronts_, local_pfronts_;
 
-    void symb_fact(std::vector<std::vector<integer_t>>& local_upd,
+    void symb_fact(const Opts_t& opts,
+                   std::vector<std::vector<integer_t>>& local_upd,
                    std::vector<float>& local_subtree_work,
                    std::vector<integer_t>& dsep_upd, float& dsep_work,
                    std::vector<integer_t>& dleaf_upd, float& dleaf_work);
 
-    float symb_fact_loc(integer_t sep,
+    float symb_fact_loc(const Opts_t& opts, integer_t sep,
                         std::vector<std::vector<integer_t>>& upd,
                         std::vector<float>& subtree_work, int depth);
+
+    float front_flops(const Opts_t& opts, float d1, float d2) const;
 
     std::unique_ptr<F_t>
     prop_map(const Opts_t& opts,
