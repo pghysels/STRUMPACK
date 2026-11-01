@@ -159,26 +159,13 @@ namespace strumpack {
    const std::vector<std::size_t>& J, DenseM_t& B, int depth) const {
     integer_t m = I.size(), n = J.size();
     if (m == 0 || n == 0) return;
-    for (integer_t j=0; j<n; j++) {
-      integer_t c = find_global(J[j]);
-      if (c == local_cols_ || global_col_[c] != integer_t(J[j])) {
-        std::fill(B.ptr(0,j), B.ptr(m, j), scalar_t(0.));
-        continue;
-      }
-      auto rmin = ind_[ptr_[c]];
-      auto rmax = ind_[ptr_[c+1]-1];
-      for (integer_t i=0; i<m; i++) {
-        integer_t r = I[i];
-        if (r >= rmin && r <= rmax &&
-            (global_col_[c] < shi || r < shi)) {
-          auto a_pos = ptr_[c];
-          auto a_max = ptr_[c+1];
-          while (a_pos < a_max-1 && ind_[a_pos] < r) a_pos++;
-          B(i,j) = (ind_[a_pos] == r) ?
-            val_[a_pos] : scalar_t(0.);
-        } else B(i,j) = scalar_t(0.);
-      }
-    }
+    // by the columns' nonzeros, as extract_separator_2d: a compressed
+    // front's blocks are almost all zeros, and searching every entry among
+    // its column's nonzeros cost |I| |J| scans a block
+    B.zero();
+    separator_nonzeros_2d
+      (shi, I, J, m, n, [](int r) { return r; }, [](int c) { return c; },
+       [&](int r, int c, int, int, scalar_t a) { B(r, c) = a; });
   }
 
   template<typename scalar_t,typename integer_t> void
