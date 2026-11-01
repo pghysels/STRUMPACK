@@ -114,6 +114,10 @@ namespace strumpack {
                               const std::vector<std::size_t>& I,
                               const std::vector<std::size_t>& J,
                               DistM_t& B) const override ;
+    void extract_separator_2d_nonzeros
+    (integer_t shi, const std::vector<std::size_t>& I,
+     const std::vector<std::size_t>& J, const BLACSGrid* g,
+     std::vector<Triplet<scalar_t,int>>& nz) const override;
 
     void front_multiply(integer_t slo, integer_t shi,
                         const std::vector<integer_t>& upd,
@@ -189,6 +193,11 @@ namespace strumpack {
         (global_col_.begin(),
          std::lower_bound(global_col_.begin()+clo, global_col_.end(), c));
     }
+
+    template<typename GR, typename GC, typename F> void
+    separator_nonzeros_2d(integer_t shi, const std::vector<std::size_t>& I,
+                          const std::vector<std::size_t>& J, int lr, int lc,
+                          const GR& gr, const GC& gc, const F& f) const;
 
     void scale(const std::vector<scalar_t>& Dr,
                const std::vector<scalar_t>& Dc) override {};

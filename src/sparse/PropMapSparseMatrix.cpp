@@ -613,6 +613,54 @@ namespace strumpack {
     }
   }
 
+  /**
+   * The nonzeros of A(I, J) without its (>= shi, >= shi) part at the
+   * lr x lc local positions (r, c) of a block-cyclic block, gr(r) and
+   * gc(c) their positions in I and J: f(r, c, i, j, a) for each, in
+   * column-major order of (r, c).  A rank holds the columns of its whole
+   * process column, and a block's rows mostly meet none of a column's few
+   * nonzeros (an ID's rows lie beyond its box's neighbours), so a
+   * column's nonzeros are looked up among this rank's rows, not the rows
+   * among the nonzeros.
+   */
+  template<typename scalar_t,typename integer_t>
+  template<typename GR, typename GC, typename F> void
+  PropMapSparseMatrix<scalar_t,integer_t>::separator_nonzeros_2d
+  (integer_t shi, const std::vector<std::size_t>& I,
+   const std::vector<std::size_t>& J, int lr, int lc,
+   const GR& gr, const GC& gc, const F& f) const {
+    if (!lr || !lc) return;
+    std::vector<std::pair<std::size_t,int>> rows(lr);  // (index, local row)
+    for (int r=0; r<lr; r++) rows[r] = {I[gr(r)], r};
+    std::sort(rows.begin(), rows.end());
+    std::vector<std::pair<int,scalar_t>> hits;
+    for (int c=0; c<lc; c++) {
+      const int j = gc(c);
+      const integer_t jj = J[j];
+      const integer_t k = find_global(jj);
+      if (k == local_cols_ || global_col_[k] != jj) continue;
+      hits.clear();
+      auto lo = rows.begin();
+      // (a column's rows ascending; a repeated one counts once)
+      for (integer_t e=ptr_[k]; e<ptr_[k+1]; e++) {
+        const integer_t ii = ind_[e];
+        if (jj >= shi && ii >= shi) break;
+        if (e > ptr_[k] && ind_[e-1] == ii) continue;
+        lo = std::lower_bound
+          (lo, rows.end(), std::size_t(ii),
+           [](const std::pair<std::size_t,int>& a, std::size_t v) {
+             return a.first < v; });
+        for (auto it=lo; it!=rows.end() && it->first==std::size_t(ii); ++it)
+          hits.emplace_back(it->second, val_[e]);
+      }
+      std::sort(hits.begin(), hits.end(),
+                [](const std::pair<int,scalar_t>& a,
+                   const std::pair<int,scalar_t>& b) {
+                  return a.first < b.first; });
+      for (const auto& h : hits) f(h.first, c, gr(h.first), j, h.second);
+    }
+  }
+
   /** mat should be defined on the same communicator as F11 */
   template<typename scalar_t,typename integer_t> void
   PropMapSparseMatrix<scalar_t,integer_t>::extract_separator_2d
@@ -622,21 +670,29 @@ namespace strumpack {
     integer_t m = B.rows(), n = B.cols();
     if (m == 0 || n == 0) return;
     B.zero();
-    for (integer_t j=0; j<n; j++) {
-      integer_t jj = J[j];
-      integer_t c = find_global(jj);
-      if (c == local_cols_ || global_col_[c] != jj) continue;
-      for (integer_t i=0; i<m; i++) {
-        integer_t ii = I[i];
-        if (jj >= shi && ii >= shi) break;
-        for (integer_t k=ptr_[c]; k<ptr_[c+1]; k++) {
-          if (ind_[k] == ii) {
-            B.global(i, j, val_[k]);
-            break;
-          }
-        }
-      }
-    }
+    separator_nonzeros_2d
+      (shi, I, J, B.lrows(), B.lcols(),
+       [&](int r) { return B.rowl2g(r); },
+       [&](int c) { return B.coll2g(c); },
+       [&](int r, int c, int, int, scalar_t a) { B(r, c) = a; });
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  PropMapSparseMatrix<scalar_t,integer_t>::extract_separator_2d_nonzeros
+  (integer_t shi, const std::vector<std::size_t>& I,
+   const std::vector<std::size_t>& J, const BLACSGrid* g,
+   std::vector<Triplet<scalar_t,int>>& nz) const {
+    nz.clear();
+    if (!g || !g->active() || I.empty() || J.empty()) return;
+    // the positions of a DistM_t(g, |I|, |J|), without its storage
+    const int MB = DistM_t::default_MB, NB = DistM_t::default_NB,
+      pr = g->prow(), npr = g->nprows(), pc = g->pcol(), npc = g->npcols();
+    separator_nonzeros_2d
+      (shi, I, J, scalapack::numroc(I.size(), MB, pr, 0, npr),
+       scalapack::numroc(J.size(), NB, pc, 0, npc),
+       [&](int r) { return indxl2g(r+1, MB, pr, 0, npr) - 1; },
+       [&](int c) { return indxl2g(c+1, NB, pc, 0, npc) - 1; },
+       [&](int, int, int i, int j, scalar_t a) { nz.emplace_back(i, j, a); });
   }
 
 

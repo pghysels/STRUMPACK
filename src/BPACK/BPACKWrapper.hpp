@@ -266,8 +266,8 @@ namespace strumpack {
     // object then serves the Schur complement CB = F22 - F21 F11^-1 F12 of
     // the trailing N22 = N - H2_partial points.  It needs the production
     // configuration -- H2_use_sketch 2, H2_lazy_schur 2, LU for X_RR,
-    // H2_unstructured 1, a nonsymmetric factorization and H2_ID_proxy 0 --
-    // which validate_h2_backend_selection enforces.
+    // H2_unstructured 1 and a nonsymmetric factorization -- which
+    // validate_h2_backend_selection enforces; any H2_ID_proxy mode works.
 
     // the F22 part of the forward solve; the state it leaves is what
     // BPACK_partial_backward reads, for the same right-hand side count

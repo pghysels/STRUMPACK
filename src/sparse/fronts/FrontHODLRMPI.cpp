@@ -342,12 +342,10 @@ namespace strumpack {
     xp.sk_requests += nk;
     std::vector<DenseM_t> Yp(nk);
     std::vector<std::vector<char>> hit(nk);
-    // the lr x lc values v(r, c) of block k at its rows rp[r] and columns
-    // cp[c], into this rank's partial sketch
-    auto sketch = [&](std::size_t k, const std::vector<int>& rp,
-                      const std::vector<int>& cp, const auto& v) {
-      const int lr = rp.size(), lc = cp.size();
-      if (!lr || !lc || !W[k].d) return;
+    // values of block k into this rank's partial sketch: each(add) calls
+    // add(i, j, x) for its value x at row i and column j of the block
+    auto sketch = [&](std::size_t k, const auto& each) {
+      if (!W[k].d) return;
       if (hit[k].empty()) {
         Yp[k] = DenseM_t(W[k].d, J[k].size());
         Yp[k].zero();
@@ -359,17 +357,25 @@ namespace strumpack {
       const auto& wd = wdest[k];
       const auto& wv = wval[k];
       // (W is over I: the block's rows, or with transposed its columns)
-      for (int c=0; c<lc; c++)
-        for (int r=0; r<lr; r++) {
-          const scalar_t x = v(r, c);
-          if (x == scalar_t(0)) continue;
-          const int p = transposed ? cp[c] : rp[r],
-            q = transposed ? rp[r] : cp[c];
-          if (st[p] == st[p+1]) continue;
-          h[q] = 1;
-          for (int e=st[p]; e<st[p+1]; e++)
-            Yk(wd[e], q) += scalar_t(wv[e]) * x;
-        }
+      each([&](int i, int j, scalar_t x) {
+        if (x == scalar_t(0)) return;
+        const int p = transposed ? j : i, q = transposed ? i : j;
+        if (st[p] == st[p+1]) return;
+        h[q] = 1;
+        for (int e=st[p]; e<st[p+1]; e++)
+          Yk(wd[e], q) += scalar_t(wv[e]) * x;
+      });
+    };
+    // the lr x lc values v(r, c) of block k at its rows rp[r] and columns
+    // cp[c]
+    auto sketch_piece = [&](std::size_t k, const std::vector<int>& rp,
+                            const std::vector<int>& cp, const auto& v) {
+      const int lr = rp.size(), lc = cp.size();
+      if (!lr || !lc) return;
+      sketch(k, [&](const auto& add) {
+        for (int c=0; c<lc; c++)
+          for (int r=0; r<lr; r++) add(rp[r], cp[c], v(r, c));
+      });
     };
     auto local_positions = [](const DistM_t& F, std::vector<int>& rp,
                               std::vector<int>& cp) {
@@ -387,7 +393,7 @@ namespace strumpack {
         if (!F.active() || !F.lrows() || !F.lcols()) continue;
         std::vector<int> rp, cp;
         local_positions(F, rp, cp);
-        sketch(k, rp, cp, [&](int r, int c) { return F(r, c); });
+        sketch_piece(k, rp, cp, [&](int r, int c) { return F(r, c); });
       }
 #pragma omp parallel for schedule(dynamic, 1)
       for (std::size_t k=0; k<Bs.size(); k++) {
@@ -395,7 +401,7 @@ namespace strumpack {
         std::vector<int> rp(F.rows()), cp(F.cols());
         std::iota(rp.begin(), rp.end(), 0);
         std::iota(cp.begin(), cp.end(), 0);
-        sketch(k, rp, cp, [&](int r, int c) { return F(r, c); });
+        sketch_piece(k, rp, cp, [&](int r, int c) { return F(r, c); });
       }
     };
     for (auto* ch : {lchild_.get(), rchild_.get()}) {
@@ -435,14 +441,20 @@ namespace strumpack {
       xlap(xp.sk_sketch);
     }
     {
-      std::vector<DistM_t> Bd;
-      Bd.reserve(nk);
-      for (std::size_t k=0; k<nk; k++) {
-        Bd.emplace_back(grid(), R[k].size(), C[k].size());
-        A.extract_separator_2d(this->sep_end_, R[k], C[k], Bd.back());
-      }
+      // the sparse part by its nonzeros, in the order sketch would take
+      // them from its block (an ID's rows lie beyond its box's neighbours,
+      // so a stencil's block has none)
+      std::vector<std::vector<Triplet<scalar_t,int>>> nz(nk);
+#pragma omp parallel for schedule(dynamic, 1)
+      for (std::size_t k=0; k<nk; k++)
+        A.extract_separator_2d_nonzeros
+          (this->sep_end_, R[k], C[k], grid(), nz[k]);
       xlap(xp.sk_sparse);
-      sketch_pieces(Bd, {});
+#pragma omp parallel for schedule(dynamic, 1)
+      for (std::size_t k=0; k<nk; k++)
+        if (!nz[k].empty())
+          sketch(k, [&](const auto& add) {
+            for (const auto& t : nz[k]) add(t.r, t.c, t.v); });
       xlap(xp.sk_sketch);
     }
     // the sketched columns to the owners: (block, count, columns) and the

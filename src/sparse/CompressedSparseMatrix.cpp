@@ -361,6 +361,23 @@ namespace strumpack {
       + (sizeof(scalar_t) + sizeof(integer_t)) * nnz_;
   }
 
+#if defined(STRUMPACK_USE_MPI)
+  template<typename scalar_t,typename integer_t> void
+  CompressedSparseMatrix<scalar_t,integer_t>::extract_separator_2d_nonzeros
+  (integer_t sep_end, const std::vector<std::size_t>& I,
+   const std::vector<std::size_t>& J, const BLACSGrid* g,
+   std::vector<Triplet<scalar_t,int>>& nz) const {
+    nz.clear();
+    DistM_t B(g, I.size(), J.size());
+    extract_separator_2d(sep_end, I, J, B);
+    if (!B.active()) return;
+    for (int c=0; c<B.lcols(); c++)
+      for (int r=0; r<B.lrows(); r++)
+        if (B(r, c) != scalar_t(0.))
+          nz.emplace_back(B.rowl2g(r), B.coll2g(c), B(r, c));
+  }
+#endif
+
 
   // explicit template instantiations
   template class CompressedSparseMatrix<float,int>;

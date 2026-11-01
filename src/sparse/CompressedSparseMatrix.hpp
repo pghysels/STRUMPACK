@@ -49,6 +49,7 @@ namespace strumpack {
   template<typename integer_t> class CSRGraph;
   template<typename scalar_t> class DenseMatrix;
   template<typename scalar_t> class DistributedMatrix;
+  class BLACSGrid;
 
 
   template<typename scalar_t, typename integer_t,
@@ -447,6 +448,19 @@ namespace strumpack {
                          const std::vector<std::size_t>& I,
                          const std::vector<std::size_t>& J,
                          DistM_t& B) const = 0;
+    /**
+     * The nonzeros extract_separator_2d puts in a DistM_t(g, |I|, |J|)
+     * on this rank, as (i, j, value) with i a position in I and j one in
+     * J, in column-major order of their local positions.  This default
+     * fills that block and lists its nonzeros.
+     */
+    virtual void
+    extract_separator_2d_nonzeros(integer_t sep_end,
+                                  const std::vector<std::size_t>& I,
+                                  const std::vector<std::size_t>& J,
+                                  const BLACSGrid* g,
+                                  std::vector<Triplet<scalar_t,int>>& nz)
+      const;
     virtual void
     front_multiply_2d(integer_t sep_begin, integer_t sep_end,
                       const std::vector<integer_t>& upd,
