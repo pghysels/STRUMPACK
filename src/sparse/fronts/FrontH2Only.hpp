@@ -90,6 +90,18 @@ namespace strumpack {
     DenseM_t get_dense_CB() const override;
     long long node_factor_nonzeros() const override;
 
+    // The ID's sketches of its kernel rows (FrontHODLRMPI's
+    // extract_sketch_2d on one rank): Y[k] = W[k] A(I[k], J[k]), or with
+    // transposed W[k] A(J[k], I[k])^T, from the H2 children's own
+    // sketches, the other children's contribution blocks and the sparse
+    // matrix's nonzeros
+    void extract_sketch(const SpMat_t& A,
+                        const std::vector<std::vector<std::size_t>>& I,
+                        const std::vector<std::vector<std::size_t>>& J,
+                        const std::vector<bpack::SketchOmega>& W,
+                        std::vector<DenseMW_t>& Y, bool transposed,
+                        int task_depth) const;
+
     // The front's own index p, separator points first, as the sparse
     // matrix indexes it.
     std::size_t front_to_global(std::size_t p) const {

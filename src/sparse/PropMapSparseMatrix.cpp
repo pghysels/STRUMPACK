@@ -169,6 +169,18 @@ namespace strumpack {
   }
 
   template<typename scalar_t,typename integer_t> void
+  PropMapSparseMatrix<scalar_t,integer_t>::extract_separator_nonzeros
+  (integer_t shi, const std::vector<std::size_t>& I,
+   const std::vector<std::size_t>& J,
+   std::vector<Triplet<scalar_t,int>>& nz) const {
+    nz.clear();
+    separator_nonzeros_2d
+      (shi, I, J, I.size(), J.size(), [](int r) { return r; },
+       [](int c) { return c; },
+       [&](int r, int c, int, int, scalar_t a) { nz.emplace_back(r, c, a); });
+  }
+
+  template<typename scalar_t,typename integer_t> void
   PropMapSparseMatrix<scalar_t,integer_t>::front_multiply
   (integer_t slo, integer_t shi, const std::vector<integer_t>& upd,
    const DenseM_t& R, DenseM_t& Sr, DenseM_t& Sc, int depth) const {

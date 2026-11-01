@@ -381,6 +381,16 @@ namespace strumpack {
     extract_separator(integer_t sep_end, const std::vector<std::size_t>& I,
                       const std::vector<std::size_t>& J, DenseM_t& B,
                       int depth) const = 0;
+    /**
+     * The nonzeros extract_separator puts in a |I| x |J| block, as (i, j,
+     * value) with i a position in I and j one in J, in column-major
+     * order.  This default fills that block and lists its nonzeros.
+     */
+    virtual void
+    extract_separator_nonzeros(integer_t sep_end,
+                               const std::vector<std::size_t>& I,
+                               const std::vector<std::size_t>& J,
+                               std::vector<Triplet<scalar_t,int>>& nz) const;
     virtual void
     extract_front(DenseM_t& F11, DenseM_t& F12, DenseM_t& F21,
                   integer_t slo, integer_t shi,

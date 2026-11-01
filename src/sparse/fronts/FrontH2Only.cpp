@@ -67,18 +67,61 @@ namespace strumpack {
     // The front's entries, over its own index space: the sparse matrix's
     // separator part and both children's contribution blocks, which is what
     // FrontHODLR's element_extraction serves once the indices are global.
-    auto Aelem = [&](std::vector<std::vector<std::size_t>>& I,
-                     std::vector<std::vector<std::size_t>>& J,
-                     std::vector<DenseMW_t>& B,
-                     bpack::ExtractionMeta&) {
+    auto Aelem_seq = [&](std::vector<std::vector<std::size_t>>& I,
+                         std::vector<std::vector<std::size_t>>& J,
+                         std::vector<DenseMW_t>& B, bpack::ExtractionMeta&) {
       for (auto& Ik : I) for (auto& i : Ik) i = front_to_global(i);
       for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
       const double t0 = t.elapsed();
       this->element_extraction(A, I, J, B, task_depth);
       t_entries += t.elapsed() - t0;
     };
-    H_->compress(Aelem);
-    H_->factor();
+    // On the GPU, through the distributed callbacks instead, whose blocks
+    // lie whole on this rank (1 x 1 grids), so that the H2's ID asks for
+    // the sketches of its kernel rows (d values a column) rather than the
+    // rows' entries: a front of a few levels has rings spanning much of it,
+    // their entries were half its dense size, and sketching them was most
+    // of the device path's host time.  On the CPU the H2 children's own
+    // sketches cost more than that host sketching saves (Poisson 200^3, 16
+    // ranks, sequential fronts: GPU 279 -> 212 rank-s, CPU 301 -> 323).
+    if (!h2opts.use_gpu()) {
+      H_->compress(Aelem_seq);
+      H_->factor();
+    } else {
+      using DistMW_t = DistributedMatrixWrapper<scalar_t>;
+      auto local = [](std::vector<DistMW_t>& B) {
+        std::vector<DenseMW_t> Bl;
+        Bl.reserve(B.size());
+        for (auto& Bk : B)
+          Bl.emplace_back(Bk.rows(), Bk.cols(), Bk.data(),
+                          std::max(1, Bk.ld()));
+        return Bl;
+      };
+      auto Aelem = [&](std::vector<std::vector<std::size_t>>& I,
+                       std::vector<std::vector<std::size_t>>& J,
+                       std::vector<DistMW_t>& B, bpack::ExtractionMeta&) {
+        for (auto& Ik : I) for (auto& i : Ik) i = front_to_global(i);
+        for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
+        const double t0 = t.elapsed();
+        auto Bl = local(B);
+        this->element_extraction(A, I, J, Bl, task_depth);
+        t_entries += t.elapsed() - t0;
+      };
+      auto Asketch = [&](std::vector<std::vector<std::size_t>>& I,
+                         std::vector<std::vector<std::size_t>>& J,
+                         const std::vector<bpack::SketchOmega>& W,
+                         std::vector<DistMW_t>& Y, const std::vector<int>&,
+                         bool transposed) {
+        for (auto& Ik : I) for (auto& i : Ik) i = front_to_global(i);
+        for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
+        const double t0 = t.elapsed();
+        auto Yl = local(Y);
+        extract_sketch(A, I, J, W, Yl, transposed, task_depth);
+        t_entries += t.elapsed() - t0;
+      };
+      H_->compress(Aelem, Asketch);
+      H_->factor();
+    }
 
 #if defined(STRUMPACK_COUNT_FLOPS)
     auto peak_mem = H_->get_stat("Mem_Peak");
@@ -88,7 +131,8 @@ namespace strumpack {
                           H_->get_stat("Mem_Factor")) * 1.e6);
 #endif
     if (opts.print_compressed_front_stats()) {
-      // as FrontH2OnlyMPI prints, with the share of the entries' callback
+      // as FrontH2OnlyMPI prints, with the share of the entry and sketch
+      // callbacks
       auto time = t.elapsed();
       const float perbyte = 1.0e6 / sizeof(scalar_t);
       float nnz[2] = {float(H_->get_stat("Mem_Fill") * perbyte),
@@ -99,7 +143,7 @@ namespace strumpack {
          << "\n#        nnz(H2)= " << nnz[0] << " , nnz(factor)= " << nnz[1]
          << " , rank= " << H_->get_stat("Rank_max") << " , "
          << (float(nnz[0]+nnz[1]) / (float(n)*n) * 100.)
-         << " %compression, time= " << time << " sec (entries "
+         << " %compression, time= " << time << " sec (callbacks "
          << t_entries << " sec)" << std::endl;
       std::cout << os.str();
     }
@@ -170,6 +214,140 @@ namespace strumpack {
       sketches.push_back(CBSketch<scalar_t>{of[q], std::vector<int>(oO[q].begin(), oO[q].end()),
                                             std::move(Y[q])});
     return true;
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontH2Only<scalar_t,integer_t>::extract_sketch
+  (const SpMat_t& A, const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   const std::vector<bpack::SketchOmega>& W, std::vector<DenseMW_t>& Y,
+   bool transposed, int task_depth) const {
+    const std::size_t nk = I.size();
+    // the blocks: A(I, J), or A(J, I) with W over its columns
+    const auto& R = transposed ? J : I;
+    const auto& C = transposed ? I : J;
+    // W[k]'s entries by their position among I[k] (wstart[k][p] to
+    // wstart[k][p+1])
+    std::vector<std::vector<int>> wstart(nk), wdest(nk);
+    std::vector<std::vector<double>> wval(nk);
+    for (std::size_t k=0; k<nk; k++) {
+      const auto& w = W[k];
+      auto& st = wstart[k];
+      st.assign(I[k].size()+1, 0);
+      for (int r : w.row) st[r+1]++;
+      for (std::size_t p=0; p<I[k].size(); p++) st[p+1] += st[p];
+      wdest[k].resize(w.row.size());
+      wval[k].resize(w.row.size());
+      std::vector<int> fill(st.begin(), st.end()-1);
+      for (std::size_t e=0; e<w.row.size(); e++) {
+        const int at = fill[w.row[e]]++;
+        wdest[k][at] = w.dest[e];
+        wval[k][at] = w.val[e];
+      }
+      Y[k].zero();
+    }
+    // values of block k into its sketch: each(add) calls add(i, j, x) for
+    // its value x at row i and column j of the block
+    auto sketch = [&](std::size_t k, const auto& each) {
+      if (!W[k].d) return;
+      auto& Yk = Y[k];
+      const auto& st = wstart[k];
+      const auto& wd = wdest[k];
+      const auto& wv = wval[k];
+      // (W is over I: the block's rows, or with transposed its columns)
+      each([&](int i, int j, scalar_t x) {
+        if (x == scalar_t(0)) return;
+        const int p = transposed ? j : i, q = transposed ? i : j;
+        for (int e=st[p]; e<st[p+1]; e++)
+          Yk(wd[e], q) += scalar_t(wv[e]) * x;
+      });
+    };
+    for (auto* ch : {lchild_.get(), rchild_.get()}) {
+      if (!ch) continue;
+      // an H2 child sketches its contribution itself
+      auto sc = dynamic_cast<const FrontH2Only<scalar_t,integer_t>*>(ch);
+      std::vector<CBSketch<scalar_t>> sks;
+      if (sc && sc->CB_sketches(I, J, W, transposed, sks)) {
+#pragma omp parallel for schedule(dynamic, 1)
+        for (std::size_t q=0; q<sks.size(); q++) {
+          const auto& sk = sks[q];
+          auto& Yk = Y[sk.k];
+          for (std::size_t c=0; c<sk.cp.size(); c++)
+            for (int i=0; i<W[sk.k].d; i++) Yk(i, sk.cp[c]) += sk.Y(i, c);
+        }
+        continue;
+      }
+      // the others by their contribution blocks' values, on the rows and
+      // columns in their update set only (of the side W is over, those W
+      // has entries on): oR/oC their positions in the block, gR/gC their
+      // indices; a batch of blocks at a time, up to 2^25 entries
+      std::vector<std::vector<std::size_t>> oR(nk), oC(nk), gR(nk), gC(nk);
+      const auto& cu = ch->upd();
+#pragma omp parallel for schedule(dynamic, 1)
+      for (std::size_t k=0; k<nk; k++) {
+        std::vector<std::size_t> lR, lC, o;
+        ch->find_upd_indices(R[k], lR, o);
+        const auto& st = wstart[k];
+        for (std::size_t q=0; q<lR.size(); q++)
+          if (transposed || st[o[q]] < st[o[q]+1]) {
+            oR[k].push_back(o[q]);
+            gR[k].push_back(cu[lR[q]]);
+          }
+        if (oR[k].empty()) continue;
+        o.clear();
+        ch->find_upd_indices(C[k], lC, o);
+        for (std::size_t q=0; q<lC.size(); q++)
+          if (!transposed || st[o[q]] < st[o[q]+1]) {
+            oC[k].push_back(o[q]);
+            gC[k].push_back(cu[lC[q]]);
+          }
+        if (oC[k].empty()) oR[k].clear();
+      }
+      std::vector<std::size_t> hit;
+      for (std::size_t k=0; k<nk; k++) if (!oR[k].empty()) hit.push_back(k);
+      for (std::size_t h0=0; h0<hit.size();) {
+        std::size_t h1 = h0, entries = 0;
+        while (h1 < hit.size() &&
+               (h1 == h0 || entries + gR[hit[h1]].size()*gC[hit[h1]].size()
+                <= (std::size_t(1) << 25))) {
+          entries += gR[hit[h1]].size() * gC[hit[h1]].size();
+          h1++;
+        }
+        std::vector<std::vector<std::size_t>> Rb, Cb;
+        std::vector<DenseM_t> Bs;
+        for (std::size_t h=h0; h<h1; h++) {
+          const auto k = hit[h];
+          Rb.push_back(gR[k]);
+          Cb.push_back(gC[k]);
+          Bs.emplace_back(gR[k].size(), gC[k].size());
+          Bs.back().zero();
+        }
+        ch->extract_CB_sub_matrix_blocks(Rb, Cb, Bs, task_depth);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (std::size_t h=h0; h<h1; h++) {
+          const auto k = hit[h];
+          const auto& F = Bs[h-h0];
+          const auto& rp = oR[k];
+          const auto& cp = oC[k];
+          sketch(k, [&](const auto& add) {
+            for (std::size_t c=0; c<F.cols(); c++)
+              for (std::size_t r=0; r<F.rows(); r++)
+                add(rp[r], cp[c], F(r, c));
+          });
+        }
+        h0 = h1;
+      }
+    }
+    // the sparse part by its nonzeros (an ID's rows lie beyond its box's
+    // neighbours, so a stencil's block has few)
+#pragma omp parallel for schedule(dynamic, 1)
+    for (std::size_t k=0; k<nk; k++) {
+      std::vector<Triplet<scalar_t,int>> nz;
+      A.extract_separator_nonzeros(this->sep_end_, R[k], C[k], nz);
+      if (!nz.empty())
+        sketch(k, [&](const auto& add) {
+          for (const auto& t : nz) add(t.r, t.c, t.v); });
+    }
   }
 
   template<typename scalar_t,typename integer_t> long long

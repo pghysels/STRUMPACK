@@ -380,19 +380,19 @@ namespace strumpack {
    * The FLOPS mapping's work for one front: the flops of its dense LU,
    * or, for a front compressed as an H2 matrix, its cost in those same
    * flops.  An H2 front's time grows about linearly with its dimension,
-   * 1.8e-4 s a row on CPU and GPU alike (Poisson 400^3 on 64 Perlmutter
-   * ranks, 960 sequential fronts of 8,000 to 60,000 rows, 13% rms),
-   * while the dense fronts there ran at 0.70 TFlop/s on the GPU and 0.24
-   * on the CPU.  Counted by their dense flops instead, the compressed
-   * separators made sibling subtrees look several times apart, and the
-   * mapping gave some ranks four times the work of others.
+   * 1.0e-4 s a row on the GPU and 1.7e-4 on the CPU (Poisson 400^3 on 64
+   * Perlmutter ranks, 960 sequential fronts of 8,000 to 60,000 rows, 27%
+   * and 10% rms), while the dense fronts there ran at 0.70 TFlop/s on the
+   * GPU and 0.24 on the CPU.  Counted by their dense flops instead, the
+   * compressed separators made sibling subtrees look several times
+   * apart, and the mapping gave some ranks four times the work of others.
    */
   template<typename scalar_t,typename integer_t> float
   EliminationTreeMPIDist<scalar_t,integer_t>::front_flops
   (const Opts_t& opts, float d1, float d2) const {
     if (opts.compression() == CompressionType::H2 &&
         is_HODLR(int(d1), int(d2), opts))
-      return (is_GPU(opts) ? 1.8e-4f * 0.70e12f : 1.8e-4f * 0.24e12f)
+      return (is_GPU(opts) ? 1.0e-4f * 0.70e12f : 1.7e-4f * 0.24e12f)
         * (d1 + d2);
     //     getrf            + 2 * trsm     + gemm
     return 2.0/3.0*d1*d1*d1 + 2.0*d1*d1*d2 + 2.0*d2*d2*d1;

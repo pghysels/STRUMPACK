@@ -80,6 +80,10 @@ namespace strumpack {
     void extract_separator(integer_t shi, const std::vector<std::size_t>& I,
                            const std::vector<std::size_t>& J,
                            DenseM_t& B, int depth) const override;
+    void extract_separator_nonzeros
+    (integer_t shi, const std::vector<std::size_t>& I,
+     const std::vector<std::size_t>& J,
+     std::vector<Triplet<scalar_t,int>>& nz) const override;
     void extract_front(DenseM_t& F11, DenseM_t& F12, DenseM_t& F21,
                        integer_t slo, integer_t shi,
                        const std::vector<integer_t>& upd,
