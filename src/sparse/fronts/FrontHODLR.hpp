@@ -161,6 +161,10 @@ namespace strumpack {
     void extract_CB_sub_matrix_blocks(const VecVec_t& I, const VecVec_t& J,
                                       std::vector<DenseMW_t>& Bseq,
                                       int task_depth) const override;
+    bool CB_parts() const override { return this->dim_upd() > 0; }
+    void extract_CB_parts(const VecVec_t& I, const VecVec_t& J,
+                          const std::vector<int>& lands,
+                          std::vector<DenseM_t>& B) const override;
 
     void release_work_memory() override;
     void release_work_memory(VectorPool<scalar_t>& workspace) override;

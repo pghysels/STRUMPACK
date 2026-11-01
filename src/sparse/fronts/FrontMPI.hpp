@@ -49,7 +49,8 @@ namespace strumpack {
     // inside a compressed child's extract_CB_sub_matrix_2d: mapping the
     // parent's indices into the update set and making the blocks; serving
     // the blocks from the child's F22 (extract_elements, the H2 wrapper
-    // and its scatter included); the repack and all-to-all around it
+    // and its scatter included); the repack and all-to-all around it (an H2
+    // child serving its parts whole, extract_CB_parts: the first two only)
     double cb_find = 0, cb_extract = 0, cb_repack = 0, cb_route = 0;
     // the entries requested (each call's blocks, every rank of the front
     // passes the same ones), the blocks, and the part of them a compressed
@@ -187,6 +188,16 @@ namespace strumpack {
     BLACSGrid blacs_grid_;     // 2D processor grid
 
     virtual long long node_factor_nonzeros() const override;
+
+    // extract_2d's two routes, after the blocks' grids (bgrid) are known
+    void extract_2d_whole(const SpMat_t& A, const VecVec_t& I,
+                          const VecVec_t& J, std::vector<DistMW_t>& B,
+                          const std::vector<int>& bgrid,
+                          bool skip_sparse) const;
+    void extract_2d_tiles(const SpMat_t& A, const VecVec_t& I,
+                          const VecVec_t& J, std::vector<DistMW_t>& B,
+                          const std::vector<int>& bgrid, std::size_t ssize,
+                          bool skip_sparse) const;
 
     using F_t::lchild_;
     using F_t::rchild_;

@@ -1040,6 +1040,42 @@ namespace strumpack {
   }
 
   template<typename scalar_t,typename integer_t> void
+  FrontHODLR<scalar_t,integer_t>::extract_CB_parts
+  (const VecVec_t& I, const VecVec_t& J, const std::vector<int>&,
+   std::vector<DenseM_t>& B) const {
+    B.clear();
+    B.resize(I.size());
+    if (!dim_upd()) return;
+    TIMER_TIME(TaskType::HSS_EXTRACT_SCHUR, 3, t_ex_schur);
+    // (one rank: every part lands here)
+    std::vector<std::size_t> of;
+    VecVec_t lI, lJ;
+    for (std::size_t b=0; b<I.size(); b++) {
+      std::vector<std::size_t> li, lj, oi, oj;
+      this->find_upd_indices(I[b], li, oi);
+      if (li.empty()) continue;
+      this->find_upd_indices(J[b], lj, oj);
+      if (lj.empty()) continue;
+#if defined(STRUMPACK_PERMUTE_CB)
+      if (CB_perm_.size() == std::size_t(dim_upd())) {
+        for (auto& i : li) i = CB_perm_[i];
+        for (auto& j : lj) j = CB_perm_[j];
+      }
+#endif
+      of.push_back(b);
+      lI.push_back(std::move(li));
+      lJ.push_back(std::move(lj));
+    }
+    if (of.empty()) return;
+    std::vector<DenseM_t> Bloc(of.size());
+    for (std::size_t q=0; q<of.size(); q++)
+      Bloc[q] = DenseM_t(lI[q].size(), lJ[q].size());
+    CB_extract(lI, lJ, Bloc);
+    for (std::size_t q=0; q<of.size(); q++)
+      B[of[q]] = std::move(Bloc[q]);
+  }
+
+  template<typename scalar_t,typename integer_t> void
   FrontHODLR<scalar_t,integer_t>::forward_multifrontal_solve
   (DenseM_t& b, DenseM_t* work, int etree_level, int task_depth) const {
     DenseMW_t bupd(dim_upd(), b.cols(), work[0], 0, 0);

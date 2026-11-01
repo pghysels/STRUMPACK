@@ -77,6 +77,11 @@ namespace strumpack {
                      bool transposed,
                      std::vector<CBSketch>& sketches) const override;
 
+    bool CB_parts() const override { return dim_upd() > 0; }
+    void extract_CB_parts(const VecVec_t& I, const VecVec_t& J,
+                          const std::vector<int>& lands,
+                          std::vector<DenseM_t>& B) const override;
+
   protected:
     // the contribution block, served out of the partial factorization
     void CB_mult(Trans op, const DistM_t& R, DistM_t& S) const override;

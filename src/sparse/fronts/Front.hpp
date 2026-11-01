@@ -431,6 +431,20 @@ namespace strumpack {
                      std::vector<DistM_t>& Bdist,
                      std::vector<DenseM_t>& Bseq) const;
 
+    // As a child of a distributed front whose blocks each lie whole on one
+    // rank (FrontMPI::extract_2d): this front's part of block k, at the
+    // update set's indices of I[k] and J[k] (find_upd_indices, both
+    // nonempty), whole on this front's rank lands[k], B[k] there (empty on
+    // the other ranks and for the other blocks), the rest of the block
+    // neither formed nor sent.  Collective over this front's ranks.  Only
+    // fronts with CB_parts(), which holds on every rank storing this front.
+    virtual bool CB_parts() const { return false; }
+    virtual void
+    extract_CB_parts(const std::vector<std::vector<std::size_t>>& I,
+                     const std::vector<std::vector<std::size_t>>& J,
+                     const std::vector<int>& lands,
+                     std::vector<DenseM_t>& B) const {}
+
     virtual BLACSGrid* grid() { return nullptr; }
     virtual const BLACSGrid* grid() const { return nullptr; }
 #endif

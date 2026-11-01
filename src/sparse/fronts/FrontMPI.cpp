@@ -64,14 +64,10 @@ namespace strumpack {
       into += now - t_xp;
       t_xp = now;
     };
-    int rank = Comm().rank(), nprocs = P();
-    std::vector<DistM_t> Bl, Br;
-    std::vector<DenseM_t> Blseq, Brseq;
-    if (visit(lchild_)) lchild_->get_submatrix_2d(I, J, Bl, Blseq);
-    if (visit(rchild_)) rchild_->get_submatrix_2d(I, J, Br, Brseq);
-    xlap(xp.children);
-    std::vector<int> bgrid(3*I.size(), -1);
-    for (std::size_t i=0; i<I.size(); i++)
+    const int rank = Comm().rank();
+    const std::size_t nB = I.size();
+    std::vector<int> bgrid(3*nB, -1);
+    for (std::size_t i=0; i<nB; i++)
       if (B[i].grid() && B[i].prow() == 0 && B[i].pcol() == 0) {
         bgrid[3*i] = rank;
         bgrid[3*i+1] = B[i].nprows();
@@ -79,12 +75,181 @@ namespace strumpack {
       }
     Comm().all_reduce(bgrid.data(), bgrid.size(), MPI_MAX);
     xlap(xp.allreduce);
-    std::vector<std::vector<scalar_t>> sbuf(nprocs);
     std::size_t ssize = 0;
-    for (std::size_t i=0; i<I.size(); i++)
+    for (std::size_t i=0; i<nB; i++)
       ssize += I[i].size() * J[i].size();
     xp.entries += ssize;
-    xp.blocks += I.size();
+    xp.blocks += nB;
+    bool whole = true;
+    for (std::size_t i=0; i<nB; i++)
+      whole = whole && bgrid[3*i] >= 0 &&
+        bgrid[3*i+1] == 1 && bgrid[3*i+2] == 1;
+    if (whole) extract_2d_whole(A, I, J, B, bgrid, skip_sparse);
+    else extract_2d_tiles(A, I, J, B, bgrid, ssize, skip_sparse);
+  }
+
+  // Every block whole on one rank, its owner (as ButterflyPACK's are): the
+  // pieces go straight there.  A child with CB_parts() computes its part of
+  // block i onto the owner when the owner is one of its ranks, else onto its
+  // rank (owner - first) mod P, which sends it on; the sparse matrix's part
+  // goes as its nonzeros; other children send their tiles, as
+  // extract_2d_tiles does.  B[i] = sparse + left + right, as there.
+  template<typename scalar_t,typename integer_t> void
+  FrontMPI<scalar_t,integer_t>::extract_2d_whole
+  (const SpMat_t& A, const VecVec_t& I, const VecVec_t& J,
+   std::vector<DistMW_t>& B, const std::vector<int>& bgrid,
+   bool skip_sparse) const {
+    auto& xp = extract2d_profile();
+    double t_xp = MPI_Wtime();
+    auto xlap = [&](double& into) {
+      const double now = MPI_Wtime();
+      into += now - t_xp;
+      t_xp = now;
+    };
+    const int rank = Comm().rank(), nprocs = P();
+    const std::size_t nB = I.size();
+    const F_t* chs[2] = {lchild_.get(), rchild_.get()};
+    bool parts[2];
+    std::vector<int> lands[2];
+    std::vector<DenseM_t> Bp[2], Bs[2];
+    std::vector<DistM_t> Bd[2];
+    for (int s=0; s<2; s++) {
+      const auto ch = chs[s];
+      parts[s] = ch && ch->CB_parts();
+      if (parts[s]) {
+        const int m = master(ch), Pc = ch->P();
+        lands[s].resize(nB);
+        for (std::size_t i=0; i<nB; i++)
+          lands[s][i] = ((bgrid[3*i] - m) % Pc + Pc) % Pc;
+      }
+      if (!visit(ch)) continue;
+      if (parts[s]) ch->extract_CB_parts(I, J, lands[s], Bp[s]);
+      else ch->get_submatrix_2d(I, J, Bd[s], Bs[s]);
+    }
+    xlap(xp.children);
+    std::vector<std::vector<Triplet<scalar_t,int>>> nz(skip_sparse ? 0 : nB);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (std::size_t i=0; i<nz.size(); i++)
+      A.extract_separator_2d_nonzeros
+        (this->sep_end_, I[i], J[i], grid(), nz[i]);
+    xlap(xp.sparse);
+    // the values each owner gets, the sparse part's first
+    std::vector<std::size_t> cnt(nprocs, 0);
+    for (std::size_t i=0; i<nB; i++) {
+      const int o = bgrid[3*i];
+      if (!skip_sparse) cnt[o] += nz[i].size();
+      for (int s=0; s<2; s++) {
+        if (!visit(chs[s])) continue;
+        if (parts[s]) {
+          if (o != rank) cnt[o] += Bp[s][i].rows() * Bp[s][i].cols();
+        } else if (chs[s]->isMPI()) {
+          if (Bd[s][i].active())
+            cnt[o] += std::size_t(Bd[s][i].lrows()) * Bd[s][i].lcols();
+        } else cnt[o] += Bs[s][i].rows() * Bs[s][i].cols();
+      }
+    }
+    std::vector<std::vector<scalar_t>> sbuf(nprocs);
+    for (int p=0; p<nprocs; p++) sbuf[p].reserve(cnt[p]);
+    // the sparse part's positions: (block, count, rows and columns), -1
+    // ended
+    std::vector<std::vector<int>> sidx(skip_sparse ? 0 : nprocs);
+    for (std::size_t i=0; i<nz.size(); i++) {
+      if (nz[i].empty()) continue;
+      const int o = bgrid[3*i];
+      auto& si = sidx[o];
+      si.push_back(int(i));
+      si.push_back(int(nz[i].size()));
+      for (const auto& t : nz[i]) {
+        si.push_back(t.r);
+        si.push_back(t.c);
+      }
+      for (const auto& t : nz[i]) sbuf[o].push_back(t.v);
+    }
+    for (auto& si : sidx) si.push_back(-1);
+    // then the children's, block by block (an owner's own part stays)
+    for (std::size_t i=0; i<nB; i++) {
+      const int o = bgrid[3*i];
+      for (int s=0; s<2; s++) {
+        if (!visit(chs[s])) continue;
+        if (parts[s]) {
+          const auto& F = Bp[s][i];
+          if (o == rank) continue;
+          for (std::size_t c=0; c<F.cols(); c++)
+            for (std::size_t r=0; r<F.rows(); r++)
+              sbuf[o].push_back(F(r, c));
+        } else if (chs[s]->isMPI())
+          subgrid_copy_to_buffers(Bd[s][i], B[i], o, 1, 1, sbuf);
+        else subproc_copy_to_buffers(Bs[s][i], B[i], o, 1, 1, sbuf);
+      }
+    }
+    std::vector<int> ridx;
+    std::vector<int*> pidx;
+    std::vector<scalar_t,NoInit<scalar_t>> rbuf;
+    std::vector<scalar_t*> pbuf;
+    xlap(xp.pack);
+    {
+      TIMER_TIME(TaskType::EXTRACT_2D_A2A, 1, t_a2a);
+      if (!skip_sparse) Comm().all_to_all_v(sidx, ridx, pidx);
+      Comm().all_to_all_v(sbuf, rbuf, pbuf);
+    }
+    xlap(xp.a2a);
+    for (std::size_t i=0; i<nB; i++)
+      if (B[i].active()) B[i].zero();
+    if (!skip_sparse)
+      for (int p=0; p<nprocs; p++)
+        for (const int* ip=pidx[p]; *ip>=0; ip+=2+2*ip[1]) {
+          auto& Bi = B[ip[0]];
+          for (int t=0; t<ip[1]; t++)
+            Bi(ip[2+2*t], ip[3+2*t]) += *pbuf[p]++;
+        }
+    std::vector<std::size_t> li, oi, lj, oj;
+    for (std::size_t i=0; i<nB; i++) {
+      auto& Bi = B[i];
+      if (!Bi.active()) continue;
+      for (int s=0; s<2; s++) {
+        const auto ch = chs[s];
+        if (!ch) continue;
+        if (!parts[s]) {
+          subgrid_add_from_buffers(ch->grid(), master(ch), Bi, pbuf);
+          continue;
+        }
+        // (find_upd_indices appends)
+        li.clear(); oi.clear(); lj.clear(); oj.clear();
+        ch->find_upd_indices(I[i], li, oi);
+        if (oi.empty()) continue;
+        ch->find_upd_indices(J[i], lj, oj);
+        if (oj.empty()) continue;
+        const int q = master(ch) + lands[s][i];
+        const scalar_t* v = (q == rank) ? Bp[s][i].data() : pbuf[q];
+        for (auto c : oj)
+          for (auto r : oi) Bi(r, c) += *v++;
+        if (q != rank) pbuf[q] += oi.size() * oj.size();
+      }
+    }
+    xlap(xp.unpack);
+  }
+
+  // Blocks over 2D grids: each piece in the tiles of its grid, sent on to
+  // the tiles of B's.
+  template<typename scalar_t,typename integer_t> void
+  FrontMPI<scalar_t,integer_t>::extract_2d_tiles
+  (const SpMat_t& A, const VecVec_t& I, const VecVec_t& J,
+   std::vector<DistMW_t>& B, const std::vector<int>& bgrid,
+   std::size_t ssize, bool skip_sparse) const {
+    auto& xp = extract2d_profile();
+    double t_xp = MPI_Wtime();
+    auto xlap = [&](double& into) {
+      const double now = MPI_Wtime();
+      into += now - t_xp;
+      t_xp = now;
+    };
+    const int nprocs = P();
+    std::vector<DistM_t> Bl, Br;
+    std::vector<DenseM_t> Blseq, Brseq;
+    if (visit(lchild_)) lchild_->get_submatrix_2d(I, J, Bl, Blseq);
+    if (visit(rchild_)) rchild_->get_submatrix_2d(I, J, Br, Brseq);
+    xlap(xp.children);
+    std::vector<std::vector<scalar_t>> sbuf(nprocs);
     for (int p=0; p<nprocs; p++)
       sbuf[p].reserve(std::round(1.2*float(ssize)/nprocs));
     bool vl = visit(lchild_), vr = visit(rchild_);

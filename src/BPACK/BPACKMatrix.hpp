@@ -578,6 +578,14 @@ namespace strumpack {
       void extract_elements(const VecVec_t& I, const VecVec_t& J,
                             std::vector<DenseM_t>& B);
       /**
+       * An H2's blocks A(I[k], J[k]), each whole on rank owner[k] (B[k],
+       * empty on the other ranks), never spread over a grid.  Collective,
+       * every rank passing the same request.
+       */
+      void extract_elements_owned(const VecVec_t& I, const VecVec_t& J,
+                                  const std::vector<int>& owner,
+                                  std::vector<DenseM_t>& B);
+      /**
        * An H2's sketched blocks, each whole on rank owner[k]: Y[k] =
        * W[k] A(I[k], J[k]), or with transposed W[k] A(J[k], I[k])^T, d x
        * J[k].size() (W[k] over I[k]; empty on the other ranks).  A partial

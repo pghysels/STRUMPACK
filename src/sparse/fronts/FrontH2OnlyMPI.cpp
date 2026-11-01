@@ -231,6 +231,64 @@ namespace strumpack {
     return true;
   }
 
+  template<typename scalar_t,typename integer_t> void
+  FrontH2OnlyMPI<scalar_t,integer_t>::extract_CB_parts
+  (const VecVec_t& I, const VecVec_t& J, const std::vector<int>& lands,
+   std::vector<DenseM_t>& B) const {
+    B.clear();
+    B.resize(I.size());
+    if (Comm().is_null() || !dim_upd()) return;
+    auto& xp = extract2d_profile();
+    double t_xp = MPI_Wtime();
+    auto xlap = [&](double& into) {
+      const double now = MPI_Wtime();
+      into += now - t_xp;
+      t_xp = now;
+    };
+    // the blocks meeting the update set, in it
+    std::vector<std::size_t> of;
+    VecVec_t lI, lJ;
+    std::vector<int> owner;
+    for (std::size_t k=0; k<I.size(); k++) {
+      std::vector<std::size_t> li, lj, oi, oj;
+      this->find_upd_indices(I[k], li, oi);
+      if (li.empty()) continue;
+      this->find_upd_indices(J[k], lj, oj);
+      if (lj.empty()) continue;
+#if defined(STRUMPACK_PERMUTE_CB)
+      if (this->CB_perm_.size() == std::size_t(dim_upd())) {
+        for (auto& i : li) i = this->CB_perm_[i];
+        for (auto& j : lj) j = this->CB_perm_[j];
+      }
+#endif
+      xp.cb_entries += double(li.size()) * lj.size();
+      of.push_back(k);
+      owner.push_back(lands[k]);
+      lI.push_back(std::move(li));
+      lJ.push_back(std::move(lj));
+    }
+    xlap(xp.cb_find);
+    if (of.empty()) return;
+    const int rank = Comm().rank();
+    std::vector<DenseM_t> Y;
+    if (!H_ || !H_->partial()) {
+      Y.resize(of.size());
+      for (std::size_t q=0; q<of.size(); q++)
+        if (owner[q] == rank) {
+          Y[q] = DenseM_t(lI[q].size(), lJ[q].size());
+          Y[q].zero();
+        }
+    } else {
+      TIMER_TIME(TaskType::EXTRACT_ELEMS, 2, t_a2a);
+      // each part summed straight onto its rank: ButterflyPACK's own 1x1
+      // layout, no spread over this front's grid
+      H_->extract_elements_owned(lI, lJ, owner, Y);
+    }
+    for (std::size_t q=0; q<of.size(); q++)
+      if (owner[q] == rank) B[of[q]] = std::move(Y[q]);
+    xlap(xp.cb_extract);
+  }
+
   template<typename scalar_t,typename integer_t> DistributedMatrix<scalar_t>
   FrontH2OnlyMPI<scalar_t,integer_t>::get_dense_CB() const {
     const int dupd = dim_upd();
