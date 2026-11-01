@@ -37,6 +37,9 @@ namespace strumpack {
       if (er != ReturnCode::SUCCESS) err_code = er;
     }
     if (!this->dim_blk()) return err_code;
+    TaskTimer t("");
+    t.start();
+    double t_entries = 0.;
     const int dsep = this->dim_sep(), dupd = this->dim_upd();
     const int n = dsep + dupd;
 
@@ -70,7 +73,9 @@ namespace strumpack {
                      bpack::ExtractionMeta&) {
       for (auto& Ik : I) for (auto& i : Ik) i = front_to_global(i);
       for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
+      const double t0 = t.elapsed();
       this->element_extraction(A, I, J, B, task_depth);
+      t_entries += t.elapsed() - t0;
     };
     H_->compress(Aelem);
     H_->factor();
@@ -82,6 +87,22 @@ namespace strumpack {
     STRUMPACK_ADD_MEMORY((H_->get_stat("Mem_Fill") +
                           H_->get_stat("Mem_Factor")) * 1.e6);
 #endif
+    if (opts.print_compressed_front_stats()) {
+      // as FrontH2OnlyMPI prints, with the share of the entries' callback
+      auto time = t.elapsed();
+      const float perbyte = 1.0e6 / sizeof(scalar_t);
+      float nnz[2] = {float(H_->get_stat("Mem_Fill") * perbyte),
+                      float(H_->get_stat("Mem_Factor") * perbyte)};
+      std::ostringstream os;
+      os << "#   - H2Only front: Nsep= " << dsep << " , Nupd= " << dupd
+         << " level= " << etree_level
+         << "\n#        nnz(H2)= " << nnz[0] << " , nnz(factor)= " << nnz[1]
+         << " , rank= " << H_->get_stat("Rank_max") << " , "
+         << (float(nnz[0]+nnz[1]) / (float(n)*n) * 100.)
+         << " %compression, time= " << time << " sec (entries "
+         << t_entries << " sec)" << std::endl;
+      std::cout << os.str();
+    }
 
     if (lchild_) lchild_->release_work_memory();
     if (rchild_) rchild_->release_work_memory();
