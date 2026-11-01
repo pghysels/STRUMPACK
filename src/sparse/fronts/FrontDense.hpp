@@ -113,6 +113,7 @@ namespace strumpack {
     (const std::vector<std::vector<std::size_t>>& I,
      const std::vector<std::vector<std::size_t>>& J,
      std::vector<DenseMW_t>& Bseq, int task_depth) const override;
+    const DenseM_t* host_CB() const override { return &F22_; }
 
     void delete_factors() override;
 

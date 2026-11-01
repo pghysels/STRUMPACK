@@ -76,6 +76,8 @@ namespace strumpack {
     (const std::vector<std::vector<std::size_t>>& I,
      const std::vector<std::vector<std::size_t>>& J,
      std::vector<DenseMW_t>& Bseq, int task_depth) const override;
+    // (as the extraction reads it: the subtree root's F22, on the host)
+    const DenseM_t* host_CB() const override { return &F22_; }
     void sample_CB(const Opts_t& opts, const DenseM_t& R,
                    DenseM_t& Sr, DenseM_t& Sc, F_t* pa, int task_depth)
       override;

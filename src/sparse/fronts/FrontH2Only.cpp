@@ -291,9 +291,12 @@ namespace strumpack {
       // the others by their contribution blocks' values, on the rows and
       // columns in their update set only (of the side W is over, those W
       // has entries on): oR/oC their positions in the block, gR/gC their
-      // indices; a batch of blocks at a time, up to 2^25 entries
+      // indices, or with the child's CB on the host their positions in it
+      // (read there in place); else a batch of blocks at a time, up to 2^25
+      // entries
       std::vector<std::vector<std::size_t>> oR(nk), oC(nk), gR(nk), gC(nk);
       const auto& cu = ch->upd();
+      const DenseM_t* CB = ch->host_CB();
 #pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
       for (std::size_t k=0; k<nk; k++) {
         std::vector<std::size_t> lR, lC, o;
@@ -302,7 +305,7 @@ namespace strumpack {
         for (std::size_t q=0; q<lR.size(); q++)
           if (transposed || st[o[q]] < st[o[q]+1]) {
             oR[k].push_back(o[q]);
-            gR[k].push_back(cu[lR[q]]);
+            gR[k].push_back(CB ? lR[q] : cu[lR[q]]);
           }
         if (oR[k].empty()) continue;
         o.clear();
@@ -310,12 +313,38 @@ namespace strumpack {
         for (std::size_t q=0; q<lC.size(); q++)
           if (!transposed || st[o[q]] < st[o[q]+1]) {
             oC[k].push_back(o[q]);
-            gC[k].push_back(cu[lC[q]]);
+            gC[k].push_back(CB ? lC[q] : cu[lC[q]]);
           }
         if (oC[k].empty()) oR[k].clear();
       }
       std::vector<std::size_t> hit;
       for (std::size_t k=0; k<nk; k++) if (!oR[k].empty()) hit.push_back(k);
+      if (CB) {
+        // a range of a block's sketch columns a thread (as below)
+        std::vector<std::array<std::size_t,3>> items;
+        for (auto k : hit) {
+          const std::size_t nq = transposed ? oR[k].size() : oC[k].size(),
+            w = std::max(std::size_t(1),
+                         (std::size_t(1) << 16) /
+                         (transposed ? oC[k].size() : oR[k].size()));
+          for (std::size_t a=0; a<nq; a+=w)
+            items.push_back({k, a, std::min(nq, a+w)});
+        }
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+        for (std::size_t t=0; t<items.size(); t++) {
+          const auto k = items[t][0], a0 = items[t][1], a1 = items[t][2];
+          const auto &rp = oR[k], &cp = oC[k], &lr = gR[k], &lc = gC[k];
+          sketch(k, [&](const auto& add) {
+            const std::size_t c0 = transposed ? 0 : a0,
+              c1 = transposed ? cp.size() : a1,
+              r0 = transposed ? a0 : 0, r1 = transposed ? a1 : rp.size();
+            for (std::size_t c=c0; c<c1; c++)
+              for (std::size_t r=r0; r<r1; r++)
+                add(rp[r], cp[c], (*CB)(lr[r], lc[c]));
+          });
+        }
+        continue;
+      }
       // (the batches' blocks in one buffer, kept over the batches: a new
       // one a batch faulted its pages in again)
       std::unique_ptr<scalar_t[]> buf;

@@ -261,6 +261,10 @@ namespace strumpack {
     extract_CB_sub_matrix_blocks(const std::vector<std::vector<std::size_t>>& I,
                                  const std::vector<std::vector<std::size_t>>& J,
                                  std::vector<DenseMW_t>& Bseq, int task_depth) const;
+    // the contribution block as a dense matrix on the host, its rows and
+    // columns in the order of upd(), for a parent to read in place; null
+    // when the front holds it otherwise
+    virtual const DenseM_t* host_CB() const { return nullptr; }
 
     void extend_add_b(DenseM_t& b, DenseM_t& bupd,
                       const DenseM_t& CB, const F_t* pa) const;
