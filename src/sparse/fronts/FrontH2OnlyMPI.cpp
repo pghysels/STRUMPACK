@@ -245,27 +245,33 @@ namespace strumpack {
       into += now - t_xp;
       t_xp = now;
     };
-    // the blocks meeting the update set, in it
+    // the blocks meeting the update set, in it (a thread a block, then
+    // those in order)
+    const std::size_t nk = I.size();
+    VecVec_t li(nk), lj(nk);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t k=0; k<nk; k++) {
+      std::vector<std::size_t> oi, oj;
+      this->find_upd_indices(I[k], li[k], oi);
+      if (li[k].empty()) continue;
+      this->find_upd_indices(J[k], lj[k], oj);
+#if defined(STRUMPACK_PERMUTE_CB)
+      if (this->CB_perm_.size() == std::size_t(dim_upd())) {
+        for (auto& i : li[k]) i = this->CB_perm_[i];
+        for (auto& j : lj[k]) j = this->CB_perm_[j];
+      }
+#endif
+    }
     std::vector<std::size_t> of;
     VecVec_t lI, lJ;
     std::vector<int> owner;
-    for (std::size_t k=0; k<I.size(); k++) {
-      std::vector<std::size_t> li, lj, oi, oj;
-      this->find_upd_indices(I[k], li, oi);
-      if (li.empty()) continue;
-      this->find_upd_indices(J[k], lj, oj);
-      if (lj.empty()) continue;
-#if defined(STRUMPACK_PERMUTE_CB)
-      if (this->CB_perm_.size() == std::size_t(dim_upd())) {
-        for (auto& i : li) i = this->CB_perm_[i];
-        for (auto& j : lj) j = this->CB_perm_[j];
-      }
-#endif
-      xp.cb_entries += double(li.size()) * lj.size();
+    for (std::size_t k=0; k<nk; k++) {
+      if (li[k].empty() || lj[k].empty()) continue;
+      xp.cb_entries += double(li[k].size()) * lj[k].size();
       of.push_back(k);
       owner.push_back(lands[k]);
-      lI.push_back(std::move(li));
-      lJ.push_back(std::move(lj));
+      lI.push_back(std::move(li[k]));
+      lJ.push_back(std::move(lj[k]));
     }
     xlap(xp.cb_find);
     if (of.empty()) return;

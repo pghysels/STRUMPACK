@@ -61,30 +61,37 @@ namespace strumpack {
    std::vector<std::vector<std::size_t>>& lO,
    std::vector<std::vector<std::size_t>>& oO,
    std::vector<bpack::SketchOmega>& w) {
-    for (std::size_t k=0; k<I.size(); k++) {
+    // a thread a request (one when called from a parallel region), then
+    // the ones that meet the update set in order
+    const std::size_t nk = I.size();
+    std::vector<std::vector<std::size_t>> li(nk), lj(nk), oj(nk);
+    std::vector<bpack::SketchOmega> wk(nk);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t k=0; k<nk; k++) {
       if (!W[k].d) continue;
-      std::vector<std::size_t> li, lj, oi, oj;
-      f.find_upd_indices(I[k], li, oi);
-      if (li.empty()) continue;
-      f.find_upd_indices(J[k], lj, oj);
-      if (lj.empty()) continue;
+      std::vector<std::size_t> oi;
+      f.find_upd_indices(I[k], li[k], oi);
+      if (li[k].empty()) continue;
+      f.find_upd_indices(J[k], lj[k], oj[k]);
+      if (lj[k].empty()) continue;
       std::vector<int> at(I[k].size(), -1);
       for (std::size_t t=0; t<oi.size(); t++) at[oi[t]] = t;
-      bpack::SketchOmega wk;
-      wk.d = W[k].d;
+      wk[k].d = W[k].d;
       for (std::size_t e=0; e<W[k].row.size(); e++) {
         const int t = at[W[k].row[e]];
         if (t < 0) continue;
-        wk.row.push_back(t);
-        wk.dest.push_back(W[k].dest[e]);
-        wk.val.push_back(W[k].val[e]);
+        wk[k].row.push_back(t);
+        wk[k].dest.push_back(W[k].dest[e]);
+        wk[k].val.push_back(W[k].val[e]);
       }
-      if (wk.row.empty()) continue;
+    }
+    for (std::size_t k=0; k<nk; k++) {
+      if (wk[k].row.empty() || lj[k].empty()) continue;
       of.push_back(k);
-      lW.push_back(std::move(li));
-      lO.push_back(std::move(lj));
-      oO.push_back(std::move(oj));
-      w.push_back(std::move(wk));
+      lW.push_back(std::move(li[k]));
+      lO.push_back(std::move(lj[k]));
+      oO.push_back(std::move(oj[k]));
+      w.push_back(std::move(wk[k]));
     }
   }
 

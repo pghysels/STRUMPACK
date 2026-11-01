@@ -105,6 +105,14 @@ namespace strumpack {
     extract_CB_sub_matrix(const std::vector<std::size_t>& I,
                           const std::vector<std::size_t>& J,
                           DenseM_t& B, int task_depth) const override;
+    void extract_CB_sub_matrix_blocks
+    (const std::vector<std::vector<std::size_t>>& I,
+     const std::vector<std::vector<std::size_t>>& J,
+     std::vector<DenseM_t>& Bseq, int task_depth) const override;
+    void extract_CB_sub_matrix_blocks
+    (const std::vector<std::vector<std::size_t>>& I,
+     const std::vector<std::vector<std::size_t>>& J,
+     std::vector<DenseMW_t>& Bseq, int task_depth) const override;
 
     void delete_factors() override;
 
@@ -137,6 +145,14 @@ namespace strumpack {
                                  const std::vector<std::size_t>& I,
                                  const std::vector<std::size_t>& J,
                                  DenseM_t& B);
+    // dense_CB_extract of the blocks I[k] x J[k] into *B[k], a thread a
+    // block (one thread when called from a parallel region, such as one of
+    // ButterflyPACK's)
+    static void dense_CB_extract_blocks
+    (const F_t& f, const DenseM_t& CB,
+     const std::vector<std::vector<std::size_t>>& I,
+     const std::vector<std::vector<std::size_t>>& J,
+     const std::vector<DenseM_t*>& B);
     static void dense_CB_sample(const F_t& f, const DenseM_t& CB,
                                 const DenseM_t& R, DenseM_t& Sr,
                                 DenseM_t& Sc, const F_t* pa, int task_depth);

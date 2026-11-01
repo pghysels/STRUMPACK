@@ -5,6 +5,8 @@
 #include "FrontH2Only.hpp"
 #include "BPACK/BPACKWrapper.hpp"
 
+#include <array>
+
 namespace strumpack {
 
   template<typename scalar_t,typename integer_t>
@@ -67,11 +69,21 @@ namespace strumpack {
     // The front's entries, over its own index space: the sparse matrix's
     // separator part and both children's contribution blocks, which is what
     // FrontHODLR's element_extraction serves once the indices are global.
+    // (The callbacks' loops take the rank's threads; ButterflyPACK calls
+    // them from outside its parallel regions, and they call it back from
+    // outside theirs.)
+    auto to_global = [&](std::vector<std::vector<std::size_t>>& I,
+                         std::vector<std::vector<std::size_t>>& J) {
+#pragma omp parallel for schedule(dynamic, 16) if(!omp_in_parallel())
+      for (std::size_t k=0; k<I.size(); k++) {
+        for (auto& i : I[k]) i = front_to_global(i);
+        for (auto& j : J[k]) j = front_to_global(j);
+      }
+    };
     auto Aelem_seq = [&](std::vector<std::vector<std::size_t>>& I,
                          std::vector<std::vector<std::size_t>>& J,
                          std::vector<DenseMW_t>& B, bpack::ExtractionMeta&) {
-      for (auto& Ik : I) for (auto& i : Ik) i = front_to_global(i);
-      for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
+      to_global(I, J);
       const double t0 = t.elapsed();
       this->element_extraction(A, I, J, B, task_depth);
       t_entries += t.elapsed() - t0;
@@ -100,8 +112,7 @@ namespace strumpack {
       auto Aelem = [&](std::vector<std::vector<std::size_t>>& I,
                        std::vector<std::vector<std::size_t>>& J,
                        std::vector<DistMW_t>& B, bpack::ExtractionMeta&) {
-        for (auto& Ik : I) for (auto& i : Ik) i = front_to_global(i);
-        for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
+        to_global(I, J);
         const double t0 = t.elapsed();
         auto Bl = local(B);
         this->element_extraction(A, I, J, Bl, task_depth);
@@ -112,8 +123,7 @@ namespace strumpack {
                          const std::vector<bpack::SketchOmega>& W,
                          std::vector<DistMW_t>& Y, const std::vector<int>&,
                          bool transposed) {
-        for (auto& Ik : I) for (auto& i : Ik) i = front_to_global(i);
-        for (auto& Jk : J) for (auto& j : Jk) j = front_to_global(j);
+        to_global(I, J);
         const double t0 = t.elapsed();
         auto Yl = local(Y);
         extract_sketch(A, I, J, W, Yl, transposed, task_depth);
@@ -230,6 +240,7 @@ namespace strumpack {
     // wstart[k][p+1])
     std::vector<std::vector<int>> wstart(nk), wdest(nk);
     std::vector<std::vector<double>> wval(nk);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
     for (std::size_t k=0; k<nk; k++) {
       const auto& w = W[k];
       auto& st = wstart[k];
@@ -268,7 +279,7 @@ namespace strumpack {
       auto sc = dynamic_cast<const FrontH2Only<scalar_t,integer_t>*>(ch);
       std::vector<CBSketch<scalar_t>> sks;
       if (sc && sc->CB_sketches(I, J, W, transposed, sks)) {
-#pragma omp parallel for schedule(dynamic, 1)
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
         for (std::size_t q=0; q<sks.size(); q++) {
           const auto& sk = sks[q];
           auto& Yk = Y[sk.k];
@@ -283,7 +294,7 @@ namespace strumpack {
       // indices; a batch of blocks at a time, up to 2^25 entries
       std::vector<std::vector<std::size_t>> oR(nk), oC(nk), gR(nk), gC(nk);
       const auto& cu = ch->upd();
-#pragma omp parallel for schedule(dynamic, 1)
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
       for (std::size_t k=0; k<nk; k++) {
         std::vector<std::size_t> lR, lC, o;
         ch->find_upd_indices(R[k], lR, o);
@@ -305,6 +316,10 @@ namespace strumpack {
       }
       std::vector<std::size_t> hit;
       for (std::size_t k=0; k<nk; k++) if (!oR[k].empty()) hit.push_back(k);
+      // (the batches' blocks in one buffer, kept over the batches: a new
+      // one a batch faulted its pages in again)
+      std::unique_ptr<scalar_t[]> buf;
+      std::size_t cap = 0;
       for (std::size_t h0=0; h0<hit.size();) {
         std::size_t h1 = h0, entries = 0;
         while (h1 < hit.size() &&
@@ -313,25 +328,56 @@ namespace strumpack {
           entries += gR[hit[h1]].size() * gC[hit[h1]].size();
           h1++;
         }
+        if (entries > cap) {
+          buf.reset(new scalar_t[entries]);
+          cap = entries;
+        }
         std::vector<std::vector<std::size_t>> Rb, Cb;
-        std::vector<DenseM_t> Bs;
-        for (std::size_t h=h0; h<h1; h++) {
+        std::vector<DenseMW_t> Bs;
+        Bs.reserve(h1 - h0);
+        for (std::size_t h=h0, off=0; h<h1; h++) {
           const auto k = hit[h];
-          Rb.push_back(gR[k]);
-          Cb.push_back(gC[k]);
-          Bs.emplace_back(gR[k].size(), gC[k].size());
-          Bs.back().zero();
+          const std::size_t m = gR[k].size(), n = gC[k].size();
+          Bs.emplace_back(m, n, buf.get()+off, std::max(std::size_t(1), m));
+          off += m * n;
+          Rb.push_back(std::move(gR[k]));
+          Cb.push_back(std::move(gC[k]));
+        }
+        {
+          const std::size_t piece = std::size_t(1) << 16;
+          const std::size_t npieces = (entries + piece - 1) / piece;
+#pragma omp parallel for schedule(static) if(!omp_in_parallel())
+          for (std::size_t t=0; t<npieces; t++)
+            std::fill(buf.get() + t*piece,
+                      buf.get() + std::min(entries, (t+1)*piece), scalar_t(0));
         }
         ch->extract_CB_sub_matrix_blocks(Rb, Cb, Bs, task_depth);
-#pragma omp parallel for schedule(dynamic, 1)
+        // a range of a block's sketch columns a thread, about 2^16 entries
+        // (the block's columns, or with transposed its rows); a thread a
+        // block waited on the largest
+        std::vector<std::array<std::size_t,3>> items;
         for (std::size_t h=h0; h<h1; h++) {
+          const auto& F = Bs[h-h0];
+          const std::size_t nq = transposed ? F.rows() : F.cols(),
+            w = std::max(std::size_t(1),
+                         (std::size_t(1) << 16) /
+                         std::max(std::size_t(1), transposed ? F.cols() : F.rows()));
+          for (std::size_t a=0; a<nq; a+=w)
+            items.push_back({h, a, std::min(nq, a+w)});
+        }
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+        for (std::size_t t=0; t<items.size(); t++) {
+          const auto h = items[t][0], a0 = items[t][1], a1 = items[t][2];
           const auto k = hit[h];
           const auto& F = Bs[h-h0];
           const auto& rp = oR[k];
           const auto& cp = oC[k];
           sketch(k, [&](const auto& add) {
-            for (std::size_t c=0; c<F.cols(); c++)
-              for (std::size_t r=0; r<F.rows(); r++)
+            const std::size_t c0 = transposed ? 0 : a0,
+              c1 = transposed ? F.cols() : a1,
+              r0 = transposed ? a0 : 0, r1 = transposed ? a1 : F.rows();
+            for (std::size_t c=c0; c<c1; c++)
+              for (std::size_t r=r0; r<r1; r++)
                 add(rp[r], cp[c], F(r, c));
           });
         }
@@ -340,7 +386,7 @@ namespace strumpack {
     }
     // the sparse part by its nonzeros (an ID's rows lie beyond its box's
     // neighbours, so a stencil's block has few)
-#pragma omp parallel for schedule(dynamic, 1)
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
     for (std::size_t k=0; k<nk; k++) {
       std::vector<Triplet<scalar_t,int>> nz;
       A.extract_separator_nonzeros(this->sep_end_, R[k], C[k], nz);

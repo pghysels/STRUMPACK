@@ -27,6 +27,8 @@
  *
  */
 
+#include <array>
+
 #include "FrontDense.hpp"
 #if defined(STRUMPACK_USE_MPI)
 #include "ExtendAdd.hpp"
@@ -334,6 +336,31 @@ namespace strumpack {
   }
 
   template<typename scalar_t,typename integer_t> void
+  FrontDense<scalar_t,integer_t>::extract_CB_sub_matrix_blocks
+  (const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   std::vector<DenseM_t>& Bseq, int task_depth) const {
+    // (as Front's: block i into Bseq[i], new blocks appended)
+    std::vector<DenseM_t*> B(I.size());
+    for (std::size_t i=0; i<I.size(); i++)
+      Bseq.emplace_back(I[i].size(), J[i].size());
+    for (std::size_t i=0; i<I.size(); i++) B[i] = &Bseq[i];
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t i=0; i<I.size(); i++) B[i]->zero();
+    dense_CB_extract_blocks(*this, F22_, I, J, B);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontDense<scalar_t,integer_t>::extract_CB_sub_matrix_blocks
+  (const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   std::vector<DenseMW_t>& Bseq, int task_depth) const {
+    std::vector<DenseM_t*> B(I.size());
+    for (std::size_t i=0; i<I.size(); i++) B[i] = &Bseq[i];
+    dense_CB_extract_blocks(*this, F22_, I, J, B);
+  }
+
+  template<typename scalar_t,typename integer_t> void
   FrontDense<scalar_t,integer_t>::sample_CB
   (const Opts_t& opts, const DenseM_t& R, DenseM_t& Sr,
    DenseM_t& Sc, F_t* pa, int task_depth) {
@@ -384,6 +411,42 @@ namespace strumpack {
       for (std::size_t i=0; i<lI.size(); i++)
         B(oI[i], oJ[j]) += CB(lI[i], lJ[j]);
     STRUMPACK_FLOPS((is_complex<scalar_t>() ? 2 : 1) * lJ.size() * lI.size());
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontDense<scalar_t,integer_t>::dense_CB_extract_blocks
+  (const F_t& f, const DenseM_t& CB,
+   const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   const std::vector<DenseM_t*>& B) {
+    // the blocks' positions in the update set, then a range of a block's
+    // columns a thread, about 2^16 entries (a thread a block waited on the
+    // largest)
+    const std::size_t nk = I.size();
+    std::vector<std::vector<std::size_t>> lI(nk), oI(nk), lJ(nk), oJ(nk);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t k=0; k<nk; k++) {
+      f.find_upd_indices(J[k], lJ[k], oJ[k]);
+      if (!lJ[k].empty()) f.find_upd_indices(I[k], lI[k], oI[k]);
+    }
+    std::vector<std::array<std::size_t,3>> items;
+    for (std::size_t k=0; k<nk; k++) {
+      const std::size_t m = lI[k].size(), n = lJ[k].size();
+      if (!m || !n) continue;
+      const std::size_t w = std::max(std::size_t(1), (std::size_t(1) << 16) / m);
+      for (std::size_t c=0; c<n; c+=w) items.push_back({k, c, std::min(n, c+w)});
+      STRUMPACK_FLOPS((is_complex<scalar_t>() ? 2 : 1) * m * n);
+    }
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t t=0; t<items.size(); t++) {
+      const auto k = items[t][0];
+      auto& Bk = *B[k];
+      const auto& li = lI[k];
+      const auto& oi = oI[k];
+      for (std::size_t j=items[t][1]; j<items[t][2]; j++)
+        for (std::size_t i=0; i<li.size(); i++)
+          Bk(oi[i], oJ[k][j]) += CB(li[i], lJ[k][j]);
+    }
   }
 
   template<typename scalar_t,typename integer_t> void

@@ -459,6 +459,7 @@ namespace strumpack {
         B[k].zero();
     } else {
       TIMER_TIME(TaskType::EXTRACT_SEP_2D, 2, t_ex_sep);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
       for (std::size_t k=0; k<I.size(); k++)
         A.extract_separator(sep_end_, I[k], J[k], B[k], task_depth);
     }
@@ -987,6 +988,9 @@ namespace strumpack {
     auto nB = I.size();
     std::vector<std::vector<std::size_t>> lI(nB), lJ(nB), oI(nB), oJ(nB);
     std::vector<DenseM_t> Bloc(nB);
+    // (the blocks' index and copy loops a thread a block; CB_extract, which
+    // calls ButterflyPACK, from this thread)
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
     for (std::size_t b=0; b<nB; b++) {
       this->find_upd_indices(I[b], lI[b], oI[b]);
       this->find_upd_indices(J[b], lJ[b], oJ[b]);
@@ -999,8 +1003,10 @@ namespace strumpack {
       Bloc[b] = DenseM_t(lI[b].size(), lJ[b].size());
     }
     CB_extract(lI, lJ, Bloc);
-    for (std::size_t b=0; b<nB; b++) {
+    for (std::size_t b=0; b<nB; b++)
       Bseq.emplace_back(I[b].size(), J[b].size());
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t b=0; b<nB; b++) {
       Bseq[b].zero();
       for (std::size_t j=0; j<lJ[b].size(); j++)
         for (std::size_t i=0; i<lI[b].size(); i++)
@@ -1018,6 +1024,9 @@ namespace strumpack {
     auto nB = I.size();
     std::vector<std::vector<std::size_t>> lI(nB), lJ(nB), oI(nB), oJ(nB);
     std::vector<DenseM_t> Bloc(nB);
+    // (the blocks' index and copy loops a thread a block; CB_extract, which
+    // calls ButterflyPACK, from this thread)
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
     for (std::size_t b=0; b<nB; b++) {
       this->find_upd_indices(I[b], lI[b], oI[b]);
       this->find_upd_indices(J[b], lJ[b], oJ[b]);
@@ -1031,6 +1040,7 @@ namespace strumpack {
     for (std::size_t b=0; b<nB; b++)
       Bloc[b] = DenseM_t(lI[b].size(), lJ[b].size());
     CB_extract(lI, lJ, Bloc);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
     for (std::size_t b=0; b<nB; b++) {
       for (std::size_t j=0; j<lJ[b].size(); j++)
         for (std::size_t i=0; i<lI[b].size(); i++)
@@ -1047,24 +1057,30 @@ namespace strumpack {
     B.resize(I.size());
     if (!dim_upd()) return;
     TIMER_TIME(TaskType::HSS_EXTRACT_SCHUR, 3, t_ex_schur);
-    // (one rank: every part lands here)
-    std::vector<std::size_t> of;
-    VecVec_t lI, lJ;
-    for (std::size_t b=0; b<I.size(); b++) {
-      std::vector<std::size_t> li, lj, oi, oj;
-      this->find_upd_indices(I[b], li, oi);
-      if (li.empty()) continue;
-      this->find_upd_indices(J[b], lj, oj);
-      if (lj.empty()) continue;
+    // (one rank: every part lands here; a thread a block, then those
+    // meeting the update set in order)
+    const std::size_t nb = I.size();
+    VecVec_t li(nb), lj(nb);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t b=0; b<nb; b++) {
+      std::vector<std::size_t> oi, oj;
+      this->find_upd_indices(I[b], li[b], oi);
+      if (li[b].empty()) continue;
+      this->find_upd_indices(J[b], lj[b], oj);
 #if defined(STRUMPACK_PERMUTE_CB)
       if (CB_perm_.size() == std::size_t(dim_upd())) {
-        for (auto& i : li) i = CB_perm_[i];
-        for (auto& j : lj) j = CB_perm_[j];
+        for (auto& i : li[b]) i = CB_perm_[i];
+        for (auto& j : lj[b]) j = CB_perm_[j];
       }
 #endif
+    }
+    std::vector<std::size_t> of;
+    VecVec_t lI, lJ;
+    for (std::size_t b=0; b<nb; b++) {
+      if (li[b].empty() || lj[b].empty()) continue;
       of.push_back(b);
-      lI.push_back(std::move(li));
-      lJ.push_back(std::move(lj));
+      lI.push_back(std::move(li[b]));
+      lJ.push_back(std::move(lj[b]));
     }
     if (of.empty()) return;
     std::vector<DenseM_t> Bloc(of.size());

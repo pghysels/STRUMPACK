@@ -202,7 +202,22 @@ namespace strumpack {
           for (int t=0; t<ip[1]; t++)
             Bi(ip[2+2*t], ip[3+2*t]) += *pbuf[p]++;
         }
-    std::vector<std::size_t> li, oi, lj, oj;
+    // the parts' positions in their blocks, a thread a block (the adds
+    // below stay in order: the buffers are read in it)
+    VecVec_t oI[2], oJ[2];
+    for (int s=0; s<2; s++) {
+      if (!chs[s] || !parts[s]) continue;
+      oI[s].resize(nB);
+      oJ[s].resize(nB);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+      for (std::size_t i=0; i<nB; i++) {
+        if (!B[i].active()) continue;
+        std::vector<std::size_t> li, lj;
+        chs[s]->find_upd_indices(I[i], li, oI[s][i]);
+        if (oI[s][i].empty()) continue;
+        chs[s]->find_upd_indices(J[i], lj, oJ[s][i]);
+      }
+    }
     for (std::size_t i=0; i<nB; i++) {
       auto& Bi = B[i];
       if (!Bi.active()) continue;
@@ -213,12 +228,9 @@ namespace strumpack {
           subgrid_add_from_buffers(ch->grid(), master(ch), Bi, pbuf);
           continue;
         }
-        // (find_upd_indices appends)
-        li.clear(); oi.clear(); lj.clear(); oj.clear();
-        ch->find_upd_indices(I[i], li, oi);
-        if (oi.empty()) continue;
-        ch->find_upd_indices(J[i], lj, oj);
-        if (oj.empty()) continue;
+        const auto& oi = oI[s][i];
+        const auto& oj = oJ[s][i];
+        if (oi.empty() || oj.empty()) continue;
         const int q = master(ch) + lands[s][i];
         const scalar_t* v = (q == rank) ? Bp[s][i].data() : pbuf[q];
         for (auto c : oj)

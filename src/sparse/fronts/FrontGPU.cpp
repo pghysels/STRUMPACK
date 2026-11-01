@@ -286,6 +286,33 @@ namespace strumpack {
   }
 
   template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::extract_CB_sub_matrix_blocks
+  (const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   std::vector<DenseM_t>& Bseq, int task_depth) const {
+    // (as Front's: block i into Bseq[i], new blocks appended)
+    std::vector<DenseM_t*> B(I.size());
+    for (std::size_t i=0; i<I.size(); i++)
+      Bseq.emplace_back(I[i].size(), J[i].size());
+    for (std::size_t i=0; i<I.size(); i++) B[i] = &Bseq[i];
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t i=0; i<I.size(); i++) B[i]->zero();
+    FrontDense<scalar_t,integer_t>::dense_CB_extract_blocks
+      (*this, F22_, I, J, B);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::extract_CB_sub_matrix_blocks
+  (const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   std::vector<DenseMW_t>& Bseq, int task_depth) const {
+    std::vector<DenseM_t*> B(I.size());
+    for (std::size_t i=0; i<I.size(); i++) B[i] = &Bseq[i];
+    FrontDense<scalar_t,integer_t>::dense_CB_extract_blocks
+      (*this, F22_, I, J, B);
+  }
+
+  template<typename scalar_t,typename integer_t> void
   FrontGPU<scalar_t,integer_t>::sample_CB
   (const Opts_t& opts, const DenseM_t& R, DenseM_t& Sr,
    DenseM_t& Sc, F_t* pa, int task_depth) {
