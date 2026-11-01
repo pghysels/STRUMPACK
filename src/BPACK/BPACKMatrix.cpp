@@ -1180,6 +1180,19 @@ namespace strumpack {
         pmaps[P+p] = 1;        // ... by one column
         pmaps[2*P+p] = p;      // held by rank p
       }
+      {
+        std::size_t nr = 0, nc = 0, ne = 0;
+        for (int k=0; k<ns; k++) {
+          nr += I[k].size();
+          nc += J[k].size();
+          ne += W[k].row.size();
+        }
+        allrows.reserve(nr);
+        allcols.reserve(nc);
+        orow.reserve(ne);
+        odest.reserve(ne);
+        oval.reserve(ne);
+      }
       for (int k=0; k<ns; k++) {
         rowidx[k] = I[k].size();
         colidx[k] = J[k].size();
