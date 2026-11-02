@@ -67,6 +67,50 @@ namespace strumpack {
     template<typename T> void
     extract_rhs(int, int, unsigned int, AssembleData<T>*, AssembleData<T>*);
 
+#if defined(STRUMPACK_USE_CUDA)
+  } // end namespace gpu
+} // end namespace strumpack
+#include <cuda_runtime.h>
+namespace strumpack {
+  namespace gpu {
+    /**
+     * A contribution block CB (ld columns apart) left on the device for
+     * an H2 parent, read there (FrontGPU::sketch_device_CB,
+     * FrontGPU::extract_CB_sub_matrix_blocks).
+     *
+     * cb_sketch: item q's output (d x ny, column major, at out + off) is
+     * out(j, y) = sum_e wval[e] CB(widx[witem[e]], yidx[y]), e from
+     * wptr[j] to wptr[j+1] (W's entries by their row j of the sketch),
+     * or with transposed CB(yidx[y], widx[witem[e]]).  A task is a
+     * range y0 to y1 of an item's columns.
+     */
+    struct CBSketchItem {
+      int d, ny;
+      const int *yidx, *widx, *wptr, *witem;
+      const double* wval;
+      std::size_t off;
+    };
+    struct CBSketchTask { int item, y0, y1; };
+    template<typename T> void
+    cb_sketch(const T* CB, std::size_t ld, bool transposed,
+              const CBSketchItem* items, const CBSketchTask* tasks,
+              int ntasks, T* out, cudaStream_t stream);
+    /**
+     * cb_gather: item q's output (m x n at out + off) is CB(ri[i],
+     * cj[j]); a task is a range j0 to j1 of an item's columns.
+     */
+    struct CBGatherItem {
+      int m;
+      const int *ri, *cj;
+      std::size_t off;
+    };
+    struct CBGatherTask { int item, j0, j1; };
+    template<typename T> void
+    cb_gather(const T* CB, std::size_t ld, const CBGatherItem* items,
+              const CBGatherTask* tasks, int ntasks, T* out,
+              cudaStream_t stream);
+#endif
+
   } // end namespace gpu
 } // end namespace strumpack
 

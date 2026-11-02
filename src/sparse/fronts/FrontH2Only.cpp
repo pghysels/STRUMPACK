@@ -28,6 +28,13 @@ namespace strumpack {
   FrontH2Only<scalar_t,integer_t>::multifrontal_factorization
   (const SpMat_t& A, const Opts_t& opts, int etree_level, int task_depth) {
     ReturnCode err_code = ReturnCode::SUCCESS;
+    // On the GPU this front reads a dense child's contribution block where
+    // a FrontGPU child leaves it, on the device (extract_sketch, and the
+    // entries through extract_CB_sub_matrix_blocks): 0.6 GB a subtree root
+    // came to the host, and the host sketched it.
+    if (opts.H2_options().use_gpu() && this->dim_blk())
+      for (auto* ch : {lchild_.get(), rchild_.get()})
+        if (ch) ch->keep_CB_on_device(true);
     if (lchild_) {
       auto el = lchild_->multifrontal_factorization
         (A, opts, etree_level+1, task_depth);
@@ -297,6 +304,7 @@ namespace strumpack {
       std::vector<std::vector<std::size_t>> oR(nk), oC(nk), gR(nk), gC(nk);
       const auto& cu = ch->upd();
       const DenseM_t* CB = ch->host_CB();
+      const bool dev = !CB && ch->has_device_CB();
 #pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
       for (std::size_t k=0; k<nk; k++) {
         std::vector<std::size_t> lR, lC, o;
@@ -305,7 +313,7 @@ namespace strumpack {
         for (std::size_t q=0; q<lR.size(); q++)
           if (transposed || st[o[q]] < st[o[q]+1]) {
             oR[k].push_back(o[q]);
-            gR[k].push_back(CB ? lR[q] : cu[lR[q]]);
+            gR[k].push_back(CB || dev ? lR[q] : cu[lR[q]]);
           }
         if (oR[k].empty()) continue;
         o.clear();
@@ -313,12 +321,63 @@ namespace strumpack {
         for (std::size_t q=0; q<lC.size(); q++)
           if (!transposed || st[o[q]] < st[o[q]+1]) {
             oC[k].push_back(o[q]);
-            gC[k].push_back(CB ? lC[q] : cu[lC[q]]);
+            gC[k].push_back(CB || dev ? lC[q] : cu[lC[q]]);
           }
         if (oC[k].empty()) oR[k].clear();
       }
       std::vector<std::size_t> hit;
       for (std::size_t k=0; k<nk; k++) if (!oR[k].empty()) hit.push_back(k);
+      if (dev) {
+        // the CB on the device: each hit block's part (the output's
+        // columns and W's side as CB positions, W's entries by their row
+        // of the sketch) sketched there, then added into its columns of Y
+        std::vector<CBSketchPart> parts(hit.size());
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+        for (std::size_t h=0; h<hit.size(); h++) {
+          const auto k = hit[h];
+          auto& p = parts[h];
+          const auto& yo = transposed ? gR[k] : gC[k];
+          const auto& wo = transposed ? gC[k] : gR[k];
+          const auto& wpos = transposed ? oC[k] : oR[k];
+          const auto& st = wstart[k];
+          p.d = W[k].d;
+          p.yidx.assign(yo.begin(), yo.end());
+          p.widx.assign(wo.begin(), wo.end());
+          p.wptr.assign(p.d+1, 0);
+          for (auto q : wpos)
+            for (int e=st[q]; e<st[q+1]; e++) p.wptr[wdest[k][e]+1]++;
+          for (int j=0; j<p.d; j++) p.wptr[j+1] += p.wptr[j];
+          p.witem.resize(p.wptr[p.d]);
+          p.wval.resize(p.wptr[p.d]);
+          std::vector<int> fill(p.wptr.begin(), p.wptr.end()-1);
+          for (std::size_t i=0; i<wpos.size(); i++)
+            for (int e=st[wpos[i]]; e<st[wpos[i]+1]; e++) {
+              const int at = fill[wdest[k][e]]++;
+              p.witem[at] = int(i);
+              p.wval[at] = wval[k][e];
+            }
+        }
+        std::vector<scalar_t> ys;
+        std::vector<std::size_t> yoff;
+        if (ch->sketch_device_CB(transposed, parts, ys, yoff)) {
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+          for (std::size_t h=0; h<hit.size(); h++) {
+            const auto k = hit[h];
+            auto& Yk = Y[k];
+            const auto& yc = transposed ? oR[k] : oC[k];
+            const int d = W[k].d;
+            const scalar_t* v = ys.data() + yoff[h];
+            for (std::size_t y=0; y<yc.size(); y++)
+              for (int j=0; j<d; j++) Yk(j, yc[y]) += v[j + y*d];
+          }
+          continue;
+        }
+        // (no device memory for the batch: the blocks by entries below)
+        for (auto k : hit) {
+          for (auto& g : gR[k]) g = cu[g];
+          for (auto& g : gC[k]) g = cu[g];
+        }
+      }
       if (CB) {
         // a range of a block's sketch columns a thread (as below)
         std::vector<std::array<std::size_t,3>> items;

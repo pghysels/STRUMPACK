@@ -76,8 +76,19 @@ namespace strumpack {
     (const std::vector<std::vector<std::size_t>>& I,
      const std::vector<std::vector<std::size_t>>& J,
      std::vector<DenseMW_t>& Bseq, int task_depth) const override;
-    // (as the extraction reads it: the subtree root's F22, on the host)
-    const DenseM_t* host_CB() const override { return &F22_; }
+    // (as the extraction reads it: the subtree root's F22, on the host;
+    // none while it is on the device)
+    const DenseM_t* host_CB() const override {
+      return dCB_.size() ? nullptr : &F22_;
+    }
+    // an H2 parent on the GPU reads the subtree root's CB on the device:
+    // its entries (extract_CB_sub_matrix_blocks) and its parts' sketches
+    void keep_CB_on_device(bool keep) override { keep_CB_on_device_ = keep; }
+    bool has_device_CB() const override { return dCB_.size() != 0; }
+    bool sketch_device_CB(bool transposed,
+                          const std::vector<CBSketchPart>& parts,
+                          std::vector<scalar_t>& out,
+                          std::vector<std::size_t>& off) const override;
     void sample_CB(const Opts_t& opts, const DenseM_t& R,
                    DenseM_t& Sr, DenseM_t& Sc, F_t* pa, int task_depth)
       override;
@@ -115,8 +126,15 @@ namespace strumpack {
     scalar_t* get_device_F22(scalar_t* dF22) override;
 
   private:
-    std::unique_ptr<scalar_t[]> host_factors_, host_Schur_;
-    DenseMW_t F11_, F12_, F21_, F22_;
+    std::unique_ptr<scalar_t[]> host_factors_;
+    // (the CB: on the host, or left on the device for an H2 parent and
+    // brought to the host when another reader asks, CB_to_host)
+    mutable std::unique_ptr<scalar_t[]> host_Schur_;
+    DenseMW_t F11_, F12_, F21_;
+    mutable DenseMW_t F22_;
+    bool keep_CB_on_device_ = false;
+    mutable gpu::DeviceMemory<scalar_t> dCB_;
+    void CB_to_host() const;
     std::vector<int> pivot_mem_;
     int* piv_ = nullptr;
 

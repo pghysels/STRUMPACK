@@ -630,7 +630,73 @@ namespace strumpack {
     }
 
 
+    // one block a task: a column y at a time, a thread a row j of the
+    // sketch over its own entries of W (no atomics)
+    template<typename T> __global__ void
+    cb_sketch_kernel(const T* CB, std::size_t ld, bool transposed,
+                     const CBSketchItem* items, const CBSketchTask* tasks,
+                     T* out) {
+      const auto t = tasks[blockIdx.x];
+      const auto q = items[t.item];
+      T* o = out + q.off;
+      for (int y=t.y0; y<t.y1; y++) {
+        const std::size_t yc = q.yidx[y];
+        for (int j=threadIdx.x; j<q.d; j+=blockDim.x) {
+          T s(0);
+          for (int e=q.wptr[j]; e<q.wptr[j+1]; e++) {
+            const std::size_t w = q.widx[q.witem[e]];
+            s += T(q.wval[e]) * (transposed ? CB[yc + w*ld] : CB[w + yc*ld]);
+          }
+          o[j + std::size_t(y)*q.d] = s;
+        }
+      }
+    }
+
+    template<typename T> void
+    cb_sketch(const T* CB, std::size_t ld, bool transposed,
+              const CBSketchItem* items, const CBSketchTask* tasks,
+              int ntasks, T* out, cudaStream_t stream) {
+      if (ntasks <= 0) return;
+      using T_ = typename cuda_type<T>::value_type;
+      cb_sketch_kernel<T_><<<ntasks, 128, 0, stream>>>
+        ((const T_*)CB, ld, transposed, items, tasks, (T_*)out);
+      gpu_check(cudaPeekAtLastError());
+    }
+
+    template<typename T> __global__ void
+    cb_gather_kernel(const T* CB, std::size_t ld, const CBGatherItem* items,
+                     const CBGatherTask* tasks, T* out) {
+      const auto t = tasks[blockIdx.x];
+      const auto q = items[t.item];
+      for (int j=t.j0; j<t.j1; j++) {
+        const T* c = CB + std::size_t(q.cj[j])*ld;
+        T* o = out + q.off + std::size_t(j)*q.m;
+        for (int i=threadIdx.x; i<q.m; i+=blockDim.x) o[i] = c[q.ri[i]];
+      }
+    }
+
+    template<typename T> void
+    cb_gather(const T* CB, std::size_t ld, const CBGatherItem* items,
+              const CBGatherTask* tasks, int ntasks, T* out,
+              cudaStream_t stream) {
+      if (ntasks <= 0) return;
+      using T_ = typename cuda_type<T>::value_type;
+      cb_gather_kernel<T_><<<ntasks, 128, 0, stream>>>
+        ((const T_*)CB, ld, items, tasks, (T_*)out);
+      gpu_check(cudaPeekAtLastError());
+    }
+
+
     // explicit template instantiations
+    template void cb_sketch(const float*, std::size_t, bool, const CBSketchItem*, const CBSketchTask*, int, float*, cudaStream_t);
+    template void cb_sketch(const double*, std::size_t, bool, const CBSketchItem*, const CBSketchTask*, int, double*, cudaStream_t);
+    template void cb_sketch(const std::complex<float>*, std::size_t, bool, const CBSketchItem*, const CBSketchTask*, int, std::complex<float>*, cudaStream_t);
+    template void cb_sketch(const std::complex<double>*, std::size_t, bool, const CBSketchItem*, const CBSketchTask*, int, std::complex<double>*, cudaStream_t);
+    template void cb_gather(const float*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, float*, cudaStream_t);
+    template void cb_gather(const double*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, double*, cudaStream_t);
+    template void cb_gather(const std::complex<float>*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, std::complex<float>*, cudaStream_t);
+    template void cb_gather(const std::complex<double>*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, std::complex<double>*, cudaStream_t);
+
     template void assemble(unsigned int, AssembleData<float>*, AssembleData<float>*);
     template void assemble(unsigned int, AssembleData<double>*, AssembleData<double>*);
     template void assemble(unsigned int, AssembleData<std::complex<float>>*, AssembleData<std::complex<float>>*);

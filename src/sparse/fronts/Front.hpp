@@ -53,6 +53,17 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> class FrontBLRMPI;
 
 
+  // A dense child's part in one sketch request of an H2 parent
+  // (FrontH2Only::extract_sketch, Front::sketch_device_CB): the output's
+  // columns and the side W is over, as positions in the child's
+  // contribution block, and W's entries by their row of the sketch
+  // (wptr: d+1 starts; witem: the W-side position each multiplies).
+  struct CBSketchPart {
+    int d = 0;
+    std::vector<int> yidx, widx, wptr, witem;
+    std::vector<double> wval;
+  };
+
   template<typename scalar_t,typename integer_t> class Front {
     using DenseM_t = DenseMatrix<scalar_t>;
     using DenseMW_t = DenseMatrixWrapper<scalar_t>;
@@ -265,6 +276,21 @@ namespace strumpack {
     // columns in the order of upd(), for a parent to read in place; null
     // when the front holds it otherwise
     virtual const DenseM_t* host_CB() const { return nullptr; }
+    // A GPU front may leave its contribution block on the device for a
+    // parent that reads it there (an H2 parent on the GPU), asked before
+    // its factorization; has_device_CB() says whether it did.  Its other
+    // readers bring it to the host first.
+    virtual void keep_CB_on_device(bool) {}
+    virtual bool has_device_CB() const { return false; }
+    // With the CB on the device: part q's sketch (d x yidx.size(), column
+    // major) into out from off[q] (CBSketchPart; transposed: W over the
+    // CB's columns, the output's columns its rows); false without one.
+    virtual bool sketch_device_CB(bool transposed,
+                                  const std::vector<CBSketchPart>& parts,
+                                  std::vector<scalar_t>& out,
+                                  std::vector<std::size_t>& off) const {
+      return false;
+    }
 
     void extend_add_b(DenseM_t& b, DenseM_t& bupd,
                       const DenseM_t& CB, const F_t* pa) const;

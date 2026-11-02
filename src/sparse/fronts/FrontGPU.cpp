@@ -36,6 +36,9 @@
 #include "ExtendAdd.hpp"
 #include "FrontMPI.hpp"
 #include "FrontBLRMPI.hpp"
+#if defined(STRUMPACK_USE_CUDA)
+#include "dense/CUDAWrapper.hpp"
+#endif
 #endif
 
 
@@ -86,6 +89,42 @@ namespace strumpack {
       }
       char* data_ = nullptr;
     };
+
+#if defined(STRUMPACK_USE_CUDA)
+    // The reads of a CB left on the device (an H2 parent's entries and
+    // sketches): their own stream, never destroyed (as the pinned cache),
+    // and stream-ordered device memory, so that they do not synchronize
+    // the device under the parent's H2 work.
+    cudaStream_t cb_stream() {
+      static cudaStream_t s = [] {
+        cudaStream_t x;
+        gpu_check(cudaStreamCreateWithFlags(&x, cudaStreamNonBlocking));
+        return x;
+      }();
+      return s;
+    }
+    // host arrays to one device allocation (null when it does not fit)
+    struct DeviceBatch {
+      char* base = nullptr;
+      std::size_t bytes = 0;
+      explicit DeviceBatch(std::size_t b) : bytes(b) {
+        if (b && cudaMallocAsync((void**)&base, b, cb_stream()) != cudaSuccess) {
+          (void)cudaGetLastError();
+          base = nullptr;
+        }
+      }
+      ~DeviceBatch() { if (base) cudaFreeAsync(base, cb_stream()); }
+      DeviceBatch(const DeviceBatch&) = delete;
+      DeviceBatch& operator=(const DeviceBatch&) = delete;
+      template<typename T> T* at(std::size_t off) const {
+        return reinterpret_cast<T*>(base + off);
+      }
+      void upload(std::size_t off, const void* src, std::size_t n) const {
+        if (n) gpu_check(cudaMemcpyAsync(base + off, src, n, cudaMemcpyHostToDevice, cb_stream()));
+      }
+    };
+    inline std::size_t align8(std::size_t b) { return (b + 7) / 8 * 8; }
+#endif
   }
 
   template<typename scalar_t, typename integer_t> class LevelInfo {
@@ -281,6 +320,7 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> scalar_t*
   FrontGPU<scalar_t,integer_t>::get_device_F22(scalar_t* dF22) {
+    CB_to_host();
     gpu::copy_host_to_device(dF22, F22_);
     return dF22;
   }
@@ -289,6 +329,18 @@ namespace strumpack {
   FrontGPU<scalar_t,integer_t>::release_work_memory() {
     F22_.clear();
     host_Schur_.reset(nullptr);
+    dCB_.release();
+  }
+
+  // a CB left on the device, to the host for a reader that wants it there
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::CB_to_host() const {
+    if (!dCB_.size()) return;
+    const std::size_t dupd = dim_upd();
+    host_Schur_.reset(new scalar_t[dupd*dupd]);
+    gpu::copy_device_to_host(host_Schur_.get(), dCB_.template as<scalar_t>(), dupd*dupd);
+    F22_ = DenseMW_t(dupd, dupd, host_Schur_.get(), dupd);
+    dCB_.release();
   }
 
 #if defined(STRUMPACK_USE_MPI)
@@ -296,6 +348,7 @@ namespace strumpack {
   FrontGPU<scalar_t,integer_t>::extend_add_copy_to_buffers
   (std::vector<std::vector<scalar_t>>& sbuf,
    const FrontMPI<scalar_t,integer_t>* pa) const {
+    CB_to_host();
     ExtendAdd<scalar_t,integer_t>::extend_add_seq_copy_to_buffers
       (F22_, sbuf, pa, this);
   }
@@ -304,6 +357,7 @@ namespace strumpack {
   FrontGPU<scalar_t,integer_t>::extadd_blr_copy_to_buffers
   (std::vector<std::vector<scalar_t>>& sbuf,
    const FrontBLRMPI<scalar_t,integer_t>* pa) const {
+    CB_to_host();
     BLR::BLRExtendAdd<scalar_t,integer_t>::
       seq_copy_to_buffers(F22_, sbuf, pa, this);
   }
@@ -313,6 +367,7 @@ namespace strumpack {
   (std::vector<std::vector<scalar_t>>& sbuf,
    const FrontBLRMPI<scalar_t,integer_t>* pa,
    integer_t begin_col, integer_t end_col, const Opts_t& opts) const {
+    CB_to_host();
     BLR::BLRExtendAdd<scalar_t,integer_t>::
       seq_copy_to_buffers_col(F22_, sbuf, pa, this, begin_col, end_col);
   }
@@ -322,14 +377,189 @@ namespace strumpack {
   FrontGPU<scalar_t,integer_t>::extend_add_to_dense
   (DenseM_t& paF11, DenseM_t& paF12, DenseM_t& paF21, DenseM_t& paF22,
    const F_t* p, int task_depth) {
+    CB_to_host();
     this->extend_add(paF11, paF12, paF21, paF22, F22_, p);
     release_work_memory();
+  }
+
+  // The blocks CB(I[k], J[k]) (I, J: the parent's indices) added into
+  // *B[k] from a CB on the device: each block's rows and columns in the
+  // update set gathered there into a packed buffer, a batch of blocks up
+  // to 2^25 values at a time, and added in on the host.  Returns how many
+  // blocks it added (all, or the blocks before a batch that found no
+  // device memory; none without a device CB).
+  template<typename scalar_t,typename integer_t> std::size_t
+  device_CB_extract_blocks
+  (const Front<scalar_t,integer_t>& f, const scalar_t* dCB,
+   const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   const std::vector<DenseMatrix<scalar_t>*>& B) {
+#if defined(STRUMPACK_USE_CUDA)
+    if (!dCB) return 0;
+    const std::size_t nb = I.size(), ld = f.dim_upd();
+    std::vector<std::vector<std::size_t>> lI(nb), oI(nb), lJ(nb), oJ(nb);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t k=0; k<nb; k++) {
+      f.find_upd_indices(J[k], lJ[k], oJ[k]);
+      if (!lJ[k].empty()) f.find_upd_indices(I[k], lI[k], oI[k]);
+    }
+    std::vector<scalar_t> out;
+    for (std::size_t b0=0; b0<nb;) {
+      std::size_t b1 = b0, nval = 0, nidx = 0;
+      while (b1 < nb && (b1 == b0 || nval + lI[b1].size()*lJ[b1].size()
+                         <= (std::size_t(1) << 25))) {
+        nval += lI[b1].size() * lJ[b1].size();
+        nidx += lI[b1].size() + lJ[b1].size();
+        b1++;
+      }
+      // the rows and columns (positions in the CB), the items and tasks
+      // (a task about 2^16 values of a block's columns), then the values
+      std::vector<int> idx;
+      idx.reserve(nidx);
+      std::vector<gpu::CBGatherItem> items;
+      std::vector<gpu::CBGatherTask> tasks;
+      std::vector<std::size_t> ioff;
+      for (std::size_t k=b0, off=0; k<b1; k++) {
+        const int m = lI[k].size(), n = lJ[k].size();
+        if (!m || !n) continue;
+        ioff.push_back(idx.size());
+        for (auto i : lI[k]) idx.push_back(int(i));
+        for (auto j : lJ[k]) idx.push_back(int(j));
+        const int it = items.size();
+        items.push_back({m, nullptr, nullptr, off});
+        const int w = std::max(1, (1 << 16) / m);
+        for (int j=0; j<n; j+=w) tasks.push_back({it, j, std::min(n, j+w)});
+        off += std::size_t(m) * n;
+      }
+      if (!items.empty()) {
+        const std::size_t b_idx = align8(idx.size()*sizeof(int)),
+          b_items = align8(items.size()*sizeof(gpu::CBGatherItem)),
+          b_tasks = align8(tasks.size()*sizeof(gpu::CBGatherTask));
+        DeviceBatch dev(b_idx + b_items + b_tasks + nval*sizeof(scalar_t));
+        if (!dev.base) return b0;
+        const int* didx = dev.at<int>(0);
+        for (std::size_t q=0, k=b0; q<items.size(); k++) {
+          if (lI[k].empty() || lJ[k].empty()) continue;
+          items[q].ri = didx + ioff[q];
+          items[q].cj = didx + ioff[q] + lI[k].size();
+          q++;
+        }
+        dev.upload(0, idx.data(), idx.size()*sizeof(int));
+        dev.upload(b_idx, items.data(), items.size()*sizeof(gpu::CBGatherItem));
+        dev.upload(b_idx + b_items, tasks.data(), tasks.size()*sizeof(gpu::CBGatherTask));
+        auto dout = dev.at<scalar_t>(b_idx + b_items + b_tasks);
+        gpu::cb_gather(dCB, ld, dev.at<gpu::CBGatherItem>(b_idx),
+                       dev.at<gpu::CBGatherTask>(b_idx + b_items),
+                       int(tasks.size()), dout, cb_stream());
+        out.resize(nval);
+        gpu_check(cudaMemcpyAsync(out.data(), dout, nval*sizeof(scalar_t),
+                                  cudaMemcpyDeviceToHost, cb_stream()));
+        gpu_check(cudaStreamSynchronize(cb_stream()));
+        // (the blocks' values in, a thread a block)
+        std::vector<std::size_t> boff(b1-b0+1, 0);
+        for (std::size_t k=b0; k<b1; k++)
+          boff[k-b0+1] = boff[k-b0] + lI[k].size()*lJ[k].size();
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+        for (std::size_t k=b0; k<b1; k++) {
+          const std::size_t m = lI[k].size(), n = lJ[k].size();
+          const scalar_t* v = out.data() + boff[k-b0];
+          auto& Bk = *B[k];
+          for (std::size_t j=0; j<n; j++)
+            for (std::size_t i=0; i<m; i++)
+              Bk(oI[k][i], oJ[k][j]) += v[i+j*m];
+        }
+      }
+      b0 = b1;
+    }
+    return nb;
+#else
+    return 0;
+#endif
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  FrontGPU<scalar_t,integer_t>::sketch_device_CB
+  (bool transposed, const std::vector<CBSketchPart>& parts,
+   std::vector<scalar_t>& out, std::vector<std::size_t>& off) const {
+#if defined(STRUMPACK_USE_CUDA)
+    if (!dCB_.size()) return false;
+    const std::size_t np = parts.size();
+    off.assign(np+1, 0);
+    std::size_t nint = 0, nval = 0;
+    for (std::size_t q=0; q<np; q++) {
+      const auto& p = parts[q];
+      off[q+1] = off[q] + std::size_t(p.d) * p.yidx.size();
+      nint += p.yidx.size() + p.widx.size() + p.wptr.size() + p.witem.size();
+      nval += p.wval.size();
+    }
+    out.assign(off[np], scalar_t(0));
+    if (!off[np]) return true;
+    // the parts' lists and W's values packed, the items and tasks (a task
+    // about 2^16 multiply-adds of a part's columns)
+    std::vector<int> ints;
+    ints.reserve(nint);
+    std::vector<double> vals;
+    vals.reserve(nval);
+    std::vector<gpu::CBSketchItem> items(np);
+    std::vector<gpu::CBSketchTask> tasks;
+    std::vector<std::size_t> at(np), vat(np);
+    for (std::size_t q=0; q<np; q++) {
+      const auto& p = parts[q];
+      at[q] = ints.size();
+      ints.insert(ints.end(), p.yidx.begin(), p.yidx.end());
+      ints.insert(ints.end(), p.widx.begin(), p.widx.end());
+      ints.insert(ints.end(), p.wptr.begin(), p.wptr.end());
+      ints.insert(ints.end(), p.witem.begin(), p.witem.end());
+      items[q] = {p.d, int(p.yidx.size()), nullptr, nullptr, nullptr, nullptr,
+                  nullptr, off[q]};
+      vat[q] = vals.size();
+      vals.insert(vals.end(), p.wval.begin(), p.wval.end());
+      const int ny = p.yidx.size(),
+        w = std::max(1, (1 << 16) / std::max(1, int(p.wval.size())));
+      if (p.d > 0)
+        for (int y=0; y<ny; y+=w)
+          tasks.push_back({int(q), y, std::min(ny, y+w)});
+    }
+    const std::size_t b_int = align8(ints.size()*sizeof(int)),
+      b_val = align8(vals.size()*sizeof(double)),
+      b_items = align8(np*sizeof(gpu::CBSketchItem)),
+      b_tasks = align8(tasks.size()*sizeof(gpu::CBSketchTask));
+    DeviceBatch dev(b_int + b_val + b_items + b_tasks + off[np]*sizeof(scalar_t));
+    if (!dev.base) return false;
+    const int* dint = dev.at<int>(0);
+    const double* dval = dev.at<double>(b_int);
+    for (std::size_t q=0; q<np; q++) {
+      const auto& p = parts[q];
+      const int* a = dint + at[q];
+      items[q].yidx = a;
+      items[q].widx = a + p.yidx.size();
+      items[q].wptr = a + p.yidx.size() + p.widx.size();
+      items[q].witem = a + p.yidx.size() + p.widx.size() + p.wptr.size();
+      items[q].wval = dval + vat[q];
+    }
+    dev.upload(0, ints.data(), ints.size()*sizeof(int));
+    dev.upload(b_int, vals.data(), vals.size()*sizeof(double));
+    dev.upload(b_int + b_val, items.data(), np*sizeof(gpu::CBSketchItem));
+    dev.upload(b_int + b_val + b_items, tasks.data(), tasks.size()*sizeof(gpu::CBSketchTask));
+    auto dout = dev.at<scalar_t>(b_int + b_val + b_items + b_tasks);
+    gpu::cb_sketch(dCB_.template as<scalar_t>(), std::size_t(dim_upd()), transposed,
+                   dev.at<gpu::CBSketchItem>(b_int + b_val),
+                   dev.at<gpu::CBSketchTask>(b_int + b_val + b_items),
+                   int(tasks.size()), dout, cb_stream());
+    gpu_check(cudaMemcpyAsync(out.data(), dout, off[np]*sizeof(scalar_t),
+                              cudaMemcpyDeviceToHost, cb_stream()));
+    gpu_check(cudaStreamSynchronize(cb_stream()));
+    return true;
+#else
+    return false;
+#endif
   }
 
   template<typename scalar_t,typename integer_t> void
   FrontGPU<scalar_t,integer_t>::extract_CB_sub_matrix
   (const std::vector<std::size_t>& I, const std::vector<std::size_t>& J,
    DenseM_t& B, int task_depth) const {
+    CB_to_host();
     FrontDense<scalar_t,integer_t>::dense_CB_extract(*this, F22_, I, J, B);
   }
 
@@ -345,8 +575,20 @@ namespace strumpack {
     for (std::size_t i=0; i<I.size(); i++) B[i] = &Bseq[i];
 #pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
     for (std::size_t i=0; i<I.size(); i++) B[i]->zero();
+    const auto done = device_CB_extract_blocks(*this, dCB_.template as<scalar_t>(), I, J, B);
+    if (done == I.size()) return;
+    // (the rest from the host)
+    CB_to_host();
+    if (!done) {
+      FrontDense<scalar_t,integer_t>::dense_CB_extract_blocks
+        (*this, F22_, I, J, B);
+      return;
+    }
+    std::vector<std::vector<std::size_t>> Ir(I.begin()+done, I.end()),
+      Jr(J.begin()+done, J.end());
+    std::vector<DenseM_t*> Br(B.begin()+done, B.end());
     FrontDense<scalar_t,integer_t>::dense_CB_extract_blocks
-      (*this, F22_, I, J, B);
+      (*this, F22_, Ir, Jr, Br);
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -356,14 +598,27 @@ namespace strumpack {
    std::vector<DenseMW_t>& Bseq, int task_depth) const {
     std::vector<DenseM_t*> B(I.size());
     for (std::size_t i=0; i<I.size(); i++) B[i] = &Bseq[i];
+    const auto done = device_CB_extract_blocks(*this, dCB_.template as<scalar_t>(), I, J, B);
+    if (done == I.size()) return;
+    // (the rest from the host)
+    CB_to_host();
+    if (!done) {
+      FrontDense<scalar_t,integer_t>::dense_CB_extract_blocks
+        (*this, F22_, I, J, B);
+      return;
+    }
+    std::vector<std::vector<std::size_t>> Ir(I.begin()+done, I.end()),
+      Jr(J.begin()+done, J.end());
+    std::vector<DenseM_t*> Br(B.begin()+done, B.end());
     FrontDense<scalar_t,integer_t>::dense_CB_extract_blocks
-      (*this, F22_, I, J, B);
+      (*this, F22_, Ir, Jr, Br);
   }
 
   template<typename scalar_t,typename integer_t> void
   FrontGPU<scalar_t,integer_t>::sample_CB
   (const Opts_t& opts, const DenseM_t& R, DenseM_t& Sr,
    DenseM_t& Sc, F_t* pa, int task_depth) {
+    CB_to_host();
     FrontDense<scalar_t,integer_t>::dense_CB_sample
       (*this, F22_, R, Sr, Sc, pa, task_depth);
   }
@@ -371,6 +626,7 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontGPU<scalar_t,integer_t>::sample_CB
   (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    CB_to_host();
     FrontDense<scalar_t,integer_t>::dense_CB_sample
       (*this, F22_, op, R, S, pa, task_depth);
   }
@@ -378,6 +634,7 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontGPU<scalar_t,integer_t>::sample_CB_to_F11
   (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    CB_to_host();
     FrontDense<scalar_t,integer_t>::dense_CB_sample_to_F11
       (*this, F22_, op, R, S, pa, task_depth);
   }
@@ -385,6 +642,7 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontGPU<scalar_t,integer_t>::sample_CB_to_F12
   (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    CB_to_host();
     FrontDense<scalar_t,integer_t>::dense_CB_sample_to_F12
       (*this, F22_, op, R, S, pa, task_depth);
   }
@@ -392,6 +650,7 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontGPU<scalar_t,integer_t>::sample_CB_to_F21
   (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    CB_to_host();
     FrontDense<scalar_t,integer_t>::dense_CB_sample_to_F21
       (*this, F22_, op, R, S, pa, task_depth);
   }
@@ -399,6 +658,7 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontGPU<scalar_t,integer_t>::sample_CB_to_F22
   (Trans op, const DenseM_t& R, DenseM_t& S, F_t* pa, int task_depth) const {
+    CB_to_host();
     FrontDense<scalar_t,integer_t>::dense_CB_sample_to_F22
       (*this, F22_, op, R, S, pa, task_depth);
   }
@@ -884,12 +1144,28 @@ namespace strumpack {
       // }
     }
     const std::size_t dupd = dim_upd();
+    if (dupd) for (auto& s : streams) s.synchronize();
+#if defined(STRUMPACK_USE_CUDA)
+    // an H2 parent on the GPU reads the CB on the device: a copy there,
+    // when it takes at most a quarter of the free memory
+    if (dupd && keep_CB_on_device_ &&
+        dupd*dupd*sizeof(scalar_t) < gpu::available_memory() / 4) {
+      try {
+        dCB_ = gpu::DeviceMemory<scalar_t>(dupd*dupd);
+        gpu::copy_device_to_device
+          (dCB_.template as<scalar_t>(), reinterpret_cast<scalar_t*>(old_work), dupd*dupd);
+        F22_.clear();
+        return err_code;
+      } catch (const std::bad_alloc&) {
+        dCB_.release();
+      }
+    }
+#endif
     if (dupd) {
       // get the contribution block from the device through the pinned
       // halves, the threads copying a piece out while the next comes over
       // (a synchronous copy into the new block faulted its pages in on one
       // thread: 1.8 of those 9.4 s)
-      for (auto& s : streams) s.synchronize();
       host_Schur_.reset(new scalar_t[dupd*dupd]);
       if (!max_pinned)  // (no front staged anything: no halves)
         gpu::copy_device_to_host
