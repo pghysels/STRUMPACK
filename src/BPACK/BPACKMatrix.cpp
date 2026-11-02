@@ -45,6 +45,48 @@ namespace strumpack {
       const MPIComm* c;
     };
 
+    namespace {
+      // The output of an H2 extraction (alldat_loc), a buffer the thread
+      // keeps over the calls: ButterflyPACK writes every entry, and into a
+      // fresh allocation each call its pages faulted in again as it wrote
+      // them (about half the speed of warm memory, Poisson 400^3 on 64
+      // GPUs).  Above 1 GB, or nested on a thread, a buffer of its own.
+      template<typename scalar_t> class ExtractionOutput {
+      public:
+        explicit ExtractionOutput(std::int64_t n) {
+          const std::size_t m = std::max<std::int64_t>(n, 1),
+            keep = (std::size_t(1) << 30) / sizeof(scalar_t);
+          auto& s = slot();
+          if (!s.busy && m <= keep) {
+            s.busy = true;
+            held_ = &s;
+            if (m > s.cap) {
+              s.cap = std::min(keep, std::max(m, s.cap + s.cap/4));
+              s.p.reset(new scalar_t[s.cap]);
+            }
+            data_ = s.p.get();
+          } else {
+            own_.reset(new scalar_t[m]);
+            data_ = own_.get();
+          }
+        }
+        ~ExtractionOutput() { if (held_) held_->busy = false; }
+        ExtractionOutput(const ExtractionOutput&) = delete;
+        ExtractionOutput& operator=(const ExtractionOutput&) = delete;
+        scalar_t* get() const { return data_; }
+      private:
+        struct Slot {
+          std::unique_ptr<scalar_t[]> p;
+          std::size_t cap = 0;
+          bool busy = false;
+        };
+        static Slot& slot() { thread_local Slot s; return s; }
+        Slot* held_ = nullptr;
+        std::unique_ptr<scalar_t[]> own_;
+        scalar_t* data_ = nullptr;
+      };
+    }
+
     /**
      * Routine used to pass to the fortran code to compute a selected
      * element of a kernel. The kernel argument needs to be a pointer
@@ -1053,8 +1095,7 @@ namespace strumpack {
         for (auto l : I[k]) { assert(int(l) < rows_); allrows[i++] = l+1; }
         for (auto l : J[k]) { assert(int(l) < cols_); allcols[j++] = l+1; }
       }
-      std::unique_ptr<scalar_t[]> alldat_loc
-        (new scalar_t[std::max<std::int64_t>(total_dat, 1)]);
+      ExtractionOutput<scalar_t> alldat_loc(total_dat);
       BPACK_extract_elements<scalar_t>
         (ho_bf_, options_, msh_, stats_, ptree_, Ninter,
          total_rows, total_cols, total_dat, allrows, allcols,
@@ -1144,8 +1185,7 @@ namespace strumpack {
         for (auto l : I[k]) { assert(int(l) < rows_); allrows[i++] = l+1; }
         for (auto l : J[k]) { assert(int(l) < cols_); allcols[j++] = l+1; }
       }
-      std::unique_ptr<scalar_t[]> alldat_loc
-        (new scalar_t[std::max<std::int64_t>(total_dat, 1)]);
+      ExtractionOutput<scalar_t> alldat_loc(total_dat);
       BPACK_extract_elements<scalar_t>
         (ho_bf_, options_, msh_, stats_, ptree_, Ninter,
          total_rows, total_cols, total_dat, allrows, allcols,
@@ -1208,8 +1248,7 @@ namespace strumpack {
           oval.push_back(W[k].val[e]);
         }
       }
-      std::unique_ptr<scalar_t[]> alldat_loc
-        (new scalar_t[std::max<std::int64_t>(total_dat, 1)]);
+      ExtractionOutput<scalar_t> alldat_loc(total_dat);
       BPACK_extract_sketches<scalar_t>
         (ho_bf_, options_, msh_, stats_, ptree_, ns, allrows.size(),
          allcols.size(), oval.size(), total_dat, allrows.data(),
