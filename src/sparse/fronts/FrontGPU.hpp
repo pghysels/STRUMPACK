@@ -92,6 +92,10 @@ namespace strumpack {
     bool sketch_device_CB_into
     (bool transposed, const std::vector<CBSketchPart>& parts,
      const std::vector<CBSketchTarget>& targets) const override;
+    bool extract_CB_sub_matrix_blocks_into
+    (const std::vector<std::vector<std::size_t>>& I,
+     const std::vector<std::vector<std::size_t>>& J,
+     const std::vector<CBBlockTarget>& targets) const override;
     void sample_CB(const Opts_t& opts, const DenseM_t& R,
                    DenseM_t& Sr, DenseM_t& Sc, F_t* pa, int task_depth)
       override;

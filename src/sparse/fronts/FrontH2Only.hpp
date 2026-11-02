@@ -84,6 +84,13 @@ namespace strumpack {
                             bool transposed,
                             const std::vector<bpack::SketchTarget>& Y,
                             void* stream) const;
+    // Its contribution block's entries likewise: CB(I[k], J[k]) (the
+    // parent's indices) added into the parent's device blocks B[k]; false
+    // when the H2 declined (nothing written)
+    bool CB_extract_device(const std::vector<std::vector<std::size_t>>& I,
+                           const std::vector<std::vector<std::size_t>>& J,
+                           const std::vector<CBBlockTarget>& B,
+                           void* stream) const;
 
   protected:
     // the contribution block, served out of the partial factorization
@@ -107,6 +114,16 @@ namespace strumpack {
     // device instead (Y unused), the host's part through the stream; false
     // (nothing written) when a child's contribution block is on the host
     // only.
+    // The H2's blocks' entries added into its device outputs B[k]
+    // (element_extraction's: the sparse matrix's and the children's);
+    // false (nothing written) when a child's contribution block is on the
+    // host only
+    bool element_extraction_device(const SpMat_t& A,
+                                   const std::vector<std::vector<std::size_t>>& I,
+                                   const std::vector<std::vector<std::size_t>>& J,
+                                   const std::vector<bpack::SketchTarget>& B,
+                                   void* stream) const;
+
     bool extract_sketch(const SpMat_t& A,
                         const std::vector<std::vector<std::size_t>>& I,
                         const std::vector<std::vector<std::size_t>>& J,

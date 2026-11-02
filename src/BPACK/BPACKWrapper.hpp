@@ -143,6 +143,15 @@ namespace strumpack {
        int* done, C2Fptr fdata);
     template<typename scalar_t> void BPACK_set_sketch_device_callback
     (F2Cptr& ho_bf, BPACK_sketch_device_fn<scalar_t> sketch);
+    // The same for the blocks' entries (c_bpack_func_zmn_block_device):
+    // block n's K(rows, columns) added into dout[n] (leading dimension
+    // ldo[n], zeroed), done as for the sketches.
+    template<typename scalar_t> using BPACK_block_device_fn = void (*)
+      (int* Ninter, int* Nallrows, int* Nallcols, std::int64_t* Nalldat_loc,
+       int* allrows, int* allcols, int* rowids, int* colids, void** dout,
+       std::int64_t* ldo, void* stream, int* done, C2Fptr fdata);
+    template<typename scalar_t> void BPACK_set_block_device_callback
+    (F2Cptr& ho_bf, BPACK_block_device_fn<scalar_t> blocks);
 
     template<typename scalar_t> void BPACK_construct_matvec_compute
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats,
@@ -244,6 +253,13 @@ namespace strumpack {
      int* rowidx, int* colidx, int* sketchdim, int* omegaidx, int* omega_row,
      int* omega_dest, double* omega_val, bool transposed, void** dout,
      std::int64_t* ldo, int* dcols, void* stream);
+    // A partial H2's blocks on one rank added into device outputs
+    // (c_bpack_extractelement_device): block n's entry (i, j) into dout[n]
+    // at (drows[r_n + i], dcols[c_n + j]); false when it declined.
+    template<typename scalar_t> bool BPACK_extract_elements_device
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Ninter, int Nallrows,
+     int Nallcols, int* allrows, int* allcols, int* rowidx, int* colidx,
+     void** dout, std::int64_t* ldo, int* drows, int* dcols, void* stream);
 
     template<typename scalar_t> void LRBF_extract_elements
     (F2Cptr& lr_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,

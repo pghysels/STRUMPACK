@@ -587,6 +587,72 @@ namespace strumpack {
 #endif
   }
 
+  template<typename scalar_t,typename integer_t> bool
+  FrontGPU<scalar_t,integer_t>::extract_CB_sub_matrix_blocks_into
+  (const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   const std::vector<CBBlockTarget>& targets) const {
+#if defined(STRUMPACK_USE_CUDA)
+    if (!dCB_.size()) return false;
+    const std::size_t nb = I.size(), ld = dim_upd();
+    std::vector<std::vector<std::size_t>> lI(nb), oI(nb), lJ(nb), oJ(nb);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t k=0; k<nb; k++) {
+      this->find_upd_indices(J[k], lJ[k], oJ[k]);
+      if (!lJ[k].empty()) this->find_upd_indices(I[k], lI[k], oI[k]);
+    }
+    // each block's lists (its rows and columns in the CB, then in the
+    // parent's block), the items and tasks (a task about 2^16 values of a
+    // block's columns); the values go straight into the targets
+    std::vector<int> idx;
+    std::vector<gpu::CBGatherItem> items;
+    std::vector<gpu::CBGatherTask> tasks;
+    std::vector<std::size_t> ioff;
+    for (std::size_t k=0; k<nb; k++) {
+      const int m = lI[k].size(), n = lJ[k].size();
+      if (!m || !n) continue;
+      ioff.push_back(idx.size());
+      for (auto i : lI[k]) idx.push_back(int(i));
+      for (auto j : lJ[k]) idx.push_back(int(j));
+      for (auto i : oI[k]) idx.push_back(int(i));
+      for (auto j : oJ[k]) idx.push_back(int(j));
+      const int it = items.size();
+      gpu::CBGatherItem g{m, nullptr, nullptr, 0};
+      g.dst = targets[k].p;
+      g.dld = targets[k].ld;
+      items.push_back(g);
+      const int w = std::max(1, (1 << 16) / m);
+      for (int j=0; j<n; j+=w) tasks.push_back({it, j, std::min(n, j+w)});
+    }
+    if (items.empty()) return true;
+    const std::size_t b_idx = align8(idx.size()*sizeof(int)),
+      b_items = align8(items.size()*sizeof(gpu::CBGatherItem)),
+      b_tasks = align8(tasks.size()*sizeof(gpu::CBGatherTask));
+    DeviceBatch dev(b_idx + b_items + b_tasks);
+    if (!dev.base) return false;
+    const int* didx = dev.at<int>(0);
+    for (std::size_t q=0, k=0; q<items.size(); k++) {
+      if (lI[k].empty() || lJ[k].empty()) continue;
+      const std::size_t m = lI[k].size(), n = lJ[k].size();
+      items[q].ri = didx + ioff[q];
+      items[q].cj = items[q].ri + m;
+      items[q].drows = items[q].cj + n;
+      items[q].dcols = items[q].drows + m;
+      q++;
+    }
+    dev.upload(0, idx.data(), idx.size()*sizeof(int));
+    dev.upload(b_idx, items.data(), items.size()*sizeof(gpu::CBGatherItem));
+    dev.upload(b_idx + b_items, tasks.data(), tasks.size()*sizeof(gpu::CBGatherTask));
+    gpu::cb_gather(dCB_.template as<scalar_t>(), ld, dev.at<gpu::CBGatherItem>(b_idx),
+                   dev.at<gpu::CBGatherTask>(b_idx + b_items), int(tasks.size()),
+                   static_cast<scalar_t*>(nullptr), cb_stream());
+    gpu_check(cudaStreamSynchronize(cb_stream()));
+    return true;
+#else
+    return false;
+#endif
+  }
+
   template<typename scalar_t,typename integer_t> void
   FrontGPU<scalar_t,integer_t>::extract_CB_sub_matrix
   (const std::vector<std::size_t>& I, const std::vector<std::size_t>& J,

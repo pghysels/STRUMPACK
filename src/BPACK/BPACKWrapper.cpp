@@ -540,6 +540,22 @@ namespace strumpack {
     (F2Cptr& ho_bf, BPACK_sketch_device_fn<std::complex<double>> sketch) {
       z_c_bpack_set_sketch_device_callback(&ho_bf, sketch);
     }
+    template<> void BPACK_set_block_device_callback<float>
+    (F2Cptr& ho_bf, BPACK_block_device_fn<float> blocks) {
+      s_c_bpack_set_block_device_callback(&ho_bf, blocks);
+    }
+    template<> void BPACK_set_block_device_callback<double>
+    (F2Cptr& ho_bf, BPACK_block_device_fn<double> blocks) {
+      d_c_bpack_set_block_device_callback(&ho_bf, blocks);
+    }
+    template<> void BPACK_set_block_device_callback<std::complex<float>>
+    (F2Cptr& ho_bf, BPACK_block_device_fn<std::complex<float>> blocks) {
+      c_c_bpack_set_block_device_callback(&ho_bf, blocks);
+    }
+    template<> void BPACK_set_block_device_callback<std::complex<double>>
+    (F2Cptr& ho_bf, BPACK_block_device_fn<std::complex<double>> blocks) {
+      z_c_bpack_set_block_device_callback(&ho_bf, blocks);
+    }
 
     template<> void BPACK_construct_matvec_compute<float>
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats, F2Cptr& msh,
@@ -911,6 +927,46 @@ namespace strumpack {
       return done != 0;
     }
 
+    template<> bool BPACK_extract_elements_device<float>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Ninter, int Nallrows,
+     int Nallcols, int* allrows, int* allcols, int* rowidx, int* colidx,
+     void** dout, std::int64_t* ldo, int* drows, int* dcols, void* stream) {
+      int done = 0;
+      s_c_bpack_extractelement_device
+        (&ho_bf, &options, &ptree, &Ninter, &Nallrows, &Nallcols, allrows,
+         allcols, rowidx, colidx, dout, ldo, drows, dcols, stream, &done);
+      return done != 0;
+    }
+    template<> bool BPACK_extract_elements_device<double>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Ninter, int Nallrows,
+     int Nallcols, int* allrows, int* allcols, int* rowidx, int* colidx,
+     void** dout, std::int64_t* ldo, int* drows, int* dcols, void* stream) {
+      int done = 0;
+      d_c_bpack_extractelement_device
+        (&ho_bf, &options, &ptree, &Ninter, &Nallrows, &Nallcols, allrows,
+         allcols, rowidx, colidx, dout, ldo, drows, dcols, stream, &done);
+      return done != 0;
+    }
+    template<> bool BPACK_extract_elements_device<std::complex<float>>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Ninter, int Nallrows,
+     int Nallcols, int* allrows, int* allcols, int* rowidx, int* colidx,
+     void** dout, std::int64_t* ldo, int* drows, int* dcols, void* stream) {
+      int done = 0;
+      c_c_bpack_extractelement_device
+        (&ho_bf, &options, &ptree, &Ninter, &Nallrows, &Nallcols, allrows,
+         allcols, rowidx, colidx, dout, ldo, drows, dcols, stream, &done);
+      return done != 0;
+    }
+    template<> bool BPACK_extract_elements_device<std::complex<double>>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Ninter, int Nallrows,
+     int Nallcols, int* allrows, int* allcols, int* rowidx, int* colidx,
+     void** dout, std::int64_t* ldo, int* drows, int* dcols, void* stream) {
+      int done = 0;
+      z_c_bpack_extractelement_device
+        (&ho_bf, &options, &ptree, &Ninter, &Nallrows, &Nallcols, allrows,
+         allcols, rowidx, colidx, dout, ldo, drows, dcols, stream, &done);
+      return done != 0;
+    }
     template<> void BPACK_extract_sketches<double>
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
      F2Cptr& ptree, int Nsketch, int Nallrows, int Nallcols,

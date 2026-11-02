@@ -105,12 +105,17 @@ namespace strumpack {
               int ntasks, T* out, cudaStream_t stream);
     /**
      * cb_gather: item q's output (m x n at out + off) is CB(ri[i],
-     * cj[j]); a task is a range j0 to j1 of an item's columns.
+     * cj[j]); a task is a range j0 to j1 of an item's columns.  With dst
+     * it is added into dst(drows[i], dcols[j]) instead (leading dimension
+     * dld): an H2 parent's block kept on the device.
      */
     struct CBGatherItem {
       int m;
       const int *ri, *cj;
       std::size_t off;
+      void* dst = nullptr;
+      std::int64_t dld = 0;
+      const int *drows = nullptr, *dcols = nullptr;
     };
     struct CBGatherTask { int item, j0, j1; };
     template<typename T> void

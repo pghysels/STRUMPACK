@@ -672,10 +672,17 @@ namespace strumpack {
                      const CBGatherTask* tasks, T* out) {
       const auto t = tasks[blockIdx.x];
       const auto q = items[t.item];
+      T* dst = static_cast<T*>(q.dst);
       for (int j=t.j0; j<t.j1; j++) {
         const T* c = CB + std::size_t(q.cj[j])*ld;
-        T* o = out + q.off + std::size_t(j)*q.m;
-        for (int i=threadIdx.x; i<q.m; i+=blockDim.x) o[i] = c[q.ri[i]];
+        if (dst) {
+          // (a block's rows and columns go to distinct places)
+          T* o = dst + std::size_t(q.dcols[j])*q.dld;
+          for (int i=threadIdx.x; i<q.m; i+=blockDim.x) o[q.drows[i]] += c[q.ri[i]];
+        } else {
+          T* o = out + q.off + std::size_t(j)*q.m;
+          for (int i=threadIdx.x; i<q.m; i+=blockDim.x) o[i] = c[q.ri[i]];
+        }
       }
     }
 

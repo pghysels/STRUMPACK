@@ -155,7 +155,17 @@ namespace strumpack {
         t_entries += t.elapsed() - t0;
         return done;
       };
-      H_->compress(Aelem, Asketch, Asketch_device);
+      auto Aelem_device = [&](std::vector<std::vector<std::size_t>>& I,
+                              std::vector<std::vector<std::size_t>>& J,
+                              const std::vector<bpack::SketchTarget>& B,
+                              void* stream) {
+        to_global(I, J);
+        const double t0 = t.elapsed();
+        const bool done = element_extraction_device(A, I, J, B, stream);
+        t_entries += t.elapsed() - t0;
+        return done;
+      };
+      H_->compress(Aelem, Asketch, Asketch_device, Aelem_device);
       H_->factor();
     }
 
@@ -250,6 +260,104 @@ namespace strumpack {
       sketches.push_back(CBSketch<scalar_t>{of[q], std::vector<int>(oO[q].begin(), oO[q].end()),
                                             std::move(Y[q])});
     return true;
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  FrontH2Only<scalar_t,integer_t>::CB_extract_device
+  (const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   const std::vector<CBBlockTarget>& B, void* stream) const {
+    if (!H_ || !H_->partial() || !this->dim_upd()) return true;
+    // (as FrontHODLR::extract_CB_sub_matrix_blocks: each block's rows and
+    // columns in the update set, and their places in the parent's block)
+    const std::size_t nB = I.size();
+    std::vector<std::vector<std::size_t>> lI(nB), lJ(nB), oI(nB), oJ(nB);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t b=0; b<nB; b++) {
+      this->find_upd_indices(I[b], lI[b], oI[b]);
+      this->find_upd_indices(J[b], lJ[b], oJ[b]);
+#if defined(STRUMPACK_PERMUTE_CB)
+      if (this->CB_perm_.size() == std::size_t(this->dim_upd())) {
+        for (auto& li : lI[b]) li = this->CB_perm_[li];
+        for (auto& lj : lJ[b]) lj = this->CB_perm_[lj];
+      }
+#endif
+    }
+    std::vector<std::vector<std::size_t>> LI, LJ;
+    std::vector<bpack::SketchTarget> tg;
+    std::vector<std::vector<int>> rows, cols;
+    for (std::size_t b=0; b<nB; b++) {
+      if (lI[b].empty() || lJ[b].empty()) continue;
+      LI.push_back(std::move(lI[b]));
+      LJ.push_back(std::move(lJ[b]));
+      tg.push_back({B[b].p, B[b].ld});
+      rows.emplace_back(oI[b].begin(), oI[b].end());
+      cols.emplace_back(oJ[b].begin(), oJ[b].end());
+    }
+    if (LI.empty()) return true;
+    return H_->extract_elements_device(LI, LJ, tg, rows, cols, stream);
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  FrontH2Only<scalar_t,integer_t>::element_extraction_device
+  (const SpMat_t& A, const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   const std::vector<bpack::SketchTarget>& B, void* stream) const {
+#if defined(STRUMPACK_USE_CUDA)
+    // (a child whose CB is on the host only would send all its entries as
+    // adds: the host's blocks are asked for instead)
+    for (auto* ch : {lchild_.get(), rchild_.get()})
+      if (ch && !dynamic_cast<const FrontH2Only<scalar_t,integer_t>*>(ch) &&
+          (ch->host_CB() || !ch->has_device_CB()))
+        return false;
+    const std::size_t nk = I.size();
+    std::vector<CBBlockTarget> tg(nk);
+    for (std::size_t k=0; k<nk; k++) tg[k] = {B[k].p, B[k].ld};
+    // the host's part as entries (k, i, j, value), added on the device at
+    // the end: the sparse matrix's nonzeros, and a child that could not
+    // add its blocks there (no device memory) by its host copy
+    std::vector<int> ek, ei, ej;
+    std::vector<scalar_t> ev;
+    for (auto* ch : {lchild_.get(), rchild_.get()}) {
+      if (!ch) continue;
+      auto sc = dynamic_cast<const FrontH2Only<scalar_t,integer_t>*>(ch);
+      if (sc ? sc->CB_extract_device(I, J, tg, stream)
+          : ch->extract_CB_sub_matrix_blocks_into(I, J, tg))
+        continue;
+      std::vector<DenseM_t> Bh;
+      ch->extract_CB_sub_matrix_blocks(I, J, Bh, 0);
+      for (std::size_t k=0; k<nk; k++)
+        for (std::size_t j=0; j<Bh[k].cols(); j++)
+          for (std::size_t i=0; i<Bh[k].rows(); i++)
+            if (Bh[k](i, j) != scalar_t(0)) {
+              ek.push_back(int(k));
+              ei.push_back(int(i));
+              ej.push_back(int(j));
+              ev.push_back(Bh[k](i, j));
+            }
+    }
+    std::vector<std::vector<Triplet<scalar_t,int>>> nz(nk);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t k=0; k<nk; k++)
+      A.extract_separator_nonzeros(this->sep_end_, I[k], J[k], nz[k]);
+    for (std::size_t k=0; k<nk; k++)
+      for (const auto& t : nz[k]) {
+        ek.push_back(int(k));
+        ei.push_back(t.r);
+        ej.push_back(t.c);
+        ev.push_back(t.v);
+      }
+    std::vector<void*> dst(nk);
+    std::vector<std::int64_t> ld(nk);
+    for (std::size_t k=0; k<nk; k++) {
+      dst[k] = B[k].p;
+      ld[k] = B[k].ld;
+    }
+    gpu::add_entries(dst, ld, ek, ei, ej, ev, static_cast<cudaStream_t>(stream));
+    return true;
+#else
+    return false;
+#endif
   }
 
   template<typename scalar_t,typename integer_t> bool

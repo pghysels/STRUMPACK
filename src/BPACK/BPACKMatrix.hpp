@@ -142,6 +142,14 @@ namespace strumpack {
         <bool(VecVec_t& I, VecVec_t& J, const std::vector<SketchOmega>& W,
               bool transposed, const std::vector<SketchTarget>& Y,
               void* stream)>;
+      /**
+       * The same for the blocks' entries: A(I[k], J[k]) added into
+       * device memory B[k] (zeroed by the caller); false, nothing
+       * written, when it did not.
+       */
+      using delem_blocks_device_t = typename std::function
+        <bool(VecVec_t& I, VecVec_t& J, const std::vector<SketchTarget>& B,
+              void* stream)>;
 
       /**
        * Default constructor, makes an empty 0 x 0 matrix.
@@ -466,11 +474,13 @@ namespace strumpack {
                     const delem_sketch_t& Asketch);
       /**
        * As compress(Aelem, Asketch), with Asketch_device tried first for
-       * a one-rank GPU H2's sketches.
+       * a one-rank GPU H2's sketches, and Aelem_device (when given) for
+       * its blocks' entries.
        */
       void compress(const delem_blocks_t& Aelem,
                     const delem_sketch_t& Asketch,
-                    const delem_sketch_device_t& Asketch_device);
+                    const delem_sketch_device_t& Asketch_device,
+                    const delem_blocks_device_t& Aelem_device = {});
 
       /**
        * Construct the compressed representation of the matrix,
@@ -635,6 +645,16 @@ namespace strumpack {
                                    const std::vector<SketchTarget>& Y,
                                    const std::vector<std::vector<int>>& cols,
                                    void* stream);
+      /**
+       * A partial H2's blocks on one rank (GPU) added into device memory:
+       * entry (i, j) of block k into (rows[k][i], cols[k][j]) of target
+       * B[k].  False when it declined, nothing written.
+       */
+      bool extract_elements_device(const VecVec_t& I, const VecVec_t& J,
+                                   const std::vector<SketchTarget>& B,
+                                   const std::vector<std::vector<int>>& rows,
+                                   const std::vector<std::vector<int>>& cols,
+                                   void* stream);
 
       /**
        * Extract a submatrix defined by index sets I (rows) and J
@@ -767,6 +787,7 @@ namespace strumpack {
       delem_blocks_t h2_delem_;
       delem_sketch_t h2_dsketch_;
       delem_sketch_device_t h2_dsketch_device_;
+      delem_blocks_device_t h2_delem_device_;
       std::unique_ptr<BLACSGrid> h2_gloc_, h2_gnull_;
       std::unique_ptr<AelemCommPtrs<scalar_t>> h2_delem_ptrs_;
 
@@ -791,6 +812,8 @@ namespace strumpack {
       const typename BPACKMatrix<scalar_t>::delem_sketch_t* Asketch = nullptr;
       const typename BPACKMatrix<scalar_t>::delem_sketch_device_t*
       Asketch_device = nullptr;
+      const typename BPACKMatrix<scalar_t>::delem_blocks_device_t*
+      Aelem_device = nullptr;
     };
 
     template<typename scalar_t> void BPACK_block_evaluation

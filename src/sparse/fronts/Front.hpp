@@ -72,6 +72,12 @@ namespace strumpack {
     std::int64_t ld = 0;
     std::vector<int> cols;
   };
+  // Where a parent's block kept on the device is (column major at p,
+  // leading dimension ld): a child adds its entries there.
+  struct CBBlockTarget {
+    void* p = nullptr;
+    std::int64_t ld = 0;
+  };
 
   template<typename scalar_t,typename integer_t> class Front {
     using DenseM_t = DenseMatrix<scalar_t>;
@@ -306,6 +312,16 @@ namespace strumpack {
     virtual bool sketch_device_CB_into
     (bool transposed, const std::vector<CBSketchPart>& parts,
      const std::vector<CBSketchTarget>& targets) const {
+      return false;
+    }
+    // The blocks CB(I[k], J[k]) (I, J: the parent's indices, as
+    // extract_CB_sub_matrix_blocks) added into device blocks targets[k]
+    // from a CB on the device, complete on return; false without one or
+    // the memory for it (nothing written).
+    virtual bool extract_CB_sub_matrix_blocks_into
+    (const std::vector<std::vector<std::size_t>>& I,
+     const std::vector<std::vector<std::size_t>>& J,
+     const std::vector<CBBlockTarget>& targets) const {
       return false;
     }
 
