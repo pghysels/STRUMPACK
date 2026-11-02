@@ -27,6 +27,7 @@
  *
  */
 #include <array>
+#include <mutex>
 
 #include "FrontGPU.hpp"
 #include "FrontGPUKernels.hpp"
@@ -39,6 +40,53 @@
 
 
 namespace strumpack {
+
+  namespace {
+    // The pinned host memory of a subtree's factorization (the factors'
+    // staging, the small fronts' data, the assembly lists), kept for the
+    // run and lent to one subtree at a time: each subtree pinned ~0.4 GB
+    // afresh and unpinned it again at its end, ~0.3 s a subtree (4.6 of a
+    // critical rank's 9.4 s of dense subtrees under H2 fronts, Poisson
+    // 400^3, 64 ranks).  A subtree that finds it lent pins its own, as
+    // before.  Never freed: the CUDA runtime's shutdown would race a static
+    // destructor.
+    class PinnedLease {
+    public:
+      explicit PinnedLease(std::size_t bytes) {
+        auto& c = cache();
+        std::lock_guard<std::mutex> lock(c.m);
+        if (c.lent) return;
+        if (c.mem.size() < bytes) {
+          const std::size_t grown = std::max(bytes, c.mem.size() + c.mem.size()/4);
+          c.mem = gpu::HostMemory<char>();
+          c.mem = gpu::HostMemory<char>(grown);
+        }
+        c.lent = true;
+        data_ = c.mem.data();
+      }
+      ~PinnedLease() {
+        if (!data_) return;
+        auto& c = cache();
+        std::lock_guard<std::mutex> lock(c.m);
+        c.lent = false;
+      }
+      PinnedLease(const PinnedLease&) = delete;
+      PinnedLease& operator=(const PinnedLease&) = delete;
+      // null when another subtree holds the memory
+      char* data() const { return data_; }
+    private:
+      struct Cache {
+        std::mutex m;
+        bool lent = false;
+        gpu::HostMemory<char> mem;
+      };
+      static Cache& cache() {
+        static Cache* c = new Cache;
+        return *c;
+      }
+      char* data_ = nullptr;
+    };
+  }
 
   template<typename scalar_t, typename integer_t> class LevelInfo {
     using F_t = Front<scalar_t,integer_t>;
@@ -633,12 +681,34 @@ namespace strumpack {
       }
       max_pinned = std::max(max_pinned, L.factors_small);
     }
-    gpu::HostMemory<scalar_t> pinned(2*max_pinned);
-    gpu::HostMemory<gpu::FrontData<scalar_t>> fdata(max_small_fronts);
     std::size_t peak_hea_mem = 0;
     for (int l=lvls-1; l>=0; l--)
       peak_hea_mem = std::max(peak_hea_mem, ldata[l].ea_bytes);
-    gpu::HostMemory<char> hea_mem(peak_hea_mem);
+    // the factors' staging (two halves), the small fronts' data and the
+    // assembly lists, in the lent pinned memory when it is free
+    auto up = [](std::size_t b) { return (b + 255) / 256 * 256; };
+    const std::size_t b_pinned = up(2*max_pinned*sizeof(scalar_t)),
+      b_fdata = up(max_small_fronts*sizeof(gpu::FrontData<scalar_t>));
+    PinnedLease lease(b_pinned + b_fdata + peak_hea_mem);
+    gpu::HostMemory<scalar_t> own_pinned;
+    gpu::HostMemory<gpu::FrontData<scalar_t>> own_fdata;
+    gpu::HostMemory<char> own_hea_mem;
+    scalar_t* pinned;
+    gpu::FrontData<scalar_t>* fdata;
+    char* hea_mem;
+    if (lease.data()) {
+      pinned = reinterpret_cast<scalar_t*>(lease.data());
+      fdata = reinterpret_cast<gpu::FrontData<scalar_t>*>
+        (lease.data() + b_pinned);
+      hea_mem = lease.data() + b_pinned + b_fdata;
+    } else {
+      own_pinned = gpu::HostMemory<scalar_t>(2*max_pinned);
+      own_fdata = gpu::HostMemory<gpu::FrontData<scalar_t>>(max_small_fronts);
+      own_hea_mem = gpu::HostMemory<char>(peak_hea_mem);
+      pinned = own_pinned.data();
+      fdata = own_fdata.data();
+      hea_mem = own_hea_mem.data();
+    }
     gpu::DeviceMemory<char> all_dmem;
     try {
       all_dmem = gpu::DeviceMemory<char>(peak_dmem);
@@ -721,8 +791,7 @@ namespace strumpack {
         host_factors += L.factors_small;
 
         if (!chunks.empty()) {
-          scalar_t* pin[2] = {pinned.template as<scalar_t>(),
-            pinned.template as<scalar_t>() + max_pinned};
+          scalar_t* pin[2] = {pinned, pinned + max_pinned};
           std::vector<gpu::Event> events(chunks.size());
 
           for (std::size_t c=0, n=L.small_fronts; c<chunks.size(); c++) {
@@ -815,10 +884,38 @@ namespace strumpack {
       // }
     }
     const std::size_t dupd = dim_upd();
-    if (dupd) { // get the contribution block from the device
+    if (dupd) {
+      // get the contribution block from the device through the pinned
+      // halves, the threads copying a piece out while the next comes over
+      // (a synchronous copy into the new block faulted its pages in on one
+      // thread: 1.8 of those 9.4 s)
+      for (auto& s : streams) s.synchronize();
       host_Schur_.reset(new scalar_t[dupd*dupd]);
-      gpu::copy_device_to_host
-        (host_Schur_.get(), reinterpret_cast<scalar_t*>(old_work), dupd*dupd);
+      if (!max_pinned)  // (no front staged anything: no halves)
+        gpu::copy_device_to_host
+          (host_Schur_.get(), reinterpret_cast<scalar_t*>(old_work), dupd*dupd);
+      const std::size_t n = max_pinned ? dupd*dupd : 0,
+        pieces = max_pinned ? (n + max_pinned - 1) / max_pinned : 0;
+      auto src = reinterpret_cast<const scalar_t*>(old_work);
+      auto dst = host_Schur_.get();
+      scalar_t* pin[2] = {pinned, pinned + max_pinned};
+      gpu::Event got[2];
+      auto start = [&](std::size_t k) {
+        const std::size_t at = k * max_pinned;
+        gpu::copy_device_to_host_async<scalar_t>
+          (pin[k % 2], src + at, std::min(max_pinned, n - at), copy_stream);
+        got[k % 2].record(copy_stream);
+      };
+      if (pieces) start(0);
+      for (std::size_t k=0; k<pieces; k++) {
+        if (k+1 < pieces) start(k+1);
+        got[k % 2].synchronize();
+        const std::size_t at = k * max_pinned,
+          m = std::min(max_pinned, n - at);
+        const scalar_t* p = pin[k % 2];
+#pragma omp parallel for schedule(static)
+        for (std::size_t i=0; i<m; i++) dst[at+i] = p[i];
+      }
       F22_ = DenseMW_t(dupd, dupd, host_Schur_.get(), dupd);
     }
     return err_code;
