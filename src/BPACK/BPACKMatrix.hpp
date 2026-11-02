@@ -71,6 +71,16 @@ namespace strumpack {
     };
 
     /**
+     * A sketch's place in device memory (a GPU H2 on one rank, which asks
+     * for its sketches there first): column j of the d x n sketch at p +
+     * j*ld, its entries added in.
+     */
+    struct SketchTarget {
+      void* p = nullptr;
+      std::int64_t ld = 0;
+    };
+
+    /**
      * \class BPACKMatrix
      *
      * \brief Hierarchically low-rank matrix representation.
@@ -122,6 +132,16 @@ namespace strumpack {
         <void(VecVec_t& I, VecVec_t& J, const std::vector<SketchOmega>& W,
               std::vector<DistMW_t>& Y, const std::vector<int>& owner,
               bool transposed)>;
+      /**
+       * The same sketches of a one-rank GPU H2 added into device memory,
+       * Y[k] (zeroed by the caller), its writes complete on return; on the
+       * stream's device.  False when it did not (nothing written): the
+       * sketches are then asked of the host callback.
+       */
+      using delem_sketch_device_t = typename std::function
+        <bool(VecVec_t& I, VecVec_t& J, const std::vector<SketchOmega>& W,
+              bool transposed, const std::vector<SketchTarget>& Y,
+              void* stream)>;
 
       /**
        * Default constructor, makes an empty 0 x 0 matrix.
@@ -444,6 +464,13 @@ namespace strumpack {
        */
       void compress(const delem_blocks_t& Aelem,
                     const delem_sketch_t& Asketch);
+      /**
+       * As compress(Aelem, Asketch), with Asketch_device tried first for
+       * a one-rank GPU H2's sketches.
+       */
+      void compress(const delem_blocks_t& Aelem,
+                    const delem_sketch_t& Asketch,
+                    const delem_sketch_device_t& Asketch_device);
 
       /**
        * Construct the compressed representation of the matrix,
@@ -596,6 +623,18 @@ namespace strumpack {
                                   const std::vector<SketchOmega>& W,
                                   const std::vector<int>& owner,
                                   bool transposed, std::vector<DenseM_t>& Y);
+      /**
+       * The same sketches of a partial H2 on one rank (GPU), added into
+       * device memory: Y[k]'s column c into column cols[k][c] of target
+       * Y[k].  False when it declined (another format, more ranks, the
+       * host's H2), nothing written.
+       */
+      bool extract_sketches_device(const VecVec_t& I, const VecVec_t& J,
+                                   const std::vector<SketchOmega>& W,
+                                   bool transposed,
+                                   const std::vector<SketchTarget>& Y,
+                                   const std::vector<std::vector<int>>& cols,
+                                   void* stream);
 
       /**
        * Extract a submatrix defined by index sets I (rows) and J
@@ -727,6 +766,7 @@ namespace strumpack {
       // the blocks are wrapped on, and the struct handed to ButterflyPACK.
       delem_blocks_t h2_delem_;
       delem_sketch_t h2_dsketch_;
+      delem_sketch_device_t h2_dsketch_device_;
       std::unique_ptr<BLACSGrid> h2_gloc_, h2_gnull_;
       std::unique_ptr<AelemCommPtrs<scalar_t>> h2_delem_ptrs_;
 
@@ -749,6 +789,8 @@ namespace strumpack {
       const BLACSGrid* gl;
       const BLACSGrid* g0;
       const typename BPACKMatrix<scalar_t>::delem_sketch_t* Asketch = nullptr;
+      const typename BPACKMatrix<scalar_t>::delem_sketch_device_t*
+      Asketch_device = nullptr;
     };
 
     template<typename scalar_t> void BPACK_block_evaluation

@@ -29,6 +29,7 @@
 #ifndef FRONT_HPP
 #define FRONT_HPP
 
+#include <cstdint>
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -62,6 +63,14 @@ namespace strumpack {
     int d = 0;
     std::vector<int> yidx, widx, wptr, witem;
     std::vector<double> wval;
+  };
+  // Where such a part's sketch goes when the parent keeps its sketch on
+  // the device: column y added into column cols[y] of the d x n block at p
+  // (column major, leading dimension ld).
+  struct CBSketchTarget {
+    void* p = nullptr;
+    std::int64_t ld = 0;
+    std::vector<int> cols;
   };
 
   template<typename scalar_t,typename integer_t> class Front {
@@ -289,6 +298,14 @@ namespace strumpack {
                                   const std::vector<CBSketchPart>& parts,
                                   std::vector<scalar_t>& out,
                                   std::vector<std::size_t>& off) const {
+      return false;
+    }
+    // The same with part q's sketch added into its device place
+    // targets[q] instead (CBSketchTarget), complete on return; false
+    // without the CB on the device or the memory for it (nothing written).
+    virtual bool sketch_device_CB_into
+    (bool transposed, const std::vector<CBSketchPart>& parts,
+     const std::vector<CBSketchTarget>& targets) const {
       return false;
     }
 

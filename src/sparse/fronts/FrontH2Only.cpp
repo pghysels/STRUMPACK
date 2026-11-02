@@ -4,6 +4,9 @@
  */
 #include "FrontH2Only.hpp"
 #include "BPACK/BPACKWrapper.hpp"
+#if defined(STRUMPACK_USE_CUDA)
+#include "FrontGPUKernels.hpp"
+#endif
 
 #include <array>
 
@@ -136,7 +139,23 @@ namespace strumpack {
         extract_sketch(A, I, J, W, Yl, transposed, task_depth);
         t_entries += t.elapsed() - t0;
       };
-      H_->compress(Aelem, Asketch);
+      // (one rank: the sketches straight into the H2's device outputs,
+      // the children's there too)
+      auto Asketch_device = [&](std::vector<std::vector<std::size_t>>& I,
+                                std::vector<std::vector<std::size_t>>& J,
+                                const std::vector<bpack::SketchOmega>& W,
+                                bool transposed,
+                                const std::vector<bpack::SketchTarget>& Y,
+                                void* stream) {
+        to_global(I, J);
+        const double t0 = t.elapsed();
+        std::vector<DenseMW_t> none;
+        const bool done = extract_sketch
+          (A, I, J, W, none, transposed, task_depth, &Y, stream);
+        t_entries += t.elapsed() - t0;
+        return done;
+      };
+      H_->compress(Aelem, Asketch, Asketch_device);
       H_->factor();
     }
 
@@ -233,12 +252,50 @@ namespace strumpack {
     return true;
   }
 
-  template<typename scalar_t,typename integer_t> void
+  template<typename scalar_t,typename integer_t> bool
+  FrontH2Only<scalar_t,integer_t>::CB_sketches_device
+  (const std::vector<std::vector<std::size_t>>& I,
+   const std::vector<std::vector<std::size_t>>& J,
+   const std::vector<bpack::SketchOmega>& W, bool transposed,
+   const std::vector<bpack::SketchTarget>& Y, void* stream) const {
+    if (!H_ || !H_->partial()) return true;  // (no contribution block)
+    std::vector<std::vector<std::size_t>> lW, lO, oO;
+    std::vector<bpack::SketchOmega> lw;
+    std::vector<std::size_t> of;
+    CB_sketch_requests(*this, I, J, W, of, lW, lO, oO, lw);
+#if defined(STRUMPACK_PERMUTE_CB)
+    if (this->CB_perm_.size() == std::size_t(this->dim_upd()))
+      for (auto* L : {&lW, &lO})
+        for (auto& l : *L)
+          for (auto& x : l) x = this->CB_perm_[x];
+#endif
+    // request q's columns go to columns oO[q] of its parent request's
+    std::vector<bpack::SketchTarget> tg(of.size());
+    std::vector<std::vector<int>> cols(of.size());
+    for (std::size_t q=0; q<of.size(); q++) {
+      tg[q] = Y[of[q]];
+      cols[q].assign(oO[q].begin(), oO[q].end());
+    }
+    return H_->extract_sketches_device(lW, lO, lw, transposed, tg, cols, stream);
+  }
+
+  template<typename scalar_t,typename integer_t> bool
   FrontH2Only<scalar_t,integer_t>::extract_sketch
   (const SpMat_t& A, const std::vector<std::vector<std::size_t>>& I,
    const std::vector<std::vector<std::size_t>>& J,
    const std::vector<bpack::SketchOmega>& W, std::vector<DenseMW_t>& Y,
-   bool transposed, int task_depth) const {
+   bool transposed, int task_depth,
+   const std::vector<bpack::SketchTarget>* ydev, void* stream) const {
+#if !defined(STRUMPACK_USE_CUDA)
+    if (ydev) return false;
+#endif
+    // (on the device: a child whose CB is on the host only would send all
+    // its entries as adds, so the host's sketches are asked for instead)
+    if (ydev)
+      for (auto* ch : {lchild_.get(), rchild_.get()})
+        if (ch && !dynamic_cast<const FrontH2Only<scalar_t,integer_t>*>(ch) &&
+            (ch->host_CB() || !ch->has_device_CB()))
+          return false;
     const std::size_t nk = I.size();
     // the blocks: A(I, J), or A(J, I) with W over its columns
     const auto& R = transposed ? J : I;
@@ -262,13 +319,30 @@ namespace strumpack {
         wdest[k][at] = w.dest[e];
         wval[k][at] = w.val[e];
       }
-      Y[k].zero();
+      if (!ydev) Y[k].zero();
     }
+    // x into entry (i, q) of request k's sketch: on the host Y[k], with
+    // ydev a thread's list of adds, added on the device at the end
+    struct Adds {
+      std::vector<int> k, i, q;
+      std::vector<scalar_t> v;
+    };
+    std::vector<Adds> adds(ydev ? omp_get_max_threads() : 0);
+    auto addY = [&](std::size_t k, int i, int q, scalar_t x) {
+      if (!ydev) {
+        Y[k](i, q) += x;
+        return;
+      }
+      auto& a = adds[omp_get_thread_num()];
+      a.k.push_back(int(k));
+      a.i.push_back(i);
+      a.q.push_back(q);
+      a.v.push_back(x);
+    };
     // values of block k into its sketch: each(add) calls add(i, j, x) for
     // its value x at row i and column j of the block
     auto sketch = [&](std::size_t k, const auto& each) {
       if (!W[k].d) return;
-      auto& Yk = Y[k];
       const auto& st = wstart[k];
       const auto& wd = wdest[k];
       const auto& wv = wval[k];
@@ -277,21 +351,23 @@ namespace strumpack {
         if (x == scalar_t(0)) return;
         const int p = transposed ? j : i, q = transposed ? i : j;
         for (int e=st[p]; e<st[p+1]; e++)
-          Yk(wd[e], q) += scalar_t(wv[e]) * x;
+          addY(k, wd[e], q, scalar_t(wv[e]) * x);
       });
     };
     for (auto* ch : {lchild_.get(), rchild_.get()}) {
       if (!ch) continue;
-      // an H2 child sketches its contribution itself
+      // an H2 child sketches its contribution itself (with ydev into the
+      // device outputs)
       auto sc = dynamic_cast<const FrontH2Only<scalar_t,integer_t>*>(ch);
+      if (sc && ydev && sc->CB_sketches_device(I, J, W, transposed, *ydev, stream))
+        continue;
       std::vector<CBSketch<scalar_t>> sks;
       if (sc && sc->CB_sketches(I, J, W, transposed, sks)) {
 #pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
         for (std::size_t q=0; q<sks.size(); q++) {
           const auto& sk = sks[q];
-          auto& Yk = Y[sk.k];
           for (std::size_t c=0; c<sk.cp.size(); c++)
-            for (int i=0; i<W[sk.k].d; i++) Yk(i, sk.cp[c]) += sk.Y(i, c);
+            for (int i=0; i<W[sk.k].d; i++) addY(sk.k, i, sk.cp[c], sk.Y(i, c));
         }
         continue;
       }
@@ -357,18 +433,30 @@ namespace strumpack {
               p.wval[at] = wval[k][e];
             }
         }
+        if (ydev) {
+          // (each part straight into its request's device output, its
+          // columns at their positions there)
+          std::vector<CBSketchTarget> tg(hit.size());
+          for (std::size_t h=0; h<hit.size(); h++) {
+            const auto k = hit[h];
+            const auto& yc = transposed ? oR[k] : oC[k];
+            tg[h].p = (*ydev)[k].p;
+            tg[h].ld = (*ydev)[k].ld;
+            tg[h].cols.assign(yc.begin(), yc.end());
+          }
+          if (ch->sketch_device_CB_into(transposed, parts, tg)) continue;
+        }
         std::vector<scalar_t> ys;
         std::vector<std::size_t> yoff;
         if (ch->sketch_device_CB(transposed, parts, ys, yoff)) {
 #pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
           for (std::size_t h=0; h<hit.size(); h++) {
             const auto k = hit[h];
-            auto& Yk = Y[k];
             const auto& yc = transposed ? oR[k] : oC[k];
             const int d = W[k].d;
             const scalar_t* v = ys.data() + yoff[h];
             for (std::size_t y=0; y<yc.size(); y++)
-              for (int j=0; j<d; j++) Yk(j, yc[y]) += v[j + y*d];
+              for (int j=0; j<d; j++) addY(k, j, yc[y], v[j + y*d]);
           }
           continue;
         }
@@ -482,6 +570,33 @@ namespace strumpack {
         sketch(k, [&](const auto& add) {
           for (const auto& t : nz) add(t.r, t.c, t.v); });
     }
+#if defined(STRUMPACK_USE_CUDA)
+    if (ydev) {
+      // the host's adds, all threads' lists, on the device in one call
+      Adds all;
+      std::size_t n = 0;
+      for (const auto& a : adds) n += a.v.size();
+      all.k.reserve(n);
+      all.i.reserve(n);
+      all.q.reserve(n);
+      all.v.reserve(n);
+      for (const auto& a : adds) {
+        all.k.insert(all.k.end(), a.k.begin(), a.k.end());
+        all.i.insert(all.i.end(), a.i.begin(), a.i.end());
+        all.q.insert(all.q.end(), a.q.begin(), a.q.end());
+        all.v.insert(all.v.end(), a.v.begin(), a.v.end());
+      }
+      std::vector<void*> dst(nk);
+      std::vector<std::int64_t> ld(nk);
+      for (std::size_t k=0; k<nk; k++) {
+        dst[k] = (*ydev)[k].p;
+        ld[k] = (*ydev)[k].ld;
+      }
+      gpu::add_entries(dst, ld, all.k, all.i, all.q, all.v,
+                       static_cast<cudaStream_t>(stream));
+    }
+#endif
+    return true;
   }
 
   template<typename scalar_t,typename integer_t> long long

@@ -130,6 +130,19 @@ namespace strumpack {
     template<typename scalar_t> void BPACK_set_sketch_callbacks
     (F2Cptr& ho_bf, BPACK_sketch_fn<scalar_t> sketch,
      BPACK_sketch_fn<scalar_t> sketch_transposed);
+    // A sketch callback that adds on the device, tried first by a GPU H2
+    // on one rank (c_bpack_func_zmn_sketch_device, BPACK_wrapper.h): one
+    // orientation's requests, Y_n added into dout[n] (device memory,
+    // leading dimension ldo[n], zeroed), done = 1 when every request was
+    // added (complete on return), else 0 with nothing written.
+    template<typename scalar_t> using BPACK_sketch_device_fn = void (*)
+      (int* Nsketch, int* Nallrows, int* Nallcols, std::int64_t* Nallomega,
+       int* allrows, int* allcols, int* rowids, int* colids, int* sketchdim,
+       int* omegaidx, int* omega_row, int* omega_dest, double* omega_val,
+       void** dout, std::int64_t* ldo, int* transposed, void* stream,
+       int* done, C2Fptr fdata);
+    template<typename scalar_t> void BPACK_set_sketch_device_callback
+    (F2Cptr& ho_bf, BPACK_sketch_device_fn<scalar_t> sketch);
 
     template<typename scalar_t> void BPACK_construct_matvec_compute
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats,
@@ -221,6 +234,16 @@ namespace strumpack {
      int* allcols, int* rowidx, int* colidx, int* sketchdim, int* omegaidx,
      int* omega_row, int* omega_dest, double* omega_val, scalar_t* alldat_loc,
      int* pgidx, int Npmap, int* pmaps, bool transposed);
+    // The same sketches of a partial H2 on one rank, added into device
+    // outputs (c_bpack_extractsketch_device): Y_n into dout[n] (leading
+    // dimension ldo[n]), its column j into column dcols[c_n + j]; false when
+    // the matrix declined (nothing written).
+    template<typename scalar_t> bool BPACK_extract_sketches_device
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Nsketch, int Nallrows,
+     int Nallcols, std::int64_t Nallomega, int* allrows, int* allcols,
+     int* rowidx, int* colidx, int* sketchdim, int* omegaidx, int* omega_row,
+     int* omega_dest, double* omega_val, bool transposed, void** dout,
+     std::int64_t* ldo, int* dcols, void* stream);
 
     template<typename scalar_t> void LRBF_extract_elements
     (F2Cptr& lr_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,

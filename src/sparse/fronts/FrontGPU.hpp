@@ -89,6 +89,9 @@ namespace strumpack {
                           const std::vector<CBSketchPart>& parts,
                           std::vector<scalar_t>& out,
                           std::vector<std::size_t>& off) const override;
+    bool sketch_device_CB_into
+    (bool transposed, const std::vector<CBSketchPart>& parts,
+     const std::vector<CBSketchTarget>& targets) const override;
     void sample_CB(const Opts_t& opts, const DenseM_t& R,
                    DenseM_t& Sr, DenseM_t& Sc, F_t* pa, int task_depth)
       override;
@@ -135,6 +138,11 @@ namespace strumpack {
     bool keep_CB_on_device_ = false;
     mutable gpu::DeviceMemory<scalar_t> dCB_;
     void CB_to_host() const;
+    // sketch_device_CB(_into): into out from off[q], or with targets added
+    // into them
+    bool sketch_CB_parts(bool transposed, const std::vector<CBSketchPart>& parts,
+                         std::vector<scalar_t>* out, std::vector<std::size_t>* off,
+                         const std::vector<CBSketchTarget>* targets) const;
     std::vector<int> pivot_mem_;
     int* piv_ = nullptr;
 

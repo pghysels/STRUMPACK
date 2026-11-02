@@ -639,6 +639,7 @@ namespace strumpack {
       const auto t = tasks[blockIdx.x];
       const auto q = items[t.item];
       T* o = out + q.off;
+      T* dst = static_cast<T*>(q.dst);
       for (int y=t.y0; y<t.y1; y++) {
         const std::size_t yc = q.yidx[y];
         for (int j=threadIdx.x; j<q.d; j+=blockDim.x) {
@@ -647,7 +648,10 @@ namespace strumpack {
             const std::size_t w = q.widx[q.witem[e]];
             s += T(q.wval[e]) * (transposed ? CB[yc + w*ld] : CB[w + yc*ld]);
           }
-          o[j + std::size_t(y)*q.d] = s;
+          // (a part's columns go to distinct places, its rows to one
+          // thread each: no two threads add into one entry)
+          if (dst) dst[j + std::size_t(q.dcols[y])*q.dld] += s;
+          else o[j + std::size_t(y)*q.d] = s;
         }
       }
     }
@@ -686,6 +690,53 @@ namespace strumpack {
       gpu_check(cudaPeekAtLastError());
     }
 
+    __device__ void atomic_add_to(float* a, float v) { atomicAdd(a, v); }
+    __device__ void atomic_add_to(double* a, double v) { atomicAdd(a, v); }
+    template<typename T> __device__ void
+    atomic_add_to(thrust::complex<T>* a, thrust::complex<T> v) {
+      T* p = reinterpret_cast<T*>(a);
+      atomicAdd(p, v.real());
+      atomicAdd(p+1, v.imag());
+    }
+
+    template<typename T> __global__ void
+    add_entries_kernel(T* const* dst, const std::int64_t* ld, const int* k,
+                       const int* i, const int* q, const T* v,
+                       std::size_t n) {
+      const std::size_t e = std::size_t(blockIdx.x)*blockDim.x + threadIdx.x;
+      if (e >= n) return;
+      atomic_add_to(dst[k[e]] + i[e] + std::size_t(q[e])*ld[k[e]], v[e]);
+    }
+
+    template<typename T> void
+    add_entries(const std::vector<void*>& dst,
+                const std::vector<std::int64_t>& ld,
+                const std::vector<int>& k, const std::vector<int>& i,
+                const std::vector<int>& q, const std::vector<T>& v,
+                cudaStream_t stream) {
+      const std::size_t n = v.size(), nd = dst.size();
+      if (!n) return;
+      using T_ = typename cuda_type<T>::value_type;
+      auto al = [](std::size_t b) { return (b + 255) / 256 * 256; };
+      const std::size_t bd = al(nd*sizeof(void*)), bl = al(nd*sizeof(std::int64_t)),
+        bi = al(n*sizeof(int)), bv = al(n*sizeof(T));
+      char* d = nullptr;
+      gpu_check(cudaMallocAsync(reinterpret_cast<void**>(&d), bd + bl + 3*bi + bv, stream));
+      gpu_check(cudaMemcpyAsync(d, dst.data(), nd*sizeof(void*), cudaMemcpyHostToDevice, stream));
+      gpu_check(cudaMemcpyAsync(d + bd, ld.data(), nd*sizeof(std::int64_t), cudaMemcpyHostToDevice, stream));
+      gpu_check(cudaMemcpyAsync(d + bd + bl, k.data(), n*sizeof(int), cudaMemcpyHostToDevice, stream));
+      gpu_check(cudaMemcpyAsync(d + bd + bl + bi, i.data(), n*sizeof(int), cudaMemcpyHostToDevice, stream));
+      gpu_check(cudaMemcpyAsync(d + bd + bl + 2*bi, q.data(), n*sizeof(int), cudaMemcpyHostToDevice, stream));
+      gpu_check(cudaMemcpyAsync(d + bd + bl + 3*bi, v.data(), n*sizeof(T), cudaMemcpyHostToDevice, stream));
+      add_entries_kernel<T_><<<(n + 255) / 256, 256, 0, stream>>>
+        (reinterpret_cast<T_* const*>(d), reinterpret_cast<const std::int64_t*>(d + bd),
+         reinterpret_cast<const int*>(d + bd + bl), reinterpret_cast<const int*>(d + bd + bl + bi),
+         reinterpret_cast<const int*>(d + bd + bl + 2*bi), reinterpret_cast<const T_*>(d + bd + bl + 3*bi), n);
+      gpu_check(cudaPeekAtLastError());
+      gpu_check(cudaFreeAsync(d, stream));
+      gpu_check(cudaStreamSynchronize(stream));
+    }
+
 
     // explicit template instantiations
     template void cb_sketch(const float*, std::size_t, bool, const CBSketchItem*, const CBSketchTask*, int, float*, cudaStream_t);
@@ -696,6 +747,10 @@ namespace strumpack {
     template void cb_gather(const double*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, double*, cudaStream_t);
     template void cb_gather(const std::complex<float>*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, std::complex<float>*, cudaStream_t);
     template void cb_gather(const std::complex<double>*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, std::complex<double>*, cudaStream_t);
+    template void add_entries(const std::vector<void*>&, const std::vector<std::int64_t>&, const std::vector<int>&, const std::vector<int>&, const std::vector<int>&, const std::vector<float>&, cudaStream_t);
+    template void add_entries(const std::vector<void*>&, const std::vector<std::int64_t>&, const std::vector<int>&, const std::vector<int>&, const std::vector<int>&, const std::vector<double>&, cudaStream_t);
+    template void add_entries(const std::vector<void*>&, const std::vector<std::int64_t>&, const std::vector<int>&, const std::vector<int>&, const std::vector<int>&, const std::vector<std::complex<float>>&, cudaStream_t);
+    template void add_entries(const std::vector<void*>&, const std::vector<std::int64_t>&, const std::vector<int>&, const std::vector<int>&, const std::vector<int>&, const std::vector<std::complex<double>>&, cudaStream_t);
 
     template void assemble(unsigned int, AssembleData<float>*, AssembleData<float>*);
     template void assemble(unsigned int, AssembleData<double>*, AssembleData<double>*);

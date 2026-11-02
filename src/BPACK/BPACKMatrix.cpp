@@ -178,6 +178,39 @@ namespace strumpack {
     // The sketched blocks (BPACK_set_sketch_callbacks), unpacked for the
     // front's delem_sketch_t: 0-based indices and Omega entries, each
     // request's sketch wrapped on its owner (1 x 1 grids, as the blocks)
+    // A sketch callback's requests, 0-based: indices and Omega entries
+    inline void unpack_sketch_requests
+    (int ns, const int* allrows, const int* allcols, const int* rowids,
+     const int* colids, const int* sketchdim, const int* omegaidx,
+     const int* omega_row, const int* omega_dest, const double* omega_val,
+     std::vector<std::vector<std::size_t>>& I,
+     std::vector<std::vector<std::size_t>>& J, std::vector<SketchOmega>& W) {
+      I.assign(ns, {});
+      J.assign(ns, {});
+      W.assign(ns, {});
+      for (int isec=0, r0=0, c0=0, e0=0; isec<ns; isec++) {
+        const int m = rowids[isec], n = colids[isec];
+        I[isec].reserve(m);
+        J[isec].reserve(n);
+        for (int i=0; i<m; i++)
+          I[isec].push_back(allrows[r0+i]-1);
+        for (int i=0; i<n; i++)
+          J[isec].push_back(std::abs(allcols[c0+i])-1);
+        auto& w = W[isec];
+        w.d = sketchdim[isec];
+        w.row.resize(omegaidx[isec]);
+        w.dest.resize(omegaidx[isec]);
+        w.val.assign(omega_val + e0, omega_val + e0 + omegaidx[isec]);
+        for (int e=0; e<omegaidx[isec]; e++) {
+          w.row[e] = omega_row[e0+e] - 1;
+          w.dest[e] = omega_dest[e0+e] - 1;
+        }
+        r0 += m;
+        c0 += n;
+        e0 += omegaidx[isec];
+      }
+    }
+
     template<typename scalar_t, bool transposed> void BPACK_sketch_evaluation
     (int* Nsketch, int* Nallrows, int* Nallcols, std::int64_t* Nallomega,
      std::int64_t* Nalldat_loc, int* allrows, int* allcols, int* rowids,
@@ -187,38 +220,46 @@ namespace strumpack {
       using DistMW_t = DistributedMatrixWrapper<scalar_t>;
       auto temp = static_cast<AelemCommPtrs<scalar_t>*>(AC);
       const int ns = *Nsketch;
-      std::vector<std::vector<std::size_t>> I(ns), J(ns);
-      std::vector<SketchOmega> W(ns);
+      std::vector<std::vector<std::size_t>> I, J;
+      std::vector<SketchOmega> W;
+      unpack_sketch_requests(ns, allrows, allcols, rowids, colids, sketchdim,
+                             omegaidx, omega_row, omega_dest, omega_val,
+                             I, J, W);
       std::vector<DistMW_t> Y(ns);
       std::vector<int> owner(ns);
       auto rank = temp->c->rank();
       auto data = alldat_loc;
-      for (int isec=0, r0=0, c0=0, e0=0; isec<ns; isec++) {
-        const int m = rowids[isec], n = colids[isec], d = sketchdim[isec];
-        I[isec].reserve(m);
-        J[isec].reserve(n);
-        for (int i=0; i<m; i++)
-          I[isec].push_back(allrows[r0+i]-1);
-        for (int i=0; i<n; i++)
-          J[isec].push_back(std::abs(allcols[c0+i])-1);
-        auto& w = W[isec];
-        w.d = d;
-        w.row.resize(omegaidx[isec]);
-        w.dest.resize(omegaidx[isec]);
-        w.val.assign(omega_val + e0, omega_val + e0 + omegaidx[isec]);
-        for (int e=0; e<omegaidx[isec]; e++) {
-          w.row[e] = omega_row[e0+e] - 1;
-          w.dest[e] = omega_dest[e0+e] - 1;
-        }
+      for (int isec=0; isec<ns; isec++) {
+        const int n = colids[isec], d = sketchdim[isec];
         auto p0 = pmaps[2*(*Npmap)+pgids[isec]];
         owner[isec] = p0;
         Y[isec] = DistMW_t(rank == p0 ? temp->gl : temp->g0, d, n, data);
-        r0 += m;
-        c0 += n;
-        e0 += omegaidx[isec];
         if (rank == p0) data += std::int64_t(d)*n;
       }
       temp->Asketch->operator()(I, J, W, Y, owner, transposed);
+    }
+
+    // The device sketch callback (BPACK_set_sketch_device_callback): the
+    // requests unpacked as above, their device places handed on
+    template<typename scalar_t> void BPACK_sketch_evaluation_device
+    (int* Nsketch, int* Nallrows, int* Nallcols, std::int64_t* Nallomega,
+     int* allrows, int* allcols, int* rowids, int* colids, int* sketchdim,
+     int* omegaidx, int* omega_row, int* omega_dest, double* omega_val,
+     void** dout, std::int64_t* ldo, int* transposed, void* stream,
+     int* done, C2Fptr AC) {
+      auto temp = static_cast<AelemCommPtrs<scalar_t>*>(AC);
+      *done = 0;
+      if (!temp->Asketch_device) return;
+      const int ns = *Nsketch;
+      std::vector<std::vector<std::size_t>> I, J;
+      std::vector<SketchOmega> W;
+      unpack_sketch_requests(ns, allrows, allcols, rowids, colids, sketchdim,
+                             omegaidx, omega_row, omega_dest, omega_val,
+                             I, J, W);
+      std::vector<SketchTarget> Y(ns);
+      for (int isec=0; isec<ns; isec++) Y[isec] = {dout[isec], ldo[isec]};
+      if (temp->Asketch_device->operator()(I, J, W, *transposed != 0, Y, stream))
+        *done = 1;
     }
 
     template<typename scalar_t> void BPACK_block_evaluation_seq
@@ -740,6 +781,8 @@ namespace strumpack {
       std::swap(h2_send_, h.h2_send_);
       std::swap(h2_recv_, h.h2_recv_);
       std::swap(h2_delem_, h.h2_delem_);
+      std::swap(h2_dsketch_, h.h2_dsketch_);
+      std::swap(h2_dsketch_device_, h.h2_dsketch_device_);
       std::swap(h2_gloc_, h.h2_gloc_);
       std::swap(h2_gnull_, h.h2_gnull_);
       std::swap(h2_delem_ptrs_, h.h2_delem_ptrs_);
@@ -749,8 +792,13 @@ namespace strumpack {
       std::swap(leafs_, h.leafs_);
       // the struct handed to ButterflyPACK points at this object's copy of
       // the callback, so it has to follow the swap
-      if (h2_delem_ptrs_) h2_delem_ptrs_->Aelem = &h2_delem_;
-      if (h.h2_delem_ptrs_) h.h2_delem_ptrs_->Aelem = &h.h2_delem_;
+      for (auto* m : {this, &h})
+        if (m->h2_delem_ptrs_) {
+          m->h2_delem_ptrs_->Aelem = &m->h2_delem_;
+          m->h2_delem_ptrs_->Asketch = m->h2_dsketch_ ? &m->h2_dsketch_ : nullptr;
+          m->h2_delem_ptrs_->Asketch_device =
+            m->h2_dsketch_device_ ? &m->h2_dsketch_device_ : nullptr;
+        }
       return *this;
     }
 
@@ -804,7 +852,8 @@ namespace strumpack {
         h2_gnull_.reset(new BLACSGrid(MPIComm(MPI_COMM_NULL), 1));
         h2_delem_ptrs_.reset(new AelemCommPtrs<scalar_t>
                              {&h2_delem_, c_, h2_gloc_.get(), h2_gnull_.get(),
-                              h2_dsketch_ ? &h2_dsketch_ : nullptr});
+                              h2_dsketch_ ? &h2_dsketch_ : nullptr,
+                              h2_dsketch_device_ ? &h2_dsketch_device_ : nullptr});
         BPACK_construct_element_compute<scalar_t>
           (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
            &(BPACK_element_evaluation<scalar_t>),
@@ -832,6 +881,18 @@ namespace strumpack {
            &(BPACK_sketch_evaluation<scalar_t,true>));
       }
       compress(Aelem);
+    }
+
+    template<typename scalar_t> void
+    BPACKMatrix<scalar_t>::compress
+    (const delem_blocks_t& Aelem, const delem_sketch_t& Asketch,
+     const delem_sketch_device_t& Asketch_device) {
+      if (h2_ && Asketch && Asketch_device) {
+        h2_dsketch_device_ = Asketch_device;
+        BPACK_set_sketch_device_callback<scalar_t>
+          (ho_bf_, &(BPACK_sketch_evaluation_device<scalar_t>));
+      }
+      compress(Aelem, Asketch);
     }
 
     template<typename scalar_t> void
@@ -1263,6 +1324,58 @@ namespace strumpack {
         std::copy(ptr, ptr + std::size_t(dims[k])*colidx[k], Y[k].data());
         ptr += std::size_t(dims[k]) * colidx[k];
       }
+    }
+
+    template<typename scalar_t> bool
+    BPACKMatrix<scalar_t>::extract_sketches_device
+    (const VecVec_t& I, const VecVec_t& J, const std::vector<SketchOmega>& W,
+     bool transposed, const std::vector<SketchTarget>& Y,
+     const std::vector<std::vector<int>>& cols, void* stream) {
+      if (!h2_ || c_->size() != 1) return false;
+      const int ns = I.size();
+      if (!ns) return true;
+      std::vector<int> allrows, allcols, rowidx(ns), colidx(ns), dims(ns),
+        oidx(ns), orow, odest, dcols;
+      std::vector<double> oval;
+      std::vector<void*> dout(ns);
+      std::vector<std::int64_t> ldo(ns);
+      {
+        std::size_t nr = 0, nc = 0, ne = 0;
+        for (int k=0; k<ns; k++) {
+          nr += I[k].size();
+          nc += J[k].size();
+          ne += W[k].row.size();
+        }
+        allrows.reserve(nr);
+        allcols.reserve(nc);
+        dcols.reserve(nc);
+        orow.reserve(ne);
+        odest.reserve(ne);
+        oval.reserve(ne);
+      }
+      for (int k=0; k<ns; k++) {
+        assert(cols[k].size() == J[k].size());
+        rowidx[k] = I[k].size();
+        colidx[k] = J[k].size();
+        dims[k] = W[k].d;
+        oidx[k] = W[k].row.size();
+        dout[k] = Y[k].p;
+        ldo[k] = Y[k].ld;
+        for (auto l : I[k]) allrows.push_back(l+1);
+        for (auto l : J[k]) allcols.push_back(l+1);
+        dcols.insert(dcols.end(), cols[k].begin(), cols[k].end());
+        for (std::size_t e=0; e<W[k].row.size(); e++) {
+          orow.push_back(W[k].row[e]+1);
+          odest.push_back(W[k].dest[e]+1);
+          oval.push_back(W[k].val[e]);
+        }
+      }
+      return BPACK_extract_sketches_device<scalar_t>
+        (ho_bf_, options_, ptree_, ns, allrows.size(), allcols.size(),
+         oval.size(), allrows.data(), allcols.data(), rowidx.data(),
+         colidx.data(), dims.data(), oidx.data(), orow.data(), odest.data(),
+         oval.data(), transposed, dout.data(), ldo.data(), dcols.data(),
+         stream);
     }
 
     template<typename scalar_t> void BPACKMatrix<scalar_t>::extract_elements

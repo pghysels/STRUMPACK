@@ -29,6 +29,9 @@
 #ifndef FRONTAL_MATRIX_GPU_KERNELS_HPP
 #define FRONTAL_MATRIX_GPU_KERNELS_HPP
 
+#include <cstdint>
+#include <vector>
+
 #include "FrontGPUStructs.hpp"
 #include "misc/Triplet.hpp"
 #include "dense/GPUWrapper.hpp"
@@ -82,13 +85,18 @@ namespace strumpack {
      * out(j, y) = sum_e wval[e] CB(widx[witem[e]], yidx[y]), e from
      * wptr[j] to wptr[j+1] (W's entries by their row j of the sketch),
      * or with transposed CB(yidx[y], widx[witem[e]]).  A task is a
-     * range y0 to y1 of an item's columns.
+     * range y0 to y1 of an item's columns.  With dst the item's output
+     * is added into dst(j, dcols[y]) instead (column major, leading
+     * dimension dld): an H2 parent's sketch kept on the device.
      */
     struct CBSketchItem {
       int d, ny;
       const int *yidx, *widx, *wptr, *witem;
       const double* wval;
       std::size_t off;
+      void* dst = nullptr;
+      std::int64_t dld = 0;
+      const int* dcols = nullptr;
     };
     struct CBSketchTask { int item, y0, y1; };
     template<typename T> void
@@ -109,6 +117,18 @@ namespace strumpack {
     cb_gather(const T* CB, std::size_t ld, const CBGatherItem* items,
               const CBGatherTask* tasks, int ntasks, T* out,
               cudaStream_t stream);
+    /**
+     * add_entries: dst[k[e]](i[e], q[e]) += v[e] (column major, leading
+     * dimension ld[k[e]]; host lists, uploaded here, atomic adds), on
+     * stream and complete on return: the host's part of an H2 parent's
+     * sketch kept on the device.
+     */
+    template<typename T> void
+    add_entries(const std::vector<void*>& dst,
+                const std::vector<std::int64_t>& ld,
+                const std::vector<int>& k, const std::vector<int>& i,
+                const std::vector<int>& q, const std::vector<T>& v,
+                cudaStream_t stream);
 #endif
 
   } // end namespace gpu

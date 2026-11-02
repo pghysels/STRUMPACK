@@ -523,6 +523,24 @@ namespace strumpack {
         (&ho_bf, reinterpret_cast<fn>(sketch_transposed));
     }
 
+    // (the device callback's arguments are the same in every precision)
+    template<> void BPACK_set_sketch_device_callback<float>
+    (F2Cptr& ho_bf, BPACK_sketch_device_fn<float> sketch) {
+      s_c_bpack_set_sketch_device_callback(&ho_bf, sketch);
+    }
+    template<> void BPACK_set_sketch_device_callback<double>
+    (F2Cptr& ho_bf, BPACK_sketch_device_fn<double> sketch) {
+      d_c_bpack_set_sketch_device_callback(&ho_bf, sketch);
+    }
+    template<> void BPACK_set_sketch_device_callback<std::complex<float>>
+    (F2Cptr& ho_bf, BPACK_sketch_device_fn<std::complex<float>> sketch) {
+      c_c_bpack_set_sketch_device_callback(&ho_bf, sketch);
+    }
+    template<> void BPACK_set_sketch_device_callback<std::complex<double>>
+    (F2Cptr& ho_bf, BPACK_sketch_device_fn<std::complex<double>> sketch) {
+      z_c_bpack_set_sketch_device_callback(&ho_bf, sketch);
+    }
+
     template<> void BPACK_construct_matvec_compute<float>
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& stats, F2Cptr& msh,
      F2Cptr& kerquant, F2Cptr& ptree, void (*matvec)
@@ -840,6 +858,59 @@ namespace strumpack {
          rowidx, colidx, sketchdim, omegaidx, omega_row, omega_dest,
          omega_val, alldat_loc, pgidx, &Npmap, pmaps);
     }
+    template<> bool BPACK_extract_sketches_device<float>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Nsketch, int Nallrows,
+     int Nallcols, std::int64_t Nallomega, int* allrows, int* allcols,
+     int* rowidx, int* colidx, int* sketchdim, int* omegaidx, int* omega_row,
+     int* omega_dest, double* omega_val, bool transposed, void** dout,
+     std::int64_t* ldo, int* dcols, void* stream) {
+      int t = transposed ? 1 : 0, done = 0;
+      s_c_bpack_extractsketch_device
+        (&ho_bf, &options, &ptree, &Nsketch, &Nallrows, &Nallcols, &Nallomega,
+         allrows, allcols, rowidx, colidx, sketchdim, omegaidx, omega_row,
+         omega_dest, omega_val, &t, dout, ldo, dcols, stream, &done);
+      return done != 0;
+    }
+    template<> bool BPACK_extract_sketches_device<double>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Nsketch, int Nallrows,
+     int Nallcols, std::int64_t Nallomega, int* allrows, int* allcols,
+     int* rowidx, int* colidx, int* sketchdim, int* omegaidx, int* omega_row,
+     int* omega_dest, double* omega_val, bool transposed, void** dout,
+     std::int64_t* ldo, int* dcols, void* stream) {
+      int t = transposed ? 1 : 0, done = 0;
+      d_c_bpack_extractsketch_device
+        (&ho_bf, &options, &ptree, &Nsketch, &Nallrows, &Nallcols, &Nallomega,
+         allrows, allcols, rowidx, colidx, sketchdim, omegaidx, omega_row,
+         omega_dest, omega_val, &t, dout, ldo, dcols, stream, &done);
+      return done != 0;
+    }
+    template<> bool BPACK_extract_sketches_device<std::complex<float>>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Nsketch, int Nallrows,
+     int Nallcols, std::int64_t Nallomega, int* allrows, int* allcols,
+     int* rowidx, int* colidx, int* sketchdim, int* omegaidx, int* omega_row,
+     int* omega_dest, double* omega_val, bool transposed, void** dout,
+     std::int64_t* ldo, int* dcols, void* stream) {
+      int t = transposed ? 1 : 0, done = 0;
+      c_c_bpack_extractsketch_device
+        (&ho_bf, &options, &ptree, &Nsketch, &Nallrows, &Nallcols, &Nallomega,
+         allrows, allcols, rowidx, colidx, sketchdim, omegaidx, omega_row,
+         omega_dest, omega_val, &t, dout, ldo, dcols, stream, &done);
+      return done != 0;
+    }
+    template<> bool BPACK_extract_sketches_device<std::complex<double>>
+    (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& ptree, int Nsketch, int Nallrows,
+     int Nallcols, std::int64_t Nallomega, int* allrows, int* allcols,
+     int* rowidx, int* colidx, int* sketchdim, int* omegaidx, int* omega_row,
+     int* omega_dest, double* omega_val, bool transposed, void** dout,
+     std::int64_t* ldo, int* dcols, void* stream) {
+      int t = transposed ? 1 : 0, done = 0;
+      z_c_bpack_extractsketch_device
+        (&ho_bf, &options, &ptree, &Nsketch, &Nallrows, &Nallcols, &Nallomega,
+         allrows, allcols, rowidx, colidx, sketchdim, omegaidx, omega_row,
+         omega_dest, omega_val, &t, dout, ldo, dcols, stream, &done);
+      return done != 0;
+    }
+
     template<> void BPACK_extract_sketches<double>
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
      F2Cptr& ptree, int Nsketch, int Nallrows, int Nallcols,

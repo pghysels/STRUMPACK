@@ -481,28 +481,48 @@ namespace strumpack {
   FrontGPU<scalar_t,integer_t>::sketch_device_CB
   (bool transposed, const std::vector<CBSketchPart>& parts,
    std::vector<scalar_t>& out, std::vector<std::size_t>& off) const {
+    return sketch_CB_parts(transposed, parts, &out, &off, nullptr);
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  FrontGPU<scalar_t,integer_t>::sketch_device_CB_into
+  (bool transposed, const std::vector<CBSketchPart>& parts,
+   const std::vector<CBSketchTarget>& targets) const {
+    return sketch_CB_parts(transposed, parts, nullptr, nullptr, &targets);
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  FrontGPU<scalar_t,integer_t>::sketch_CB_parts
+  (bool transposed, const std::vector<CBSketchPart>& parts,
+   std::vector<scalar_t>* out, std::vector<std::size_t>* off,
+   const std::vector<CBSketchTarget>* targets) const {
 #if defined(STRUMPACK_USE_CUDA)
     if (!dCB_.size()) return false;
     const std::size_t np = parts.size();
-    off.assign(np+1, 0);
+    std::vector<std::size_t> o(np+1, 0);
     std::size_t nint = 0, nval = 0;
     for (std::size_t q=0; q<np; q++) {
       const auto& p = parts[q];
-      off[q+1] = off[q] + std::size_t(p.d) * p.yidx.size();
+      o[q+1] = o[q] + std::size_t(p.d) * p.yidx.size();
       nint += p.yidx.size() + p.widx.size() + p.wptr.size() + p.witem.size();
+      if (targets) nint += (*targets)[q].cols.size();
       nval += p.wval.size();
     }
-    out.assign(off[np], scalar_t(0));
-    if (!off[np]) return true;
+    if (out) {
+      *off = o;
+      out->assign(o[np], scalar_t(0));
+    }
+    if (!o[np]) return true;
     // the parts' lists and W's values packed, the items and tasks (a task
-    // about 2^16 multiply-adds of a part's columns)
+    // about 2^16 multiply-adds of a part's columns); with targets each
+    // part's output columns' places too, and no output of its own
     std::vector<int> ints;
     ints.reserve(nint);
     std::vector<double> vals;
     vals.reserve(nval);
     std::vector<gpu::CBSketchItem> items(np);
     std::vector<gpu::CBSketchTask> tasks;
-    std::vector<std::size_t> at(np), vat(np);
+    std::vector<std::size_t> at(np), vat(np), dat(np);
     for (std::size_t q=0; q<np; q++) {
       const auto& p = parts[q];
       at[q] = ints.size();
@@ -510,8 +530,13 @@ namespace strumpack {
       ints.insert(ints.end(), p.widx.begin(), p.widx.end());
       ints.insert(ints.end(), p.wptr.begin(), p.wptr.end());
       ints.insert(ints.end(), p.witem.begin(), p.witem.end());
+      if (targets) {
+        dat[q] = ints.size();
+        ints.insert(ints.end(), (*targets)[q].cols.begin(),
+                    (*targets)[q].cols.end());
+      }
       items[q] = {p.d, int(p.yidx.size()), nullptr, nullptr, nullptr, nullptr,
-                  nullptr, off[q]};
+                  nullptr, o[q]};
       vat[q] = vals.size();
       vals.insert(vals.end(), p.wval.begin(), p.wval.end());
       const int ny = p.yidx.size(),
@@ -523,8 +548,9 @@ namespace strumpack {
     const std::size_t b_int = align8(ints.size()*sizeof(int)),
       b_val = align8(vals.size()*sizeof(double)),
       b_items = align8(np*sizeof(gpu::CBSketchItem)),
-      b_tasks = align8(tasks.size()*sizeof(gpu::CBSketchTask));
-    DeviceBatch dev(b_int + b_val + b_items + b_tasks + off[np]*sizeof(scalar_t));
+      b_tasks = align8(tasks.size()*sizeof(gpu::CBSketchTask)),
+      b_out = targets ? 0 : o[np]*sizeof(scalar_t);
+    DeviceBatch dev(b_int + b_val + b_items + b_tasks + b_out);
     if (!dev.base) return false;
     const int* dint = dev.at<int>(0);
     const double* dval = dev.at<double>(b_int);
@@ -536,18 +562,24 @@ namespace strumpack {
       items[q].wptr = a + p.yidx.size() + p.widx.size();
       items[q].witem = a + p.yidx.size() + p.widx.size() + p.wptr.size();
       items[q].wval = dval + vat[q];
+      if (targets) {
+        items[q].dst = (*targets)[q].p;
+        items[q].dld = (*targets)[q].ld;
+        items[q].dcols = dint + dat[q];
+      }
     }
     dev.upload(0, ints.data(), ints.size()*sizeof(int));
     dev.upload(b_int, vals.data(), vals.size()*sizeof(double));
     dev.upload(b_int + b_val, items.data(), np*sizeof(gpu::CBSketchItem));
     dev.upload(b_int + b_val + b_items, tasks.data(), tasks.size()*sizeof(gpu::CBSketchTask));
-    auto dout = dev.at<scalar_t>(b_int + b_val + b_items + b_tasks);
+    auto dout = targets ? nullptr : dev.at<scalar_t>(b_int + b_val + b_items + b_tasks);
     gpu::cb_sketch(dCB_.template as<scalar_t>(), std::size_t(dim_upd()), transposed,
                    dev.at<gpu::CBSketchItem>(b_int + b_val),
                    dev.at<gpu::CBSketchTask>(b_int + b_val + b_items),
                    int(tasks.size()), dout, cb_stream());
-    gpu_check(cudaMemcpyAsync(out.data(), dout, off[np]*sizeof(scalar_t),
-                              cudaMemcpyDeviceToHost, cb_stream()));
+    if (out)
+      gpu_check(cudaMemcpyAsync(out->data(), dout, o[np]*sizeof(scalar_t),
+                                cudaMemcpyDeviceToHost, cb_stream()));
     gpu_check(cudaStreamSynchronize(cb_stream()));
     return true;
 #else

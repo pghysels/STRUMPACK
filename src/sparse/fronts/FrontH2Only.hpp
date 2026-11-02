@@ -75,6 +75,15 @@ namespace strumpack {
                      const std::vector<std::vector<std::size_t>>& J,
                      const std::vector<bpack::SketchOmega>& W, bool transposed,
                      std::vector<CBSketch<scalar_t>>& sketches) const;
+    // The same added into its parent's sketches on the device, request
+    // k's into Y[k] (FrontH2Only's parent on the GPU, one rank); false when
+    // the H2 declined (nothing written)
+    bool CB_sketches_device(const std::vector<std::vector<std::size_t>>& I,
+                            const std::vector<std::vector<std::size_t>>& J,
+                            const std::vector<bpack::SketchOmega>& W,
+                            bool transposed,
+                            const std::vector<bpack::SketchTarget>& Y,
+                            void* stream) const;
 
   protected:
     // the contribution block, served out of the partial factorization
@@ -94,13 +103,18 @@ namespace strumpack {
     // extract_sketch_2d on one rank): Y[k] = W[k] A(I[k], J[k]), or with
     // transposed W[k] A(J[k], I[k])^T, from the H2 children's own
     // sketches, the other children's contribution blocks and the sparse
-    // matrix's nonzeros
-    void extract_sketch(const SpMat_t& A,
+    // matrix's nonzeros.  With ydev they are added into ydev[k] on the
+    // device instead (Y unused), the host's part through the stream; false
+    // (nothing written) when a child's contribution block is on the host
+    // only.
+    bool extract_sketch(const SpMat_t& A,
                         const std::vector<std::vector<std::size_t>>& I,
                         const std::vector<std::vector<std::size_t>>& J,
                         const std::vector<bpack::SketchOmega>& W,
                         std::vector<DenseMW_t>& Y, bool transposed,
-                        int task_depth) const;
+                        int task_depth,
+                        const std::vector<bpack::SketchTarget>* ydev = nullptr,
+                        void* stream = nullptr) const;
 
     // The front's own index p, separator points first, as the sparse
     // matrix indexes it.
