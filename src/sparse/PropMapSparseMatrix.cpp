@@ -1503,8 +1503,10 @@ namespace strumpack {
     gptr.reserve(n+1);
     gind.reserve(n*5);
     for (integer_t c=clo, e=0; c<chi; c++) {
+      // (the marks of the previous column cleared, not all n of them)
+      if (!gptr.empty())
+        for (auto k=gptr.back(); k<e; k++) mark[gind[k]] = false;
       gptr.push_back(e);
-      std::fill(mark.begin(), mark.end(), false);
       auto gc = global_col_[c];
       for (auto j=ptr_[c]; j<ptr_[c+1]; j++) {
         auto r = ind_[j];
@@ -1556,7 +1558,8 @@ namespace strumpack {
       const auto phij = ind_.data() + ptr_[c+1];
       for (auto pj=ind_.data() + ptr_[c]; pj!=phij; pj++) {
         const auto r = *pj;
-        while (rupd < dupd && upd[rupd] < r) rupd++;
+        // (a search, not a walk from the start of upd for every column)
+        rupd = std::lower_bound(upd.begin()+rupd, upd.end(), r) - upd.begin();
         if (rupd == dupd) break;
         if (upd[rupd] == r) {
           gind.push_back(rupd);
@@ -1609,7 +1612,8 @@ namespace strumpack {
       auto phij = ind_.data() + ptr_[c+1];
       for (auto pj=ind_.data()+ptr_[c]; pj!=phij; pj++) {
         auto r = *pj;
-        while (rupd < dupd && upd[rupd] < r) rupd++;
+        // (a search, not a walk from the start of upd for every column)
+        rupd = std::lower_bound(upd.begin()+rupd, upd.end(), r) - upd.begin();
         if (rupd == dupd) break;
         if (upd[rupd] == r) {
           gind.push_back(rupd);
