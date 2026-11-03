@@ -28,6 +28,8 @@
  */
 #include <cassert>
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 
 #include "misc/TaskTimer.hpp"
 #include "misc/Tools.hpp"
@@ -162,19 +164,21 @@ namespace strumpack {
       *admissible = a;
     }
 
-    template<typename integer_t> DenseMatrix<int> get_odiag_neighbors
+    // the neighbors of rows [r0, r1) of gA, in those columns of nns (the
+    // rest of a column zero)
+    template<typename integer_t> void odiag_neighbors
     (int knn, const CSRGraph<integer_t>& gAB,
-     const CSRGraph<integer_t>& gA, const CSRGraph<integer_t>& gB) {
-      TIMER_TIME(TaskType::NEIGHBOR_SEARCH, 0, t_knn);
+     const CSRGraph<integer_t>& gA, const CSRGraph<integer_t>& gB,
+     int r0, int r1, DenseMatrix<int>& nns) {
       int rows = gA.size(), cols = gB.size();
-      DenseMatrix<int> nns(knn, rows);
-      nns.fill(0);
-      int B = std::ceil(rows / params::num_threads);
+      for (int i=r0; i<r1; i++)
+        for (int k=0; k<knn; k++) nns(k, i) = 0;
+      int B = std::max(1, (r1 - r0) / params::num_threads);
 #pragma omp parallel for schedule(static, 1)
-      for (int lo=0; lo<rows; lo+=B) {
+      for (int lo=r0; lo<r1; lo+=B) {
         std::vector<bool> rmark(rows), cmark(cols);
         std::vector<int> rq(rows), cq(cols);
-        for (int i=lo; i<std::min(lo+B, rows); i++) {
+        for (int i=lo; i<std::min(lo+B, r1); i++) {
           int rqfront = 0, rqback = 0, cqfront = 0, cqback = 0, nn = 0;
           rq[rqback++] = i;
           rmark[i] = true;
@@ -219,6 +223,41 @@ namespace strumpack {
           for (int l=0; l<rqback; l++) rmark[rq[l]] = false;
         }
       }
+    }
+
+    template<typename integer_t> DenseMatrix<int> get_odiag_neighbors
+    (int knn, const CSRGraph<integer_t>& gAB,
+     const CSRGraph<integer_t>& gA, const CSRGraph<integer_t>& gB) {
+      TIMER_TIME(TaskType::NEIGHBOR_SEARCH, 0, t_knn);
+      DenseMatrix<int> nns(knn, gA.size());
+      odiag_neighbors(knn, gAB, gA, gB, 0, gA.size(), nns);
+      return nns;
+    }
+
+    template<typename integer_t> DenseMatrix<int> get_odiag_neighbors
+    (int knn, const CSRGraph<integer_t>& gAB,
+     const CSRGraph<integer_t>& gA, const CSRGraph<integer_t>& gB,
+     const MPIComm& comm) {
+      TIMER_TIME(TaskType::NEIGHBOR_SEARCH, 0, t_knn);
+      const int rows = gA.size(), P = comm.size();
+      DenseMatrix<int> nns(knn, rows);
+      if (P == 1 || nns.ld() != std::size_t(knn) ||
+          std::int64_t(knn) * rows > std::numeric_limits<int>::max()) {
+        odiag_neighbors(knn, gAB, gA, gB, 0, rows, nns);
+        return nns;
+      }
+      // a contiguous share of the rows a rank, then the columns of nns
+      // (knn a row, column major) gathered in place
+      auto first = [&](int p) { return int(std::int64_t(rows) * p / P); };
+      const int r = comm.rank();
+      odiag_neighbors(knn, gAB, gA, gB, first(r), first(r+1), nns);
+      std::vector<int> cnt(P), dsp(P);
+      for (int p=0; p<P; p++) {
+        dsp[p] = knn * first(p);
+        cnt[p] = knn * (first(p+1) - first(p));
+      }
+      MPI_Allgatherv(MPI_IN_PLACE, 0, MPI_DATATYPE_NULL, nns.data(),
+                     cnt.data(), dsp.data(), MPI_INT, comm.comm());
       return nns;
     }
 
@@ -660,6 +699,19 @@ namespace strumpack {
     get_odiag_neighbors(int knn, const CSRGraph<long long int>& gAB,
                         const CSRGraph<long long int>& gA,
                         const CSRGraph<long long int>& gB);
+    template DenseMatrix<int>
+    get_odiag_neighbors(int knn, const CSRGraph<int>& gAB,
+                        const CSRGraph<int>& gA,
+                        const CSRGraph<int>& gB, const MPIComm& comm);
+    template DenseMatrix<int>
+    get_odiag_neighbors(int knn, const CSRGraph<long>& gAB,
+                        const CSRGraph<long>& gA,
+                        const CSRGraph<long>& gB, const MPIComm& comm);
+    template DenseMatrix<int>
+    get_odiag_neighbors(int knn, const CSRGraph<long long int>& gAB,
+                        const CSRGraph<long long int>& gA,
+                        const CSRGraph<long long int>& gB,
+                        const MPIComm& comm);
 
   } // end namespace bpack
 } // end namespace strumpack

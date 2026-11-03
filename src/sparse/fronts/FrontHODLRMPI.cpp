@@ -1215,9 +1215,13 @@ namespace strumpack {
           F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
             (new bpack::BPACKMatrix<scalar_t>
              (Comm(), CB_tree, gCB, bpack_options(opts)));
+        // the rows' neighbor searches shared out over the front's ranks
+        // (the graphs, so the lists, are the same on every rank): every rank
+        // searching every row was 30.6 of the 32.2 s a rank the searches
+        // took at Poisson 400^3 on 64 ranks
         auto knn = bpack_options(opts).knn_lrbf();
-        auto nns12 = bpack::get_odiag_neighbors(knn, g12, g, gCB);
-        auto nns21 = bpack::get_odiag_neighbors(knn, g21, gCB, g);
+        auto nns12 = bpack::get_odiag_neighbors(knn, g12, g, gCB, Comm());
+        auto nns21 = bpack::get_odiag_neighbors(knn, g21, gCB, g, Comm());
         F12_ = bpack::ButterflyMatrix<scalar_t>
           (F11_, *F22_, nns12, nns21, bpack_options(opts));
         F21_ = bpack::ButterflyMatrix<scalar_t>

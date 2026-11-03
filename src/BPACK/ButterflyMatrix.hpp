@@ -209,6 +209,14 @@ namespace strumpack {
     get_odiag_neighbors(int knn, const CSRGraph<integer_t>& gAB,
                         const CSRGraph<integer_t>& gA,
                         const CSRGraph<integer_t>& gB);
+    /**
+     * As get_odiag_neighbors, the rows shared out over comm's ranks and
+     * the lists gathered on every rank.  Collective over comm.
+     */
+    template<typename integer_t> DenseMatrix<int>
+    get_odiag_neighbors(int knn, const CSRGraph<integer_t>& gAB,
+                        const CSRGraph<integer_t>& gA,
+                        const CSRGraph<integer_t>& gB, const MPIComm& comm);
 
   } // end namespace bpack
 } // end namespace strumpack
