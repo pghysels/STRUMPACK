@@ -112,6 +112,16 @@ namespace strumpack {
     void extract_CB_sub_matrix_2d(const VecVec_t& I, const VecVec_t& J,
                                   std::vector<DistM_t>& B) const override;
 
+    // F22 an H2 (--sp_compression h2 with element extraction; set by the
+    // factory, so on every rank storing this front, where a parent asks
+    // CB_parts): the parts of a parent's blocks are then served whole onto
+    // one rank each (extract_CB_parts) instead of over this front's grid
+    void set_H2_F22(bool h2) { H2_F22_ = h2; }
+    bool CB_parts() const override { return H2_F22_ && dim_upd() > 0; }
+    void extract_CB_parts(const VecVec_t& I, const VecVec_t& J,
+                          const std::vector<int>& lands,
+                          std::vector<DenseM_t>& B) const override;
+
     // This front's part of a parent's sketch W[k] A(I[k], J[k]) (or with
     // transposed W[k] A(J[k], I[k])^T), whole on one of its ranks.
     using CBSketch = strumpack::CBSketch<scalar_t>;
@@ -135,6 +145,7 @@ namespace strumpack {
     bpack::ButterflyMatrix<scalar_t> F12_, F21_;
     std::unique_ptr<bpack::BPACKMatrix<scalar_t>> F22_;
     bool F22_gpu_ = false;  // F22 built by the GPU HODLR
+    bool H2_F22_ = false;   // F22 an H2 (set_H2_F22)
     // seconds spent by compress_extraction in the compression of F11,
     // its factorization, F12, F21, the Schur update and F22
     // 0-5: F11 compress/factor, F12, F21, Schur, F22; 6-7: the parts of

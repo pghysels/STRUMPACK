@@ -302,6 +302,64 @@ namespace strumpack {
   }
 
   template<typename scalar_t,typename integer_t> void
+  FrontHODLRMPI<scalar_t,integer_t>::extract_CB_parts
+  (const VecVec_t& I, const VecVec_t& J, const std::vector<int>& lands,
+   std::vector<DenseM_t>& B) const {
+    B.clear();
+    B.resize(I.size());
+    if (Comm().is_null() || !dim_upd()) return;
+    auto& xp = extract2d_profile();
+    double t_xp = MPI_Wtime();
+    auto xlap = [&](double& into) {
+      const double now = MPI_Wtime();
+      into += now - t_xp;
+      t_xp = now;
+    };
+    // the blocks meeting the update set, in it (a thread a block, then
+    // those in order)
+    const std::size_t nk = I.size();
+    VecVec_t li(nk), lj(nk);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t k=0; k<nk; k++) {
+      std::vector<std::size_t> oi, oj;
+      this->find_upd_indices(I[k], li[k], oi);
+      if (li[k].empty()) continue;
+      this->find_upd_indices(J[k], lj[k], oj);
+#if defined(STRUMPACK_PERMUTE_CB)
+      if (CB_perm_.size() == std::size_t(dim_upd())) {
+        for (auto& i : li[k]) i = CB_perm_[i];
+        for (auto& j : lj[k]) j = CB_perm_[j];
+      }
+#endif
+    }
+    std::vector<std::size_t> of;
+    VecVec_t lI, lJ;
+    std::vector<int> owner;
+    for (std::size_t k=0; k<nk; k++) {
+      if (li[k].empty() || lj[k].empty()) continue;
+      xp.cb_entries += double(li[k].size()) * lj[k].size();
+      of.push_back(k);
+      owner.push_back(lands[k]);
+      lI.push_back(std::move(li[k]));
+      lJ.push_back(std::move(lj[k]));
+    }
+    xlap(xp.cb_find);
+    if (of.empty()) return;
+    std::vector<DenseM_t> Y;
+    {
+      TIMER_TIME(TaskType::EXTRACT_ELEMS, 2, t_a2a);
+      // each part straight onto its rank (ButterflyPACK's 1x1 layout):
+      // over this front's grid it went to the tiles first, then was
+      // repacked and sent over the grid again before the parent sent it on
+      F22_->extract_elements_owned(lI, lJ, owner, Y);
+    }
+    const int rank = Comm().rank();
+    for (std::size_t q=0; q<of.size(); q++)
+      if (owner[q] == rank) B[of[q]] = std::move(Y[q]);
+    xlap(xp.cb_extract);
+  }
+
+  template<typename scalar_t,typename integer_t> void
   FrontHODLRMPI<scalar_t,integer_t>::extract_sketch_2d
   (const SpMat_t& A, const VecVec_t& I, const VecVec_t& J,
    const std::vector<bpack::SketchOmega>& W, std::vector<DistMW_t>& Y,

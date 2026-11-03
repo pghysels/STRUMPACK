@@ -275,9 +275,15 @@ namespace strumpack {
             opts.H2_options().h2_only())
           front = std::make_unique<FrontH2OnlyMPI<scalar_t,integer_t>>
             (s, sbegin, send, upd, comm, P);
-        else
-          front = std::make_unique<FrontHODLRMPI<scalar_t,integer_t>>
+        else {
+          auto f = std::make_unique<FrontHODLRMPI<scalar_t,integer_t>>
             (s, sbegin, send, upd, comm, P);
+          // (its F22 an H2, as FrontHODLRMPI::construct_hierarchy builds it)
+          f->set_H2_F22(opts.compression() == CompressionType::H2 &&
+                        opts.H2_options().compression_algorithm() ==
+                        bpack::CompressionAlgorithm::ELEMENT_EXTRACTION);
+          front = std::move(f);
+        }
         if (root) fc.HODLR++;
       }
 #endif
