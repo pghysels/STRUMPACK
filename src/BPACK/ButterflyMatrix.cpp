@@ -532,8 +532,10 @@ namespace strumpack {
       e.Ninter = I.size();
       e.Npmap = 1;
       e.pmaps = pmaps;
+      // (the buffer's size: zeroing it with the counts left the extraction
+      // a zero-length buffer to write)
       e.Nalldat_loc = Nalldat_loc;
-      e.Nallrows = e.Nallcols = e.Nalldat_loc = 0;
+      e.Nallrows = e.Nallcols = 0;
       for (auto Ik : I) e.Nallrows += Ik.size();
       for (auto Jk : J) e.Nallcols += Jk.size();
       e.iwork.reset(new int[e.Nallrows + e.Nallcols + 3*e.Ninter]);
