@@ -27,6 +27,7 @@
  *
  */
 #include <iostream>
+#include <vector>
 #include "StrumpackSparseSolverMPIDist.hpp"
 #include "sparse/CSRMatrix.hpp"
 #include "misc/TaskTimer.hpp"
@@ -114,6 +115,22 @@ int main(int argc, char* argv[]) {
 #endif
 
     spss.set_matrix(Adist);
+    // The coordinates of the unknowns, which H2 fronts need: a GEOMETRIC
+    // reordering finds them from the grid, any other ordering (METIS,
+    // ParMETIS, ...) takes them from here, each rank its own rows.  Unknown
+    // ind is at (ind % n, ind / n % n, ind / n^2), as the GEOMETRIC
+    // ordering places it.
+    if (spss.options().compression() == CompressionType::H2 &&
+        spss.options().reordering_method() != ReorderingStrategy::GEOMETRIC) {
+      const long long begin = Adist.dist()[rank], nn = n;
+      std::vector<double> xyz(3 * std::size_t(n_local));
+      for (integer i=0; i<n_local; i++) {
+        const long long ind = begin + i;
+        xyz[3*i] = ind % nn;  xyz[3*i+1] = ind / nn % nn;
+        xyz[3*i+2] = ind / (nn * nn);
+      }
+      spss.set_coordinates(xyz.data(), 3);
+    }
     spss.reorder(n, n, n);
     spss.factor();
     spss.solve(b, x);

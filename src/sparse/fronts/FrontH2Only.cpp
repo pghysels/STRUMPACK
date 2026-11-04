@@ -67,8 +67,8 @@ namespace strumpack {
     if (!opts.coordinates())
       throw std::invalid_argument
         ("--h2_only needs the coordinates of the degrees of freedom: the "
-         "sparse solver sets them itself after a GEOMETRIC reordering, and "
-         "an application can set its own with SPOptions::set_coordinates");
+         "sparse solver sets them itself after a GEOMETRIC reordering; with "
+         "any other ordering the application passes them with set_coordinates");
     std::vector<std::size_t> idx(n);
     for (int i=0; i<n; i++) idx[i] = front_to_global(i);
     std::vector<typename RealType<scalar_t>::value_type> points;

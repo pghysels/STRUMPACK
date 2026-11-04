@@ -198,6 +198,17 @@ namespace strumpack {
      const integer_t* o_ptr, const integer_t* o_ind, const scalar_t* o_val,
      const integer_t* garray);
 
+    /**
+     * Set the coordinates of this rank's rows of the distributed
+     * matrix (dist[rank] to dist[rank+1], in the input numbering),
+     * dim doubles each, point-major. Optional, see
+     * SparseSolverBase::set_coordinates. Collective. Each rank keeps
+     * its own rows, and after the reordering fetches the points its
+     * H2 fronts need, which is about its share of the matrix and the
+     * separators of the distributed fronts it takes part in.
+     */
+    ReturnCode set_coordinates(const double* xyz, int dim) override;
+
 
     /**
      * This can only be used to UPDATE the nonzero values of the
@@ -336,6 +347,12 @@ namespace strumpack {
                    bool use_initial_guess=false) override;
 
     std::unique_ptr<CSRMatrixMPI<scalar_t,integer_t>> mat_mpi_;
+
+    // set_coordinates: this rank's rows of the input matrix, xyz_dim_
+    // values each, and the row distribution they were given in
+    std::vector<double> xyz_local_;
+    std::vector<integer_t> xyz_dist_;
+    bool gather_coordinates() override;
     std::unique_ptr<MatrixReorderingMPI<scalar_t,integer_t>> nd_mpi_;
     std::unique_ptr<EliminationTreeMPIDist<scalar_t,integer_t>> tree_mpi_dist_;
   };

@@ -343,6 +343,12 @@ extern "C" {
     switch_precision(set_from_options());
   }
 
+  STRUMPACK_RETURN_CODE STRUMPACK_set_coordinates(STRUMPACK_SparseSolver S,
+                                                  const double* xyz, int dim) {
+    // (virtual: an MPI_DIST solver takes its own rows, as its matrix does)
+    switch_precision_return_as(set_coordinates(xyz, dim), STRUMPACK_RETURN_CODE);
+  }
+
   STRUMPACK_RETURN_CODE STRUMPACK_reorder(STRUMPACK_SparseSolver S) {
     switch_precision_return_as(reorder(), STRUMPACK_RETURN_CODE);
   }

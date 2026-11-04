@@ -179,6 +179,14 @@ namespace strumpack {
     virtual long long factor_nonzeros(int task_depth=0) const override;
     virtual long long dense_factor_nonzeros(int task_depth=0) const override;
     virtual std::string type() const override { return "FrontMPI"; }
+
+    // (the children this rank works on only: a sibling is kept for the
+    // extend-add, and another rank's sequential child is not built here)
+    void coordinate_indices(const Opts_t& opts,
+                            std::vector<integer_t>& idx) const override {
+      if (visit(lchild_)) lchild_->coordinate_indices(opts, idx);
+      if (visit(rchild_)) rchild_->coordinate_indices(opts, idx);
+    }
     virtual bool isMPI() const override { return true; }
 
     void partition_fronts(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,

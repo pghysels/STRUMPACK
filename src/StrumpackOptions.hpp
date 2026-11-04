@@ -901,10 +901,11 @@ namespace strumpack {
      * Coordinates of degrees of freedom, by their index in the reordered
      * matrix: the callback writes dim doubles per index, point-major, into
      * xyz.  An H2 front needs geometry, which the frontal matrices
-     * otherwise never see.  The sparse solver installs this itself after a
-     * GEOMETRIC reordering, where the grid position of every index follows
-     * from the permutation; an application with its own coordinates can set
-     * it instead.
+     * otherwise never see.  The sparse solver installs this itself, from
+     * the coordinates an application passes to
+     * SparseSolverBase::set_coordinates (in its own numbering), or after a
+     * GEOMETRIC reordering from the grid.  Setting it here, by reordered
+     * index, takes precedence over both.
      */
     using coordinate_t =
       std::function<void(std::size_t n, const std::size_t* idx, double* xyz)>;

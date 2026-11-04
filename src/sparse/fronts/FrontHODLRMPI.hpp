@@ -109,6 +109,15 @@ namespace strumpack {
     integer_t front_rank(int task_depth=0) const override;
     std::string type() const override { return "FrontHODLRMPI"; }
 
+    // F11's points and F22's (FrontH2OnlyMPI: the whole front's), under
+    // H2; every rank of the front builds with all of them
+    void coordinate_indices(const Opts_t& opts,
+                            std::vector<integer_t>& idx) const override {
+      if (opts.compression() == CompressionType::H2)
+        this->append_front_indices(idx);
+      FMPI_t::coordinate_indices(opts, idx);
+    }
+
     void extract_CB_sub_matrix_2d(const VecVec_t& I, const VecVec_t& J,
                                   std::vector<DistM_t>& B) const override;
 

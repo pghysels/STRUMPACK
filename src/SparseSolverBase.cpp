@@ -25,6 +25,8 @@
  *             (Lawrence Berkeley National Lab, Computational Research
  *             Division).
  */
+#include <algorithm>
+
 #include "SparseSolverBase.hpp"
 
 #if defined(STRUMPACK_USE_PAPI)
@@ -467,39 +469,121 @@ namespace strumpack {
       perf_counters_stop("separator reordering");
     }
 
-    // Coordinates for the formats that need geometry (an H2 front).  After
-    // a GEOMETRIC reordering every index has an exact grid position: the
-    // permutation is built from ind = comps*(x + y*nx + z*nx*ny) with the
-    // leading dimensions fixed through the recursion, and iperm maps a
-    // reordered index back to that ind.  separator_reordering has already
-    // been composed into it by this point.
-    if (!opts_.coordinates() &&
-        opts_.reordering_method() == ReorderingStrategy::GEOMETRIC &&
-        reordering()) {
-      // as geometric_ND: the call's grid, or the options' when it does not
-      // describe the matrix
-      int gx = nx, gy = ny, gz = nz, gc = components;
-      if (std::size_t(gx) * gy * gz * gc != std::size_t(matrix()->size())) {
-        gx = opts_.nx(); gy = opts_.ny(); gz = opts_.nz();
-        gc = opts_.components();
-      }
-      if (std::size_t(gx) * gy * gz * gc == std::size_t(matrix()->size())) {
-        const auto* ip = reordering()->iperm().data();
-        opts_.set_coordinates
-          ([ip, gx, gy, gc]
-           (std::size_t n, const std::size_t* idx, double* xyz) {
-            for (std::size_t k=0; k<n; k++) {
-              const std::size_t g = std::size_t(ip[idx[k]]) / gc;
-              xyz[3*k  ] = double(g % gx);
-              xyz[3*k+1] = double((g / gx) % gy);
-              xyz[3*k+2] = double(g / (std::size_t(gx) * gy));
-            }
-          }, 3);
-      }
-    }
+    // (a user permutation is not a geometric one, whatever the method)
+    install_coordinates
+      (!p && opts_.reordering_method() == ReorderingStrategy::GEOMETRIC,
+       nx, ny, nz, components);
 
     reordered_ = true;
     return ReturnCode::SUCCESS;
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  SparseSolverBase<scalar_t,integer_t>::check_coordinate_dim(int dim) const {
+    if (dim < 1 || dim > 3)
+      throw std::invalid_argument
+        ("set_coordinates: the dimension must be 1, 2 or 3, not "
+         + std::to_string(dim));
+  }
+
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverBase<scalar_t,integer_t>::set_coordinates
+  (const double* xyz, int dim) {
+    if (!matrix()) return ReturnCode::MATRIX_NOT_SET;
+    check_coordinate_dim(dim);
+    const std::size_t n = std::size_t(matrix()->size()) * dim;
+    xyz_.assign(xyz, xyz + n);
+    xyz_rows_.clear();
+    xyz_dim_ = dim;
+    return coordinates_set();
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  SparseSolverBase<scalar_t,integer_t>::gather_coordinates() {
+    return xyz_rows_.empty() &&
+      xyz_.size() == std::size_t(matrix()->size()) * xyz_dim_;
+  }
+
+  // After xyz_ changed: a reordered solver installs them now (no grid
+  // needed, they are valid), and the factors are recomputed with them.
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverBase<scalar_t,integer_t>::coordinates_set() {
+    if (reordered_) install_coordinates(false, 0, 0, 0, 0);
+    factored_ = false;
+    return ReturnCode::SUCCESS;
+  }
+
+  // The coordinates the fronts see, opts_.coordinates(), by index in the
+  // reordered matrix: the application's (set_coordinates) composed with the
+  // reordering, or else after a GEOMETRIC reordering each index's grid
+  // position.  A callback the application set on the options itself is
+  // kept.  Runs after every reordering, and the callbacks look the
+  // permutation up when called: a new reordering replaces the object, so a
+  // pointer kept from an earlier one would dangle.  iperm maps a reordered
+  // index to its row in the input matrix (the matching permutes columns
+  // only), and separator_reordering has been composed into it by now.
+  template<typename scalar_t,typename integer_t> void
+  SparseSolverBase<scalar_t,integer_t>::install_coordinates
+  (bool geometric, int nx, int ny, int nz, int components) {
+    if (opts_.coordinates() && !own_coordinates_) return;
+    opts_.set_coordinates(nullptr, 0);
+    own_coordinates_ = false;
+    const std::size_t N = matrix()->size();
+    if (xyz_dim_) {
+      if (gather_coordinates()) {
+        // (a row of input matrix: its place in xyz_, directly, or found
+        // in the fetched rows, which hold every row a front asks for)
+        opts_.set_coordinates
+          ([this](std::size_t n, const std::size_t* idx, double* xyz) {
+            const auto* ip = reordering()->iperm().data();
+            const int d = xyz_dim_;
+            for (std::size_t k=0; k<n; k++) {
+              const integer_t row = ip[idx[k]];
+              std::size_t pos = row;
+              if (!xyz_rows_.empty()) {
+                auto it = std::lower_bound
+                  (xyz_rows_.begin(), xyz_rows_.end(), row);
+                if (it == xyz_rows_.end() || *it != row)
+                  throw std::logic_error
+                    ("set_coordinates: the coordinates of row "
+                     + std::to_string(row) + " were not fetched");
+                pos = it - xyz_rows_.begin();
+              }
+              const double* p = xyz_.data() + std::size_t(d) * pos;
+              for (int c=0; c<d; c++) xyz[d*k+c] = p[c];
+            }
+          }, xyz_dim_);
+        own_coordinates_ = true;
+        return;
+      }
+      if (is_root_)
+        std::cerr << "# WARNING: the coordinates given to set_coordinates "
+                  << "are for a matrix of another size; they are not used"
+                  << std::endl;
+    }
+    if (!geometric) return;
+    // After a GEOMETRIC reordering every index has an exact grid position:
+    // the permutation is built from ind = comps*(x + y*nx + z*nx*ny) with
+    // the leading dimensions fixed through the recursion.  As geometric_ND:
+    // the call's grid, or the options' when it does not describe the matrix.
+    int gx = nx, gy = ny, gz = nz, gc = components;
+    if (std::size_t(gx) * gy * gz * gc != N) {
+      gx = opts_.nx(); gy = opts_.ny(); gz = opts_.nz();
+      gc = opts_.components();
+    }
+    if (std::size_t(gx) * gy * gz * gc != N) return;
+    opts_.set_coordinates
+      ([this, gx, gy, gc]
+       (std::size_t n, const std::size_t* idx, double* xyz) {
+        const auto* ip = reordering()->iperm().data();
+        for (std::size_t k=0; k<n; k++) {
+          const std::size_t g = std::size_t(ip[idx[k]]) / gc;
+          xyz[3*k  ] = double(g % gx);
+          xyz[3*k+1] = double((g / gx) % gy);
+          xyz[3*k+2] = double(g / (std::size_t(gx) * gy));
+        }
+      }, 3);
+    own_coordinates_ = true;
   }
 
   template<typename scalar_t,typename integer_t> void

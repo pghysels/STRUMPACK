@@ -196,6 +196,14 @@ namespace strumpack {
     void print_rank_statistics(std::ostream &out) const override;
     std::string type() const override { return "FrontHODLR"; }
 
+    // F11's points and F22's (FrontH2Only: the whole front's), under H2
+    void coordinate_indices(const Opts_t& opts,
+                            std::vector<integer_t>& idx) const override {
+      if (opts.compression() == CompressionType::H2)
+        this->append_front_indices(idx);
+      F_t::coordinate_indices(opts, idx);
+    }
+
     void partition(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
                    bool is_root=true, int task_depth=0) override;
 

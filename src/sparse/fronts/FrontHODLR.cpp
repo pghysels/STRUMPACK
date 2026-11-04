@@ -622,8 +622,8 @@ namespace strumpack {
         throw std::invalid_argument
           ("--sp_compression h2 needs the coordinates of the degrees of "
            "freedom: the sparse solver sets them itself after a GEOMETRIC "
-           "reordering, and an application can set its own with "
-           "SPOptions::set_coordinates");
+           "reordering; with any other ordering the application passes "
+           "them with set_coordinates");
       h11opts.set_format(7);
       std::vector<std::size_t> idx(dim_sep());
       for (integer_t i=0; i<dim_sep(); i++)

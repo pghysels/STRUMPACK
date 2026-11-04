@@ -212,6 +212,17 @@ extern "C" {
 
   void STRUMPACK_set_from_options(STRUMPACK_SparseSolver S);
 
+  /**
+   * Coordinates of the degrees of freedom, for --sp_compression h2
+   * with an ordering other than GEOMETRIC; optional otherwise. dim
+   * (1, 2 or 3) doubles per point, point-major, in the numbering of
+   * the input matrix: all N points for STRUMPACK_MT, this rank's rows
+   * for STRUMPACK_MPI_DIST (collective). Call after the matrix is
+   * set. See SparseSolverBase::set_coordinates.
+   */
+  STRUMPACK_RETURN_CODE STRUMPACK_set_coordinates(STRUMPACK_SparseSolver S,
+                                                  const double* xyz, int dim);
+
   STRUMPACK_RETURN_CODE STRUMPACK_reorder(STRUMPACK_SparseSolver S);
 
   STRUMPACK_RETURN_CODE STRUMPACK_reorder_regular(STRUMPACK_SparseSolver S,

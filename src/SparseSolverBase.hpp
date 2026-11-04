@@ -116,6 +116,37 @@ namespace strumpack {
     virtual ~SparseSolverBase();
 
     /**
+     * Set the coordinates of the degrees of freedom, for the
+     * compression formats that need geometry (an H2 front, under
+     * --sp_compression h2). This is optional: the other formats do
+     * not use them, and after a GEOMETRIC reordering the solver
+     * derives them from the grid itself. With any other reordering
+     * (METIS, ParMETIS, Scotch, a user permutation), H2 fronts need
+     * them from the application.
+     *
+     * The coordinates are in the numbering of the input matrix: point
+     * i belongs to row i, as it was before the reordering (the MC64
+     * matching permutes columns only, and is not applied to them).
+     * The sequential solver takes all N points;
+     * SparseSolverMPIDist takes the rows this rank holds of the
+     * distributed matrix, and the call is collective (after the
+     * reordering, each rank fetches the points of the H2 fronts it
+     * works on). The data are copied.
+     *
+     * Call after the matrix is set, before or after reorder(). New
+     * coordinates take effect at the next factorization. They are
+     * kept when the matrix is replaced with one of the same size, and
+     * ignored, with a warning, when the size differs. Coordinates set
+     * directly on the options (SPOptions::set_coordinates, indexed by
+     * the reordered matrix) take precedence over these.
+     *
+     * \param xyz dim values per point, point-major: x0 (y0 (z0)) x1 ...
+     * \param dim spatial dimension, 1, 2 or 3
+     * \return MATRIX_NOT_SET if no matrix is set yet, else SUCCESS
+     */
+    virtual ReturnCode set_coordinates(const double* xyz, int dim);
+
+    /**
      * Compute matrix reorderings for numerical stability and to
      * reduce fill-in.
      *
@@ -449,6 +480,27 @@ namespace strumpack {
     bool factored_ = false;
     bool reordered_ = false;
     int Krylov_its_ = 0;
+
+    // the application's coordinates (set_coordinates) as the fronts read
+    // them, xyz_dim_ values per row of the input matrix: of all N rows,
+    // or, when xyz_rows_ is not empty, of the rows it lists (sorted);
+    // xyz_dim_ = 0 when none were set
+    std::vector<double> xyz_;
+    std::vector<integer_t> xyz_rows_;
+    int xyz_dim_ = 0;
+    // whether opts_.coordinates() is the solver's own callback (from
+    // xyz_ or the GEOMETRIC grid), which every reordering replaces
+    bool own_coordinates_ = false;
+
+    void check_coordinate_dim(int dim) const;
+    ReturnCode coordinates_set();
+    // After a reordering (the fronts exist): xyz_ (and xyz_rows_) made to
+    // hold the points the fronts will ask for, or false when the
+    // coordinates set do not fit the matrix.  The sequential solver keeps
+    // all N; SparseSolverMPIDist fetches each rank's.  Collective.
+    virtual bool gather_coordinates();
+    void install_coordinates(bool geometric, int nx, int ny, int nz,
+                             int components);
 
 #if defined(STRUMPACK_USE_PAPI)
     float rtime_ = 0., ptime_ = 0.;

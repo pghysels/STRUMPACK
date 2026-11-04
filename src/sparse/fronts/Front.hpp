@@ -341,6 +341,23 @@ namespace strumpack {
     virtual void print_rank_statistics(std::ostream &out) const {}
     virtual std::string type() const { return "Front"; }
 
+    /**
+     * Append to idx the indices, in the reordered matrix, whose
+     * coordinates (SPOptions::coordinates) the fronts of this subtree
+     * that this rank works on will ask for, which is an H2 front's
+     * separator and update set: the distributed solver fetches just
+     * these from the ranks holding them.
+     */
+    virtual void coordinate_indices(const Opts_t& opts,
+                                    std::vector<integer_t>& idx) const {
+      if (lchild_) lchild_->coordinate_indices(opts, idx);
+      if (rchild_) rchild_->coordinate_indices(opts, idx);
+    }
+    void append_front_indices(std::vector<integer_t>& idx) const {
+      for (integer_t i=sep_begin_; i<sep_end_; i++) idx.push_back(i);
+      idx.insert(idx.end(), upd_.begin(), upd_.end());
+    }
+
     virtual void
     partition_fronts(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
                      bool is_root=true, int task_depth=0);
