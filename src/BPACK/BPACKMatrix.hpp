@@ -36,6 +36,7 @@
 
 #include <cassert>
 #include <functional>
+#include <mutex>
 
 #include "kernel/Kernel.hpp"
 #include "dense/DistributedMatrix.hpp"
@@ -99,6 +100,18 @@ namespace strumpack {
      * \see HSS::HSSMatrix
      */
     template<typename scalar_t> struct AelemCommPtrs;
+
+    /**
+     * Held for every ButterflyPACK call that applies an operator on the
+     * GPU (gpu true; otherwise an empty lock). ButterflyPACK's GPU
+     * backends keep process-wide state (the active operator's device
+     * stores, streams, staging buffers), while a multifrontal solve
+     * applies sibling fronts' operators in concurrent OpenMP tasks: two
+     * H2 fronts under a dense parent, factored one after the other,
+     * would otherwise be solved at once, each with the other's tables.
+     * Recursive, so a call nested on the same thread does not block.
+     */
+    std::unique_lock<std::recursive_mutex> gpu_call_lock(bool gpu);
 
     template<typename scalar_t> class BPACKMatrix
       : public structured::StructuredMatrix<scalar_t> {
@@ -769,6 +782,7 @@ namespace strumpack {
       // call that registers it.
       bool h2_ = false;
       bool h2_compression_only_ = false;
+      bool gpu_ = false;           // applied on the GPU: gpu_call_lock
       int h2_partial_ = 0;         // H2_partial: the leading F11 points
       // the spatial dimension of the points an H2 was built from, which sets
       // how its tree splits (2^h2_dim_ children a level)

@@ -61,6 +61,7 @@ namespace strumpack {
       BPACK_createstats<scalar_t>(stats_);
       F2Cptr Aoptions = const_cast<F2Cptr>(A.options_);
       BPACK_copyoptions<scalar_t>(Aoptions, options_);
+      gpu_ = A.gpu_;
       // A low-rank or butterfly block is a block, whatever A is: undo the
       // settings that only belong to an H2 A (BPACKOptions::use_h2), which
       // are the values a HODLR A would have had.
@@ -94,6 +95,7 @@ namespace strumpack {
 
     template<typename scalar_t> void
     ButterflyMatrix<scalar_t>::options_init(const opts_t& opts) {
+      gpu_ = opts.use_gpu() > 0;
       auto P = c_->size();
       std::vector<int> groups(P);
       std::iota(groups.begin(), groups.end(), 0);
@@ -278,6 +280,7 @@ namespace strumpack {
       BPACK_createstats<scalar_t>(stats_);
       F2Cptr Aoptions = const_cast<F2Cptr>(A.options_);
       BPACK_copyoptions<scalar_t>(Aoptions, options_);
+      gpu_ = A.gpu_;
       // A low-rank or butterfly block is a block, whatever A is: undo the
       // settings that only belong to an H2 A (BPACKOptions::use_h2), which
       // are the values a HODLR A would have had.
@@ -424,6 +427,7 @@ namespace strumpack {
         Y.copy(Yc);
         return;
       }
+      auto lock = gpu_call_lock(gpu_);
       if (op == Trans::N)
         LRBF_mult(char(op), X.data(), Y.data(), lcols_, lrows_, X.cols(),
                   lr_bf_, options_, stats_, ptree_);
@@ -438,11 +442,13 @@ namespace strumpack {
       DenseM_t Y1D(lrows_, X.cols());
       if (op == Trans::N) {
         auto X1D = redistribute_2D_to_1D(X, cdist_);
+        auto lock = gpu_call_lock(gpu_);
         LRBF_mult(char(op), X1D.data(), Y1D.data(), lcols_, lrows_,
                   X1D.cols(), lr_bf_, options_, stats_, ptree_);
         redistribute_1D_to_2D(Y1D, Y, rdist_);
       } else {
         auto X1D = redistribute_2D_to_1D(X, rdist_);
+        auto lock = gpu_call_lock(gpu_);
         LRBF_mult(char(op), X1D.data(), Y1D.data(), lrows_, lcols_,
                   X1D.cols(), lr_bf_, options_, stats_, ptree_);
         redistribute_1D_to_2D(Y1D, Y, cdist_);

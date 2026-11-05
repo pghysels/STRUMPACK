@@ -195,6 +195,7 @@ namespace strumpack {
       const MPIComm* c_;
       int rows_ = 0, cols_ = 0, lrows_ = 0, lcols_ = 0;
       std::vector<int> rdist_, cdist_;  // begin rows/cols of each rank
+      bool gpu_ = false;  // applied on the GPU: gpu_call_lock
 
       void set_dist();
 

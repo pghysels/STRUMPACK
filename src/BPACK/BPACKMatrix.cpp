@@ -535,8 +535,15 @@ namespace strumpack {
     }
 
 
+    std::unique_lock<std::recursive_mutex> gpu_call_lock(bool gpu) {
+      static std::recursive_mutex m;
+      return gpu ? std::unique_lock<std::recursive_mutex>(m)
+        : std::unique_lock<std::recursive_mutex>();
+    }
+
     template<typename scalar_t> void
     BPACKMatrix<scalar_t>::options_init(const opts_t& opts) {
+      gpu_ = opts.use_gpu() > 0;
       auto P = c_->size();
       std::vector<int> groups(P);
       std::iota(groups.begin(), groups.end(), 0);
@@ -967,6 +974,7 @@ namespace strumpack {
         Y.copy(Yc);
         return;
       }
+      auto lock = gpu_call_lock(gpu_);
       if (h2_) {
         DenseM_t Xt(lrows_, X.cols()), Yt(lrows_, X.cols());
         h2_to_tree(X, Xt);
@@ -989,9 +997,11 @@ namespace strumpack {
         // an H2's rows are in the tree's order: go through the 1D mult, which
         // permutes, rather than calling ButterflyPACK on the caller's order
         if (h2_) mult(op, X1D, Y1D);
-        else
+        else {
+          auto lock = gpu_call_lock(gpu_);
           BPACK_mult(char(op), X1D.data(), Y1D.data(), lrows_, lrows_,
                      X.cols(), ho_bf_, options_, stats_, ptree_);
+        }
       }
       redistribute_1D_to_2D(Y1D, Y);
     }
@@ -1008,6 +1018,7 @@ namespace strumpack {
         Y.copy(Yc);
         return flops;
       }
+      auto lock = gpu_call_lock(gpu_);
       if (h2_) {
         DenseM_t Xt(lrows_, X.cols()), Yt(lrows_, X.cols());
         h2_to_tree(X, Xt);
@@ -1073,6 +1084,7 @@ namespace strumpack {
       // input order like the Schur complement itself.
       DenseM_t Bt(lrows_, B.cols());
       h2_to_tree(B, Bt);
+      auto lock = gpu_call_lock(gpu_);
       BPACK_partial_forward<scalar_t>
         (out2.data(), Bt.data(), lrows_, n22, B.cols(),
          ho_bf_, options_, stats_, ptree_);
@@ -1088,9 +1100,12 @@ namespace strumpack {
       assert(int(X.rows()) == lrows_ && int(X2.rows()) == n22);
       // ... and the F11 part comes back in the H2's order
       DenseM_t Xt(lrows_, X.cols());
-      BPACK_partial_backward<scalar_t>
-        (Xt.data(), X2.data(), lrows_, n22, X.cols(),
-         ho_bf_, options_, stats_, ptree_);
+      {
+        auto lock = gpu_call_lock(gpu_);
+        BPACK_partial_backward<scalar_t>
+          (Xt.data(), X2.data(), lrows_, n22, X.cols(),
+           ho_bf_, options_, stats_, ptree_);
+      }
       h2_from_tree(Xt, X);
     }
 
@@ -1110,6 +1125,7 @@ namespace strumpack {
       std::vector<int> rows(I.size()), cols(J.size());
       for (std::size_t i=0; i<I.size(); i++) rows[i] = int(I[i]);
       for (std::size_t j=0; j<J.size(); j++) cols[j] = int(J[j]);
+      auto lock = gpu_call_lock(gpu_);
       BPACK_partial_schur_extract<scalar_t>
         (B.data(), rows.data(), int(rows.size()),
          cols.data(), int(cols.size()), ho_bf_, options_);
@@ -1124,6 +1140,7 @@ namespace strumpack {
         throw std::logic_error("the Schur complement needs a partial factorization");
       assert(int(X2.rows()) == n22 && int(Y2.rows()) == n22 &&
              X2.cols() == Y2.cols());
+      auto lock = gpu_call_lock(gpu_);
       BPACK_partial_schur_mult<scalar_t>
         (Y2.data(), X2.data(), n22, X2.cols(), ho_bf_, options_);
     }
@@ -1131,6 +1148,7 @@ namespace strumpack {
     template<typename scalar_t> void
     BPACKMatrix<scalar_t>::partial_schur_release() {
       if (c_->is_null() || !h2_partial_) return;
+      auto lock = gpu_call_lock(gpu_);
       BPACK_partial_schur_release<scalar_t>(ho_bf_, options_);
     }
 
