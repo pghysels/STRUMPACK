@@ -148,12 +148,21 @@ namespace strumpack {
   SparseSolverMPIDist<scalar_t,integer_t>::set_coordinates
   (const double* xyz, int dim) {
     if (!mat_mpi_) return ReturnCode::MATRIX_NOT_SET;
+    return set_coordinates(xyz, mat_mpi_->local_rows(), dim);
+  }
+
+  // (no matrix needed: gather_coordinates makes the distribution from the
+  // ranks' counts and checks it against the matrix's)
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverMPIDist<scalar_t,integer_t>::set_coordinates
+  (const double* xyz, integer_t points, int dim) {
     this->check_coordinate_dim(dim);
-    // (permute leaves the distribution as it was set, so dist is the
-    // application's, also after a reordering)
-    xyz_dist_ = mat_mpi_->dist();
-    xyz_local_.assign
-      (xyz, xyz + std::size_t(mat_mpi_->local_rows()) * dim);
+    if (points < 0)
+      throw std::invalid_argument
+        ("set_coordinates: a negative number of points, "
+         + std::to_string(points));
+    xyz_local_.assign(xyz, xyz + std::size_t(points) * dim);
+    xyz_dist_.clear();
     this->xyz_.clear();
     this->xyz_rows_.clear();
     this->xyz_dim_ = dim;
@@ -168,10 +177,19 @@ namespace strumpack {
   // it places what it receives starting from the receiving rank.)
   template<typename scalar_t,typename integer_t> bool
   SparseSolverMPIDist<scalar_t,integer_t>::gather_coordinates() {
-    // (the same on every rank, so all of them return here or none)
-    if (xyz_dist_.empty() || xyz_dist_.back() != mat_mpi_->size())
-      return false;
     const int d = this->xyz_dim_, P = comm_.size(), rank = comm_.rank();
+    // the rows the ranks gave points for, which must be the matrix's
+    // distribution (permute leaves it as the application set it, so it
+    // is the application's, also after a reordering); the same on every
+    // rank, so all of them return here or none
+    integer_t mine = integer_t(xyz_local_.size() / d);
+    xyz_dist_.assign(P + 1, 0);
+    MPI_Allgather(&mine, 1, mpi_type<integer_t>(), xyz_dist_.data() + 1, 1,
+                  mpi_type<integer_t>(), comm_.comm());
+    std::partial_sum(xyz_dist_.begin(), xyz_dist_.end(), xyz_dist_.begin());
+    const auto& md = mat_mpi_->dist();
+    if (!std::equal(xyz_dist_.begin(), xyz_dist_.end(), md.begin(), md.end()))
+      return false;
     std::vector<integer_t> rows;
     if (tree_mpi_dist_ && tree_mpi_dist_->root())
       tree_mpi_dist_->root()->coordinate_indices(opts_, rows);

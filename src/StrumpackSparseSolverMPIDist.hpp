@@ -209,6 +209,15 @@ namespace strumpack {
      */
     ReturnCode set_coordinates(const double* xyz, int dim) override;
 
+    /**
+     * As set_coordinates(xyz, dim), with this rank's number of rows
+     * given, so that it can be called before the matrix is set. The
+     * ranks' counts must be the matrix's row distribution (checked
+     * when the solver reorders).
+     */
+    ReturnCode set_coordinates
+    (const double* xyz, integer_t points, int dim) override;
+
 
     /**
      * This can only be used to UPDATE the nonzero values of the
@@ -349,7 +358,8 @@ namespace strumpack {
     std::unique_ptr<CSRMatrixMPI<scalar_t,integer_t>> mat_mpi_;
 
     // set_coordinates: this rank's rows of the input matrix, xyz_dim_
-    // values each, and the row distribution they were given in
+    // values each, and the row distribution they were given in (from
+    // the ranks' counts, at gather_coordinates)
     std::vector<double> xyz_local_;
     std::vector<integer_t> xyz_dist_;
     bool gather_coordinates() override;

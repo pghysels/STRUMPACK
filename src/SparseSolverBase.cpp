@@ -490,9 +490,20 @@ namespace strumpack {
   SparseSolverBase<scalar_t,integer_t>::set_coordinates
   (const double* xyz, int dim) {
     if (!matrix()) return ReturnCode::MATRIX_NOT_SET;
+    return set_coordinates(xyz, matrix()->size(), dim);
+  }
+
+  // (no matrix needed: gather_coordinates checks the count against the
+  // matrix when the solver reorders)
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverBase<scalar_t,integer_t>::set_coordinates
+  (const double* xyz, integer_t points, int dim) {
     check_coordinate_dim(dim);
-    const std::size_t n = std::size_t(matrix()->size()) * dim;
-    xyz_.assign(xyz, xyz + n);
+    if (points < 0)
+      throw std::invalid_argument
+        ("set_coordinates: a negative number of points, "
+         + std::to_string(points));
+    xyz_.assign(xyz, xyz + std::size_t(points) * dim);
     xyz_rows_.clear();
     xyz_dim_ = dim;
     return coordinates_set();
@@ -558,8 +569,9 @@ namespace strumpack {
       }
       if (is_root_)
         std::cerr << "# WARNING: the coordinates given to set_coordinates "
-                  << "are for a matrix of another size; they are not used"
-                  << std::endl;
+                  << "do not match the matrix (one point per row, this "
+                  << "rank's rows for SparseSolverMPIDist); they are not "
+                  << "used" << std::endl;
     }
     if (!geometric) return;
     // After a GEOMETRIC reordering every index has an exact grid position:

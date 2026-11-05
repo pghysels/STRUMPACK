@@ -349,6 +349,14 @@ extern "C" {
     switch_precision_return_as(set_coordinates(xyz, dim), STRUMPACK_RETURN_CODE);
   }
 
+  STRUMPACK_RETURN_CODE STRUMPACK_set_coordinates_n(STRUMPACK_SparseSolver S,
+                                                    const double* xyz,
+                                                    int64_t points, int dim) {
+    // (the solver's integer type: int for the 32-bit precisions)
+    switch_precision_return_as(set_coordinates(xyz, points, dim),
+                               STRUMPACK_RETURN_CODE);
+  }
+
   STRUMPACK_RETURN_CODE STRUMPACK_reorder(STRUMPACK_SparseSolver S) {
     switch_precision_return_as(reorder(), STRUMPACK_RETURN_CODE);
   }

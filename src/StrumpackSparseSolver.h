@@ -223,6 +223,16 @@ extern "C" {
   STRUMPACK_RETURN_CODE STRUMPACK_set_coordinates(STRUMPACK_SparseSolver S,
                                                   const double* xyz, int dim);
 
+  /**
+   * As STRUMPACK_set_coordinates, with the number of points given (N
+   * for STRUMPACK_MT, this rank's rows for STRUMPACK_MPI_DIST), so
+   * that it can be called before the matrix is set. The count is
+   * checked against the matrix when the solver reorders.
+   */
+  STRUMPACK_RETURN_CODE STRUMPACK_set_coordinates_n(STRUMPACK_SparseSolver S,
+                                                    const double* xyz,
+                                                    int64_t points, int dim);
+
   STRUMPACK_RETURN_CODE STRUMPACK_reorder(STRUMPACK_SparseSolver S);
 
   STRUMPACK_RETURN_CODE STRUMPACK_reorder_regular(STRUMPACK_SparseSolver S,

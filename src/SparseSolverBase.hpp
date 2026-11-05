@@ -133,18 +133,37 @@ namespace strumpack {
      * reordering, each rank fetches the points of the H2 fronts it
      * works on). The data are copied.
      *
-     * Call after the matrix is set, before or after reorder(). New
-     * coordinates take effect at the next factorization. They are
-     * kept when the matrix is replaced with one of the same size, and
-     * ignored, with a warning, when the size differs. Coordinates set
-     * directly on the options (SPOptions::set_coordinates, indexed by
-     * the reordered matrix) take precedence over these.
+     * Call after the matrix is set, before or after reorder(); the
+     * overload with a point count can be called before the matrix is
+     * set. New coordinates take effect at the next factorization.
+     * They are kept when the matrix is replaced with one of the same
+     * size (and distribution), and ignored, with a warning, when it
+     * differs. Coordinates set directly on the options
+     * (SPOptions::set_coordinates, indexed by the reordered matrix)
+     * take precedence over these.
      *
      * \param xyz dim values per point, point-major: x0 (y0 (z0)) x1 ...
      * \param dim spatial dimension, 1, 2 or 3
      * \return MATRIX_NOT_SET if no matrix is set yet, else SUCCESS
      */
     virtual ReturnCode set_coordinates(const double* xyz, int dim);
+
+    /**
+     * As set_coordinates(xyz, dim), with the number of points given,
+     * so that it can be called before the matrix is set: for an
+     * application whose wrapper sets the matrix on its own (MFEM's
+     * STRUMPACKSolver does it in SetOperator). points is N for the
+     * sequential solver and this rank's rows for SparseSolverMPIDist.
+     * The count is checked against the matrix when the solver
+     * reorders it.
+     *
+     * \param xyz points * dim values, point-major
+     * \param points number of points (rows) given
+     * \param dim spatial dimension, 1, 2 or 3
+     * \return SUCCESS
+     */
+    virtual ReturnCode set_coordinates
+    (const double* xyz, integer_t points, int dim);
 
     /**
      * Compute matrix reorderings for numerical stability and to

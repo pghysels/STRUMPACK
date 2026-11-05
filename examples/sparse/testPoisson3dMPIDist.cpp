@@ -114,12 +114,12 @@ int main(int argc, char* argv[]) {
           b(i - begin_row, j) = 1.;
 #endif
 
-    spss.set_matrix(Adist);
     // The coordinates of the unknowns, which H2 fronts need: a GEOMETRIC
     // reordering finds them from the grid, any other ordering (METIS,
     // ParMETIS, ...) takes them from here, each rank its own rows.  Unknown
     // ind is at (ind % n, ind / n % n, ind / n^2), as the GEOMETRIC
-    // ordering places it.
+    // ordering places it.  Given with their count, they can come before the
+    // matrix (as an application that sets the matrix at factor time needs).
     if (spss.options().compression() == CompressionType::H2 &&
         spss.options().reordering_method() != ReorderingStrategy::GEOMETRIC) {
       const long long begin = Adist.dist()[rank], nn = n;
@@ -129,8 +129,9 @@ int main(int argc, char* argv[]) {
         xyz[3*i] = ind % nn;  xyz[3*i+1] = ind / nn % nn;
         xyz[3*i+2] = ind / (nn * nn);
       }
-      spss.set_coordinates(xyz.data(), 3);
+      spss.set_coordinates(xyz.data(), n_local, 3);
     }
+    spss.set_matrix(Adist);
     spss.reorder(n, n, n);
     spss.factor();
     spss.solve(b, x);
