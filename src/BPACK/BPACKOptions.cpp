@@ -350,7 +350,8 @@ namespace strumpack {
                 << "#   --h2_BF_rank_rate double (default "
                 << rank_rate() << ")" << std::endl
                 << "#   --h2_BF_entry_n15 (default "
-                << BF_entry_n15() << ")" << std::endl
+                << (BF_entry_n15() < 0 ? std::string("3, or 0 after a GEOMETRIC reordering")
+                    : std::to_string(BF_entry_n15())) << ")" << std::endl
                 << "#   --h2_BF_sampling_parameter (default "
                 << BF_sampling_parameter() << ")" << std::endl
                 << "#   --h2_BF_BACA_block_size int (default "

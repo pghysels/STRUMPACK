@@ -59,6 +59,21 @@ namespace strumpack {
       ? opts.H2_options() : opts.HODLR_options();
   }
 
+  // F12's and F21's options: an H2 front's auto BF_entry_n15 (-1, the
+  // --h2_* default) resolved by the ordering.  Entry-evaluated butterflies
+  // with forwardN15flag 0 are too inaccurate on the irregular separators of
+  // METIS or ParMETIS (four-block Poisson 200^3 on 64 ranks: no convergence
+  // in 200 GMRES iterations; 11-12 with 3).  After a GEOMETRIC reordering 0
+  // is as accurate (7 iterations both) and F12 and F21 cost 2.6x less.
+  template<typename scalar_t> bpack::BPACKOptions<scalar_t>
+  butterfly_options(const SPOptions<scalar_t>& opts) {
+    auto o = bpack_options(opts);
+    if (o.BF_entry_n15() < 0)
+      o.set_BF_entry_n15
+        (opts.reordering_method() == ReorderingStrategy::GEOMETRIC ? 0 : 3);
+    return o;
+  }
+
     static constexpr const char* kSchurBfStats[16] =
       {"Time_Fill", "Time_Entry", "Time_Entry_Traverse", "Time_Entry_BF", "Time_Entry_Comm", "Time_C_Extract", "Time_C_Mult", "Time_Extract_Gemm", "Cnt_Extract_Gemm", "Time_BF_MVP_Gemm_Leaf", "Time_BF_MVP_Gemm_Kernel", "Time_BF_MVP_Exchange", "Time_BF_MVP_All2All", "Time_BF_MVP_Other", "Flop_BF_MVP_Gemm_Leaf", "Flop_BF_MVP_Gemm_Kernel"};
 
@@ -1281,9 +1296,9 @@ namespace strumpack {
         auto nns12 = bpack::get_odiag_neighbors(knn, g12, g, gCB, Comm());
         auto nns21 = bpack::get_odiag_neighbors(knn, g21, gCB, g, Comm());
         F12_ = bpack::ButterflyMatrix<scalar_t>
-          (F11_, *F22_, nns12, nns21, bpack_options(opts));
+          (F11_, *F22_, nns12, nns21, butterfly_options(opts));
         F21_ = bpack::ButterflyMatrix<scalar_t>
-          (*F22_, F11_, nns21, nns12, bpack_options(opts));
+          (*F22_, F11_, nns21, nns12, butterfly_options(opts));
       } else {
         structured::ClusterTree CB_tree(dim_upd());
         CB_tree.refine(bpack_options(opts).leaf_size());

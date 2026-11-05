@@ -119,7 +119,9 @@ namespace strumpack {
       BPACK_set_I_option<scalar_t>(options_, "ErrFillFull", 0);
       BPACK_set_I_option<scalar_t>(options_, "rank0", opts.rank_guess());
       BPACK_set_I_option<scalar_t>(options_, "less_adapt", opts.less_adapt()); // 0 or 1
-      BPACK_set_I_option<scalar_t>(options_, "forwardN15flag", opts.BF_entry_n15()); // 0, 1, 2, 3
+      // (-1, the H2 family's auto, is resolved by the front for F12 and
+      // F21; anywhere else it is 0)
+      BPACK_set_I_option<scalar_t>(options_, "forwardN15flag", std::max(0, opts.BF_entry_n15())); // 0, 1, 2, 3
       // forwardN15flag 3 (tree-based adaptive sampling) runs with pattern
       // computation 1, and ButterflyPACK only asserts that in debug builds,
       // so a Release run would silently sample with the default pat_comp 3
@@ -290,7 +292,9 @@ namespace strumpack {
       BPACK_set_D_option<scalar_t>(options_, "tol_Rdetect", 0.01*opts.rel_tol());
       BPACK_set_I_option<scalar_t>(options_, "nogeo", 3);
       BPACK_set_I_option<scalar_t>(options_, "knn", opts.knn_lrbf());
-      BPACK_set_I_option<scalar_t>(options_, "forwardN15flag", opts.BF_entry_n15()); // 0, 1, 2, 3
+      // (-1, the H2 family's auto, is resolved by the front for F12 and
+      // F21; anywhere else it is 0)
+      BPACK_set_I_option<scalar_t>(options_, "forwardN15flag", std::max(0, opts.BF_entry_n15())); // 0, 1, 2, 3
       // forwardN15flag 3 (tree-based adaptive sampling) runs with pattern
       // computation 1, and ButterflyPACK only asserts that in debug builds,
       // so a Release run would silently sample with the default pat_comp 3

@@ -514,16 +514,20 @@ namespace strumpack {
         this->max_rank_ = 50000;
       }
 
-      // The H2 flavour (format 7).  Only three defaults differ from
-      // the HODLR ones: the format itself, no absolute floor on the
-      // ID rank rule (abs_tol 0 -- ButterflyPACK's H2_s_op default is
-      // off, and an absolute floor is a deliberate choice), and
-      // butterfly levels on, since the F12, F21 and Schur blocks of an
-      // H2 front are butterflies and 0 would make them plain low rank.
+      // The H2 flavour (format 7).  Four defaults differ from the
+      // HODLR ones: the format itself, no absolute floor on the ID
+      // rank rule (abs_tol 0 -- ButterflyPACK's H2_s_op default is
+      // off, and an absolute floor is a deliberate choice), butterfly
+      // levels on, since the F12, F21 and Schur blocks of an H2 front
+      // are butterflies and 0 would make them plain low rank, and
+      // BF_entry_n15 -1: the four-block front chooses F12's and F21's
+      // forwardN15flag by the ordering (3, or 0 after a GEOMETRIC
+      // reordering; FrontHODLR's butterfly_options).
       void set_H2_defaults() {
         format_ = 7;
         this->abs_tol_ = real_t(0.);
         butterfly_levels_ = 100;
+        BF_entry_n15_ = -1;
       }
 
     };
