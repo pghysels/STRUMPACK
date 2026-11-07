@@ -36,6 +36,8 @@
 #include <cassert>
 #include <complex>
 #include <cstdint>
+#include <functional>
+#include <vector>
 
 #include "dense/DenseMatrix.hpp"
 #include "misc/MPIWrapper.hpp"
@@ -266,6 +268,47 @@ namespace strumpack {
      F2Cptr& ptree, int Ninter, int Nallrows, int Nallcols,
      std::int64_t Nalldat_loc, int* allrows, int* allcols, scalar_t* alldat_loc,
      int* rowidx, int* colidx, int* pgidx, int Npmap, int* pmaps);
+
+    // A butterfly's blocks on one process added into device memory
+    // (c_bf_extractelement_device), placed as BPACK_extract_elements_device
+    // places them; false when it declined (nothing written).
+    template<typename scalar_t> bool LRBF_extract_elements_device
+    (F2Cptr& lr_bf, F2Cptr& options, F2Cptr& ptree, int Ninter,
+     int* allrows, int* allcols, int* rowidx, int* colidx, void** dout,
+     std::int64_t* ldo, int* drows, int* dcols, void* stream);
+
+    // One block a butterfly's GPU block evaluator asks for: out (device
+    // memory, leading dimension ld) = A(rows, cols), m x n, rows and cols
+    // the butterfly's 0-based ones (host arrays).
+    struct DeviceBlockRequest {
+      int m = 0, n = 0;
+      std::int64_t ld = 0;
+      void* out = nullptr;
+      const std::int64_t* rows = nullptr;
+      const std::int64_t* cols = nullptr;
+    };
+    using device_blocks_t = std::function
+      <void(const std::vector<DeviceBlockRequest>&, void* stream)>;
+    // f fills the blocks of the next construction from entries
+    // (c_bf_set_gpu_block_evaluator with host ids; *f must outlive it);
+    // false when this build has no GPU evaluators for scalar_t.
+    template<typename scalar_t> bool LRBF_set_device_blocks
+    (F2Cptr& lr_bf, const device_blocks_t* f);
+
+    // A butterfly's black box on the device for its construction from
+    // matvecs (c_bf_set_gpu_matvec): fn(op, nin, nout, nvec, x, y, stream,
+    // user) writes y = op(A) x, device memory, leading dimensions nin and
+    // nout; fn null clears it.  False when this build has no device black
+    // boxes for scalar_t.
+    using device_matvec_fn = void (*)(char, int, int, int, const void*, void*,
+                                      void*, void*);
+    template<typename scalar_t> bool LRBF_set_device_matvec
+    (F2Cptr& lr_bf, device_matvec_fn fn, void* user);
+    // y = alpha op(A) x + beta y, x and y device memory (c_bf_gpu_mult),
+    // complete on return; false when the device declined (nothing written).
+    template<typename scalar_t> bool LRBF_mult_device
+    (F2Cptr& lr_bf, F2Cptr& ptree, char op, int nrhs, const scalar_t* x,
+     int ldx, scalar_t* y, int ldy, scalar_t alpha, scalar_t beta);
 
     template<typename scalar_t> void BPACK_deletestats(F2Cptr&);
 

@@ -680,6 +680,14 @@ namespace strumpack {
           // requires format 1, so leaving HODLR_use_gpu set would stop the run
           BPACK_set_I_option<scalar_t>(options_, "HODLR_use_gpu", 0);
           BPACK_set_I_option<scalar_t>(options_, "H2_use_gpu", opts.use_gpu());
+          // A compression-only H2 (a four-block front's F22) serves a
+          // one-rank caller's host blocks from the device: its values from
+          // the blocks the compression kept there, downloaded once.  The
+          // host path computes them no faster and then packs, routes and
+          // unpacks them on the one rank (Poisson 200^3, 4 ranks: those
+          // three were 90 of the 124 rank-s the children's blocks took).
+          if (opts.compression_only())
+            BPACK_set_I_option<scalar_t>(options_, "H2_extract", 1);
         }
       }
     }

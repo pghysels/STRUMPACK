@@ -172,6 +172,13 @@ namespace strumpack {
     void extract_CB_parts(const VecVec_t& I, const VecVec_t& J,
                           const std::vector<int>& lands,
                           std::vector<DenseM_t>& B) const override;
+    // A four-block front whose F22 is an H2 built on the GPU serves a
+    // parent that keeps its blocks on the device from there: F22's own
+    // device blocks, added into the parent's (nothing downloaded).
+    bool has_device_CB() const override { return F22_h2_gpu_; }
+    bool extract_CB_sub_matrix_blocks_into
+    (const VecVec_t& I, const VecVec_t& J,
+     const std::vector<CBBlockTarget>& targets) const override;
 
     void release_work_memory() override;
     void release_work_memory(VectorPool<scalar_t>& workspace) override;
@@ -214,6 +221,12 @@ namespace strumpack {
     bpack::ButterflyMatrix<scalar_t> F12_, F21_;
     std::unique_ptr<bpack::BPACKMatrix<scalar_t>> F22_;
     bool F22_gpu_ = false;  // F22 built by the GPU HODLR
+    // --sp_compression h2 on the GPU (one rank, not inside a dense
+    // ancestor's task): F11 and F22 are H2s built on the device, which
+    // take their entries there (four_block_extraction_device), and F22
+    // then serves the parent's device blocks
+    bool h2_gpu_ = false;
+    bool F22_h2_gpu_ = false;
     // seconds spent by compress_extraction in the compression of F11,
     // its factorization, F12, F21, the Schur update and F22
     // 0-5: F11 compress/factor, F12, F21, Schur, F22; 6-7: the parts of
@@ -259,6 +272,16 @@ namespace strumpack {
                            int task_depth);
     void compress_extraction(const SpMat_t& A, const Opts_t& opts,
                              int task_depth);
+    // The front's blocks A(I[k], J[k]) (global indices) added into an
+    // H2's device blocks B[k], zeroed by the caller: the children's
+    // contribution blocks from their device copies, and unless skip_sparse
+    // the sparse matrix's separator part, as entries.  False, nothing
+    // written, when a child keeps its contribution block on the host only
+    // (the host callback then serves the call).
+    bool four_block_extraction_device
+    (const SpMat_t& A, const VecVec_t& I, const VecVec_t& J,
+     const std::vector<bpack::SketchTarget>& B, bool skip_sparse,
+     void* stream) const;
     void compress_flops_F11();
     void compress_flops_F12_F21();
     void compress_flops_F22();

@@ -34,6 +34,7 @@
 #include "FrontBLRMPI.hpp"
 #include "ExtendAdd.hpp"
 #include "BLR/BLRExtendAdd.hpp"
+#include "FrontHODLRSchurDevice.hpp"
 
 #include <numeric>
 #include <sstream>
@@ -893,7 +894,24 @@ namespace strumpack {
         if (lr) {
           Schur.compress_schur(F21_, F11_, F12_);
           compress_flops_Schur(F11_.get_stat("Flop_C_Mult"));
-        } else Schur.compress(sample_Schur);
+        } else {
+#if defined(STRUMPACK_USE_CUDA)
+          // on the GPU, S's samples on the device (FrontHODLRSchurDevice.hpp)
+          std::unique_ptr<SchurDeviceBox<scalar_t>> sbox;
+          if (opts.compression() == CompressionType::H2 &&
+              bpack_options(opts).use_gpu() > 0) {
+            sbox.reset(new SchurDeviceBox<scalar_t>
+                       (F12_, F21_, F11_, f11_inv_time_, f11_inv_calls_));
+            Schur.set_device_mult
+              ([&](Trans op, int nvec, const scalar_t* X, scalar_t* Y,
+                   void* stream) { (*sbox)(op, nvec, X, Y, stream); });
+          }
+#endif
+          Schur.compress(sample_Schur);
+#if defined(STRUMPACK_USE_CUDA)
+          if (sbox) Schur.set_device_mult({});
+#endif
+        }
       }
       if (schur_added) Schur.add_to_entries(*F22_);
       step_time_[4] = lap();

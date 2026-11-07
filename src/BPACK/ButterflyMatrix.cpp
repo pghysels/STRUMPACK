@@ -35,6 +35,9 @@
 #include "misc/Tools.hpp"
 #include "ButterflyMatrix.hpp"
 #include "BPACKWrapper.hpp"
+#if defined(STRUMPACK_USE_CUDA)
+#include <cuda_runtime.h>
+#endif
 
 namespace strumpack {
   namespace bpack {
@@ -353,7 +356,42 @@ namespace strumpack {
       lcols_ = h.lcols_;
       std::swap(rdist_, h.rdist_);
       std::swap(cdist_, h.cdist_);
+      // (every member: F12_ = ButterflyMatrix(...) is this assignment, and
+      // gpu_ left behind took the butterflies out of gpu_call_lock)
+      gpu_ = h.gpu_;
+      std::swap(dblocks_, h.dblocks_);
+      std::swap(dmult_, h.dmult_);
       return *this;
+    }
+
+    template<typename scalar_t> bool
+    ButterflyMatrix<scalar_t>::mult_device
+    (Trans op, int nrhs, const scalar_t* X, int ldx, scalar_t* Y, int ldy,
+     scalar_t alpha, scalar_t beta) {
+      if (c_->is_null()) return true;
+      return LRBF_mult_device<scalar_t>
+        (lr_bf_, ptree_, static_cast<char>(op), nrhs, X, ldx, Y, ldy, alpha, beta);
+    }
+
+    // (ButterflyPACK's device black box, bpack_gpu_bf_matvec, for the
+    // front's device_mult_t)
+    template<typename scalar_t> void device_mult_trampoline
+    (char trans, int, int, int nvec, const void* x, void* y, void* stream,
+     void* user) {
+      (*static_cast<typename ButterflyMatrix<scalar_t>::device_mult_t*>(user))
+        (c2T(trans), nvec, static_cast<const scalar_t*>(x),
+         static_cast<scalar_t*>(y), stream);
+    }
+
+    template<typename scalar_t> bool
+    ButterflyMatrix<scalar_t>::set_device_mult(const device_mult_t& Amult) {
+      if (!Amult) {
+        dmult_.reset();
+        return LRBF_set_device_matvec<scalar_t>(lr_bf_, nullptr, nullptr);
+      }
+      dmult_ = std::make_shared<device_mult_t>(Amult);
+      return LRBF_set_device_matvec<scalar_t>
+        (lr_bf_, &device_mult_trampoline<scalar_t>, dmult_.get());
     }
 
     template<typename scalar_t> void LRBF_matvec_routine
@@ -533,6 +571,68 @@ namespace strumpack {
           for (std::size_t i=0; i<n; i++)
             Bdata[i+j*Bld] += *ptr++;
       }
+    }
+
+    template<typename scalar_t> bool
+    ButterflyMatrix<scalar_t>::set_device_blocks
+    (const typename BPACKMatrix<scalar_t>::delem_blocks_device_t& Ablocks) {
+#if defined(STRUMPACK_USE_CUDA)
+      if (c_->size() != 1) return false;
+      // the requests as the callback takes them (VecVec_t, SketchTarget),
+      // each block zeroed first: the callback adds into it
+      auto user = Ablocks;
+      auto f = std::make_shared<device_blocks_t>
+                     ([user](const std::vector<DeviceBlockRequest>& b,
+                             void* stream) {
+                        const std::size_t nk = b.size();
+                        VecVec_t I(nk), J(nk);
+                        std::vector<SketchTarget> B(nk);
+                        auto s = static_cast<cudaStream_t>(stream);
+                        for (std::size_t k=0; k<nk; k++) {
+                          I[k].assign(b[k].rows, b[k].rows + b[k].m);
+                          J[k].assign(b[k].cols, b[k].cols + b[k].n);
+                          B[k] = {b[k].out, b[k].ld};
+                          if (b[k].m > 0 && b[k].n > 0)
+                            cudaMemset2DAsync
+                              (b[k].out, b[k].ld*sizeof(scalar_t), 0,
+                               b[k].m*sizeof(scalar_t), b[k].n, s);
+                        }
+                        cudaStreamSynchronize(s);
+                        user(I, J, B, stream);
+                      });
+      dblocks_ = f;
+      return LRBF_set_device_blocks<scalar_t>(lr_bf_, f.get());
+#else
+      return false;
+#endif
+    }
+
+    template<typename scalar_t> bool
+    ButterflyMatrix<scalar_t>::extract_add_elements_device
+    (const VecVec_t& I, const VecVec_t& J, const std::vector<SketchTarget>& B,
+     const std::vector<std::vector<int>>& rows,
+     const std::vector<std::vector<int>>& cols, void* stream) {
+      if (c_->size() != 1) return false;
+      const int ni = I.size();
+      if (!ni) return true;
+      std::vector<int> allrows, allcols, rowidx(ni), colidx(ni), drows, dcols;
+      std::vector<void*> dout(ni);
+      std::vector<std::int64_t> ldo(ni);
+      for (int k=0; k<ni; k++) {
+        assert(rows[k].size() == I[k].size() && cols[k].size() == J[k].size());
+        rowidx[k] = I[k].size();
+        colidx[k] = J[k].size();
+        dout[k] = B[k].p;
+        ldo[k] = B[k].ld;
+        for (auto l : I[k]) allrows.push_back(l+1);
+        for (auto l : J[k]) allcols.push_back(l+1);
+        drows.insert(drows.end(), rows[k].begin(), rows[k].end());
+        dcols.insert(dcols.end(), cols[k].begin(), cols[k].end());
+      }
+      return LRBF_extract_elements_device<scalar_t>
+        (lr_bf_, options_, ptree_, ni, allrows.data(), allcols.data(),
+         rowidx.data(), colidx.data(), dout.data(), ldo.data(),
+         drows.data(), dcols.data(), stream);
     }
 
     template<typename scalar_t> void
