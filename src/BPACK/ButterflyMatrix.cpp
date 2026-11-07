@@ -350,15 +350,14 @@ namespace strumpack {
       ptree_ = h.ptree_;       h.ptree_ = nullptr;
       Fcomm_ = h.Fcomm_;
       c_ = h.c_;
+      gpu_ = h.gpu_;
       rows_ = h.rows_;
       cols_ = h.cols_;
       lrows_ = h.lrows_;
       lcols_ = h.lcols_;
       std::swap(rdist_, h.rdist_);
       std::swap(cdist_, h.cdist_);
-      // (every member: F12_ = ButterflyMatrix(...) is this assignment, and
-      // gpu_ left behind took the butterflies out of gpu_call_lock)
-      gpu_ = h.gpu_;
+      // (every member: F12_ = ButterflyMatrix(...) is this assignment)
       std::swap(dblocks_, h.dblocks_);
       std::swap(dmult_, h.dmult_);
       return *this;
@@ -491,6 +490,21 @@ namespace strumpack {
                   X1D.cols(), lr_bf_, options_, stats_, ptree_);
         redistribute_1D_to_2D(Y1D, Y, cdist_);
       }
+    }
+
+    template<typename scalar_t> void
+    ButterflyMatrix<scalar_t>::prepare_mult(Trans op) const {
+      if (!gpu_ || !lr_bf_) return;
+      const bool N = op == Trans::N;
+      DenseM_t X(N ? lcols_ : lrows_, 1), Y(N ? lrows_ : lcols_, 1);
+      X.zero();
+      auto lock = gpu_call_lock(gpu_);
+      if (N)
+        LRBF_mult(char(op), X.data(), Y.data(), lcols_, lrows_, 1,
+                  lr_bf_, options_, stats_, ptree_);
+      else
+        LRBF_mult(char(op), X.data(), Y.data(), lrows_, lcols_, 1,
+                  lr_bf_, options_, stats_, ptree_);
     }
 
     template<typename scalar_t> void

@@ -31,6 +31,12 @@
 
 #include "FrontGPU.hpp"
 #include "FrontGPUKernels.hpp"
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+#include <cstring>
+#include <unordered_map>
+#include "dense/CUDAWrapper.hpp"
+#include "dense/MAGMAWrapper.hpp"
+#endif
 
 #if defined(STRUMPACK_USE_MPI)
 #include "ExtendAdd.hpp"
@@ -1000,6 +1006,11 @@ namespace strumpack {
     ReturnCode err_code = ReturnCode::SUCCESS;
     // this thread, and below each task's, may be newer than gpu::init()
     gpu::activate();
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+    // (a previous factorization's)
+    dsolve_.reset();
+    dev_factors_.release();
+#endif
     const int max_streams = opts.gpu_streams();
     std::vector<gpu::Handle> handles(max_streams);
     const int lvls = this->levels();
@@ -1022,6 +1033,44 @@ namespace strumpack {
           "splitting in smaller traversals." << std::endl;
       return split_smaller(A, opts, etree_level, task_depth);
     }
+
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+    // The subtree's factors and pivots kept on the device for the solve,
+    // when they fit beside the factorization's own memory and leave a
+    // tenth of the device free: each level is factored in its place there
+    // instead of in the reused work memory, and copied to the host as
+    // before.  Otherwise the subtree solves on the host.  (The reserve is
+    // for what comes after: with ButterflyPACK's pool holding 85% of the
+    // memory it found, factors kept down to its last few GB starved the
+    // later subtrees' factorizations, and the first solve, which sets up
+    // NCCL, hung; Poisson 150^3, 4 ranks, 40 GB A100s.)
+    std::vector<std::size_t> keep_fac(lvls), keep_piv(lvls);
+    std::size_t keep_bytes = 0;
+    for (int l=lvls-1; l>=0; l--) {
+      keep_fac[l] = keep_bytes;
+      keep_bytes += ldata[l].factor_bytes;
+    }
+    for (int l=lvls-1; l>=0; l--) {
+      keep_piv[l] = keep_bytes;
+      keep_bytes += gpu::round_up(ldata[l].piv_size*sizeof(int));
+    }
+    std::size_t free_dmem = 0, total_dmem = 0;
+    gpu_check(cudaMemGetInfo(&free_dmem, &total_dmem));
+    if (peak_dmem + keep_bytes + total_dmem / 10 < free_dmem) {
+      try {
+        dev_factors_ = gpu::DeviceMemory<char>(keep_bytes);
+      } catch (const std::bad_alloc&) {}
+    }
+    if (opts.verbose()) {
+      std::size_t nf = 0;
+      for (auto& L : ldata) nf += L.f.size();
+      std::cout << "# GPU subtree of " << nf << " fronts: factors "
+                << keep_bytes / 1.e6 << " MB "
+                << (dev_factors_.size() ? "kept on the device"
+                    : "on the host only") << " ("
+                << free_dmem / 1.e6 << " MB free)" << std::endl;
+    }
+#endif
 
     std::vector<gpu::Stream> streams(max_streams);
     gpu::Stream copy_stream;
@@ -1072,6 +1121,9 @@ namespace strumpack {
       all_dmem = gpu::DeviceMemory<char>(peak_dmem);
     } catch (const std::bad_alloc&) {
       // nothing is factored yet: front by front, each where it fits
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+      dev_factors_.release();
+#endif
       return split_smaller(A, opts, etree_level, task_depth);
     }
     char* old_work = nullptr;
@@ -1092,6 +1144,11 @@ namespace strumpack {
           dea_mem = work_mem - L.ea_bytes;
           dev_factors = gpu::aligned_ptr<scalar_t>(dea_mem - L.factor_bytes);
         }
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+        if (dev_factors_.size())
+          dev_factors = reinterpret_cast<scalar_t*>
+            (static_cast<char*>(dev_factors_) + keep_fac[l]);
+#endif
         gpu::memset<scalar_t>(work_mem, 0, L.Schur_size);
         gpu::memset<scalar_t>(dev_factors, 0, L.factor_size);
         L.set_factor_pointers(dev_factors);
@@ -1213,6 +1270,19 @@ namespace strumpack {
         copy_stream.synchronize();
         gpu::copy_device_to_host
           (L.f[0]->pivot_mem_.data(), L.f[0]->piv_, L.piv_size);
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+        if (dev_factors_.size()) {
+          // the factors stay where this level was factored; the pivots
+          // leave the work memory, which the next levels reuse
+          auto dpiv = reinterpret_cast<int*>
+            (static_cast<char*>(dev_factors_) + keep_piv[l]);
+          gpu::copy_device_to_device(dpiv, L.f[0]->piv_, L.piv_size);
+          for (auto F : L.f) {
+            F->dfac_ = F->F11_.data();
+            F->dpiv_ = dpiv + (F->piv_ - L.f[0]->piv_);
+          }
+        }
+#endif
         L.set_factor_pointers(L.f[0]->host_factors_.get());
         L.set_pivot_pointers(L.f[0]->pivot_mem_.data());
 
@@ -1241,6 +1311,15 @@ namespace strumpack {
       //             << " GFLOP/s" << std::endl;
       // }
     }
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+    // the solve's batches now, for one right-hand side, rather than in the
+    // first solve (which makes them for other counts, or when the rows
+    // are not contiguous and the batches need all of b's)
+    if (dev_factors_.size()) {
+      try { dsolve_.reset(new DeviceSolve(*this, 0, 1)); }
+      catch (const std::exception&) { dsolve_.reset(); }
+    }
+#endif
     const std::size_t dupd = dim_upd();
     if (dupd) for (auto& s : streams) s.synchronize();
 #if defined(STRUMPACK_USE_CUDA)
@@ -1328,6 +1407,265 @@ namespace strumpack {
       }
     }
   }
+
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+  // The solve of a subtree whose factors are on the device, as
+  // FrontMAGMA::gpu_solve: one batch a level, all of the level's fronts,
+  // from the leaves up (forward) and back down (backward).  The batches
+  // point at the factors and at a device copy of the subtree's rows of
+  // the right-hand side (the separators of its fronts, which nested
+  // dissection numbers contiguously; all rows otherwise), and are made
+  // once per number of right-hand sides.
+  template<typename scalar_t,typename integer_t>
+  struct FrontGPU<scalar_t,integer_t>::DeviceSolve {
+    using AD_t = gpu::AssembleData<scalar_t>;
+    struct Level {
+      std::size_t N = 0, upd_size = 0;
+      int max_d1 = 0, max_d2 = 0;
+      // MAGMA's batch arrays, the size arrays one longer than the batch
+      int *d1 = nullptr, *d2 = nullptr, *ld1 = nullptr, *ld2 = nullptr,
+        *nrhs = nullptr, *ldb = nullptr, *inc = nullptr;
+      scalar_t **F11 = nullptr, **F12 = nullptr, **F21 = nullptr,
+        **rhs = nullptr, **upd = nullptr;
+      int **ipiv = nullptr;
+      // the extend-add of the children's update parts (host and device)
+      std::vector<AD_t> hasm;
+      AD_t* dasm = nullptr;
+    };
+    int nrhs = 0;
+    std::size_t lo = 0, n = 0;
+    std::vector<Level> L;
+    gpu::DeviceMemory<char> mem;
+    // the rows of b; each level's update parts, alternating
+    scalar_t *b = nullptr, *upd[2] = {nullptr, nullptr};
+    gpu::Stream stream;
+    gpu::Handle handle;
+
+    DeviceSolve(const FG_t& root, std::size_t brows, int nrhs_)
+      : nrhs(nrhs_), handle(stream) {
+      std::vector<std::vector<const F_t*>> fp(root.levels());
+      root.get_level_fronts_gpu(fp);
+      const std::size_t lvls = fp.size();
+      std::vector<std::vector<const FG_t*>> fg(lvls);
+      std::size_t first = root.sep_begin(), rows = 0, Itot = 0, max_upd = 0;
+      L.resize(lvls);
+      for (std::size_t l=0; l<lvls; l++) {
+        auto& Lv = L[l];
+        for (auto F : fp[l]) {
+          auto G = dynamic_cast<const FG_t*>(F);
+          if (!G || (!G->dfac_ && (G->dim_sep() || G->dim_upd())))
+            throw std::logic_error("FrontGPU: a front without device factors");
+          fg[l].push_back(G);
+          first = std::min(first, std::size_t(G->sep_begin()));
+          rows += G->dim_sep();
+          Lv.upd_size += G->dim_upd();
+          Lv.max_d1 = std::max(Lv.max_d1, int(G->dim_sep()));
+          Lv.max_d2 = std::max(Lv.max_d2, int(G->dim_upd()));
+          if (G->lchild_) Itot += G->lchild_->dim_upd();
+          if (G->rchild_) Itot += G->rchild_->dim_upd();
+        }
+        Lv.N = fg[l].size();
+        max_upd = std::max(max_upd, Lv.upd_size);
+      }
+      if (rows == std::size_t(root.sep_end()) - first) { lo = first; n = rows; }
+      else if (brows) { lo = 0; n = brows; }
+      else throw std::logic_error("FrontGPU: the subtree's rows are not contiguous");
+
+      auto up = [](std::size_t bytes) { return gpu::round_up(bytes); };
+      const std::size_t bbytes = up(n*nrhs*sizeof(scalar_t)),
+        ubytes = up(max_upd*nrhs*sizeof(scalar_t));
+      std::size_t bytes = bbytes + 2*ubytes;
+      std::vector<std::size_t> off(lvls);
+      for (std::size_t l=0; l<lvls; l++) {
+        const std::size_t N = L[l].N;
+        off[l] = bytes;
+        bytes += up(7*(N+1)*sizeof(int)) + up(5*N*sizeof(scalar_t*)) +
+          up(N*sizeof(int*)) + up(N*sizeof(AD_t));
+      }
+      const std::size_t Ioff = bytes;
+      bytes += up(Itot*sizeof(std::size_t));
+      mem = gpu::DeviceMemory<char>(bytes);
+      char* d = mem;
+      b = reinterpret_cast<scalar_t*>(d);
+      upd[0] = reinterpret_cast<scalar_t*>(d + bbytes);
+      upd[1] = reinterpret_cast<scalar_t*>(d + bbytes + ubytes);
+
+      // each front's update part, in its level's half
+      std::unordered_map<const F_t*, scalar_t*> upd_of;
+      for (std::size_t l=0; l<lvls; l++) {
+        auto u = upd[l % 2];
+        for (auto G : fg[l]) {
+          upd_of[G] = u;
+          u += std::size_t(nrhs) * G->dim_upd();
+        }
+      }
+      // the batches, staged on the host as they lie on the device
+      const std::size_t meta = off.empty() ? Ioff : off[0];
+      std::vector<char> h(bytes - meta);
+      auto host = [&](std::size_t o) { return h.data() + (o - meta); };
+      auto dI = reinterpret_cast<std::size_t*>(d + Ioff);
+      auto hI = reinterpret_cast<std::size_t*>(host(Ioff));
+      for (std::size_t l=0; l<lvls; l++) {
+        auto& Lv = L[l];
+        const std::size_t N = Lv.N;
+        std::size_t o = off[l];
+        auto hint = reinterpret_cast<int*>(host(o));
+        Lv.d1 = reinterpret_cast<int*>(d + o);
+        Lv.d2 = Lv.d1 + (N+1);     Lv.ld1 = Lv.d2 + (N+1);
+        Lv.ld2 = Lv.ld1 + (N+1);   Lv.nrhs = Lv.ld2 + (N+1);
+        Lv.ldb = Lv.nrhs + (N+1);  Lv.inc = Lv.ldb + (N+1);
+        o += up(7*(N+1)*sizeof(int));
+        auto hptr = reinterpret_cast<scalar_t**>(host(o));
+        Lv.F11 = reinterpret_cast<scalar_t**>(d + o);
+        Lv.F12 = Lv.F11 + N;  Lv.F21 = Lv.F12 + N;
+        Lv.rhs = Lv.F21 + N;  Lv.upd = Lv.rhs + N;
+        o += up(5*N*sizeof(scalar_t*));
+        auto hpiv = reinterpret_cast<int**>(host(o));
+        Lv.ipiv = reinterpret_cast<int**>(d + o);
+        o += up(N*sizeof(int*));
+        auto hasm = reinterpret_cast<AD_t*>(host(o));
+        Lv.dasm = reinterpret_cast<AD_t*>(d + o);
+        Lv.hasm.reserve(N);
+        for (std::size_t i=0; i<N; i++) {
+          auto G = fg[l][i];
+          const int ds = G->dim_sep(), du = G->dim_upd();
+          hint[i] = ds;                hint[i+  (N+1)] = du;
+          hint[i+2*(N+1)] = std::max(1, ds);
+          hint[i+3*(N+1)] = std::max(1, du);
+          hint[i+4*(N+1)] = nrhs;      hint[i+5*(N+1)] = int(n);
+          hint[i+6*(N+1)] = 1;
+          auto F11 = G->dfac_, F12 = F11 + std::size_t(ds)*ds,
+            F21 = F12 + std::size_t(ds)*du;
+          auto r = b + (std::size_t(G->sep_begin()) - lo);
+          auto u = upd_of[G];
+          hptr[i] = F11;  hptr[i+N] = F12;  hptr[i+2*N] = F21;
+          hptr[i+3*N] = r;  hptr[i+4*N] = u;
+          hpiv[i] = G->dpiv_;
+          AD_t a(ds, du, r, u);
+          if (G->lchild_) {
+            const auto cu = G->lchild_->dim_upd();
+            G->lchild_->upd_to_parent(G, hI);
+            a.set_ext_add_left(cu, upd_of[G->lchild_.get()], dI);
+            hI += cu;  dI += cu;
+          }
+          if (G->rchild_) {
+            const auto cu = G->rchild_->dim_upd();
+            G->rchild_->upd_to_parent(G, hI);
+            a.set_ext_add_right(cu, upd_of[G->rchild_.get()], dI);
+            hI += cu;  dI += cu;
+          }
+          Lv.hasm.push_back(a);
+          hasm[i] = a;
+        }
+      }
+      gpu::copy_host_to_device<char>(d + meta, h.data(), h.size());
+    }
+  };
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::device_solve
+  (bool forward, DenseM_t& b, DenseM_t* work) const {
+    gpu::activate();
+    const int nrhs = b.cols();
+    if (!dsolve_ || dsolve_->nrhs != nrhs) {
+      dsolve_.reset();
+      dsolve_.reset(new DeviceSolve(*this, b.rows(), nrhs));
+    }
+    auto& S = *dsolve_;
+    auto& h = S.handle;
+    const int lvls = S.L.size();
+    const std::size_t dupd = dim_upd(), sz = sizeof(scalar_t);
+    // this front's update part, as Front keeps it (work[0])
+    DenseMW_t bupd(dupd, nrhs, work[0], 0, 0);
+    gpu_check(cudaMemcpy2D(S.b, S.n*sz, b.ptr(S.lo, 0), b.ld()*sz,
+                           S.n*sz, nrhs, cudaMemcpyHostToDevice));
+    if (forward) {
+      for (int l=lvls-1; l>=0; l--) {
+        auto& Lv = S.L[l];
+        S.stream.synchronize();
+        gpu::memset<scalar_t>(S.upd[l % 2], 0, Lv.upd_size*nrhs);
+        if (l != lvls-1)
+          gpu::extend_add_rhs(int(S.n), nrhs, Lv.N, Lv.hasm.data(), Lv.dasm);
+        gpu::synchronize_default_stream();
+        if (Lv.max_d1) {
+          gpu::laswp_fwd_vbatched
+            (h, Lv.nrhs, nrhs, Lv.rhs, Lv.ldb, Lv.ipiv, Lv.d1, Lv.N);
+          gpu::magma::trsm_vbatched_max_nocheck
+            (MagmaLeft, MagmaLower, MagmaNoTrans, MagmaUnit,
+             Lv.max_d1, nrhs, Lv.d1, Lv.nrhs, scalar_t(1.),
+             Lv.F11, Lv.ld1, Lv.rhs, Lv.ldb, Lv.N, h);
+          gpu::magma::trsm_vbatched_max_nocheck
+            (MagmaLeft, MagmaUpper, MagmaNoTrans, MagmaNonUnit,
+             Lv.max_d1, nrhs, Lv.d1, Lv.nrhs, scalar_t(1.),
+             Lv.F11, Lv.ld1, Lv.rhs, Lv.ldb, Lv.N, h);
+        }
+        if (Lv.max_d1 && Lv.max_d2) {
+          if (nrhs == 1)
+            gpu::magma::gemv_vbatched_max_nocheck
+              (MagmaNoTrans, Lv.d2, Lv.d1, scalar_t(-1.), Lv.F21, Lv.ld2,
+               Lv.rhs, Lv.inc, scalar_t(1.), Lv.upd, Lv.inc, Lv.N,
+               Lv.max_d2, Lv.max_d1, h);
+          else
+            gpu::magma::gemm_vbatched_max_nocheck
+              (MagmaNoTrans, MagmaNoTrans, Lv.d2, Lv.nrhs, Lv.d1,
+               scalar_t(-1.), Lv.F21, Lv.ld2, Lv.rhs, Lv.ldb, scalar_t(1.),
+               Lv.upd, Lv.ld2, Lv.N, Lv.max_d2, nrhs, Lv.max_d1, h);
+        }
+      }
+      S.stream.synchronize();
+      if (dupd)
+        gpu_check(cudaMemcpy2D(bupd.data(), bupd.ld()*sz, S.upd[0], dupd*sz,
+                               dupd*sz, nrhs, cudaMemcpyDeviceToHost));
+    } else {
+      if (dupd)
+        gpu_check(cudaMemcpy2D(S.upd[0], dupd*sz, bupd.data(), bupd.ld()*sz,
+                               dupd*sz, nrhs, cudaMemcpyHostToDevice));
+      for (int l=0; l<lvls; l++) {
+        auto& Lv = S.L[l];
+        if (Lv.max_d1 && Lv.max_d2) {
+          if (nrhs == 1)
+            gpu::magma::gemv_vbatched_max_nocheck
+              (MagmaNoTrans, Lv.d1, Lv.d2, scalar_t(-1.), Lv.F12, Lv.ld1,
+               Lv.upd, Lv.inc, scalar_t(1.), Lv.rhs, Lv.inc, Lv.N,
+               Lv.max_d1, Lv.max_d2, h);
+          else
+            gpu::magma::gemm_vbatched_max_nocheck
+              (MagmaNoTrans, MagmaNoTrans, Lv.d1, Lv.nrhs, Lv.d2,
+               scalar_t(-1.), Lv.F12, Lv.ld1, Lv.upd, Lv.ld2, scalar_t(1.),
+               Lv.rhs, Lv.ldb, Lv.N, Lv.max_d1, nrhs, Lv.max_d2, h);
+        }
+        S.stream.synchronize();
+        if (l != lvls-1)
+          gpu::extract_rhs(int(S.n), nrhs, Lv.N, Lv.hasm.data(), Lv.dasm);
+        gpu::synchronize_default_stream();
+      }
+    }
+    S.stream.synchronize();
+    gpu_check(cudaMemcpy2D(b.ptr(S.lo, 0), b.ld()*sz, S.b, S.n*sz,
+                           S.n*sz, nrhs, cudaMemcpyDeviceToHost));
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::forward_multifrontal_solve
+  (DenseM_t& b, DenseM_t* work, int etree_level, int task_depth) const {
+    if (dev_factors_.size() && !dsolve_failed_) {
+      // (only making the batches can fail, before b is touched)
+      try { device_solve(true, b, work); return; }
+      catch (const std::exception&) { dsolve_failed_ = true; dsolve_.reset(); }
+    }
+    F_t::forward_multifrontal_solve(b, work, etree_level, task_depth);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::backward_multifrontal_solve
+  (DenseM_t& y, DenseM_t* work, int etree_level, int task_depth) const {
+    if (dev_factors_.size() && !dsolve_failed_) {
+      try { device_solve(false, y, work); return; }
+      catch (const std::exception&) { dsolve_failed_ = true; dsolve_.reset(); }
+    }
+    F_t::backward_multifrontal_solve(y, work, etree_level, task_depth);
+  }
+#endif
 
   template<typename scalar_t,typename integer_t> ReturnCode
   FrontGPU<scalar_t,integer_t>::node_inertia
