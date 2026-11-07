@@ -162,6 +162,17 @@ namespace strumpack {
        */
       void mult(Trans op, const DistM_t& X, DistM_t& Y) const override;
 
+      /**
+       * On the GPU, the first product with this butterfly sets up
+       * ButterflyPACK's device state for it: its copy on the device, its
+       * sweep plan and, on several ranks, the NCCL communicator of its
+       * ranks with their connections.  This does that now, with a zero
+       * vector, so that a later product (the solve's first) does not.
+       * Collective over the butterfly's ranks, like mult; nothing on the
+       * CPU.
+       */
+      void prepare_mult(Trans op) const;
+
       void extract_add_elements(const VecVec_t& I, const VecVec_t& J,
                                 std::vector<DenseMW_t>& B);
       void extract_add_elements(ExtractionMeta& e, std::vector<DistMW_t>& B);

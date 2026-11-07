@@ -813,6 +813,9 @@ namespace strumpack {
       lvls_ = h.lvls_;
       h2_ = h.h2_;
       h2_compression_only_ = h.h2_compression_only_;
+      gpu_ = h.gpu_;
+      h2_partial_ = h.h2_partial_;
+      h2_dim_ = h.h2_dim_;
       std::swap(h2_elem_, h.h2_elem_);
       std::swap(h2_send_, h.h2_send_);
       std::swap(h2_recv_, h.h2_recv_);
@@ -1107,6 +1110,19 @@ namespace strumpack {
            ho_bf_, options_, stats_, ptree_);
       }
       h2_from_tree(Xt, X);
+    }
+
+    template<typename scalar_t> void
+    BPACKMatrix<scalar_t>::prepare_solve() const {
+      if (!gpu_ || c_->is_null()) return;
+      DenseM_t B(lrows_, 1), X(lrows_, 1);
+      B.zero();
+      if (h2_partial_) {
+        DenseM_t out2(partial_schur_rows(), 1);
+        partial_forward(B, out2);
+        out2.zero();
+        partial_backward(X, out2);
+      } else inv_mult(Trans::N, B, X);
     }
 
     template<typename scalar_t> void

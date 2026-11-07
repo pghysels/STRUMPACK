@@ -774,6 +774,13 @@ namespace strumpack {
 #endif
       }
     }
+    // the solve multiplies by F21 forward and F12 backward: on the GPU,
+    // their one-time setup (NCCL among the front's ranks) now, in the
+    // factorization, rather than in the first solve
+    if (dim_upd()) {
+      F21_.prepare_mult(Trans::N);
+      F12_.prepare_mult(Trans::N);
+    } else F11_.prepare_solve();  // (otherwise the Schur update solved with it)
     if (lchild_) lchild_->release_work_memory();
     if (rchild_) rchild_->release_work_memory();
     return err_code;
