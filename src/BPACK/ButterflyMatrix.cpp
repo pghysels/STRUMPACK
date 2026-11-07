@@ -347,6 +347,7 @@ namespace strumpack {
       ptree_ = h.ptree_;       h.ptree_ = nullptr;
       Fcomm_ = h.Fcomm_;
       c_ = h.c_;
+      gpu_ = h.gpu_;
       rows_ = h.rows_;
       cols_ = h.cols_;
       lrows_ = h.lrows_;

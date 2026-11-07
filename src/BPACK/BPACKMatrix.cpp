@@ -813,6 +813,9 @@ namespace strumpack {
       lvls_ = h.lvls_;
       h2_ = h.h2_;
       h2_compression_only_ = h.h2_compression_only_;
+      gpu_ = h.gpu_;
+      h2_partial_ = h.h2_partial_;
+      h2_dim_ = h.h2_dim_;
       std::swap(h2_elem_, h.h2_elem_);
       std::swap(h2_send_, h.h2_send_);
       std::swap(h2_recv_, h.h2_recv_);
