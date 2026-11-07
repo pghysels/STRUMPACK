@@ -77,11 +77,19 @@ namespace strumpack {
     hipStream_t& get_hip_stream(Stream& s) { return *(s.s_); }
 
     struct Handle::HandleImpl {
+      // MAGMA's queue makes the device it is given the calling thread's
+      // (magma_setdevice), so it gets the thread's own: device 0 moved
+      // every rank of a node that sees all of its GPUs onto the first
+      static int current_device() {
+        int d = 0;
+        gpu_check(hipGetDevice(&d));
+        return d;
+      }
       HandleImpl() {
         gpu_check(hipblasCreate(&bh_));
         gpu_check(rocblas_create_handle(&sh_));
 #if defined(STRUMPACK_USE_MAGMA)
-        magma_queue_create_from_hip(0, NULL, bh_, NULL, &q_);
+        magma_queue_create_from_hip(current_device(), NULL, bh_, NULL, &q_);
 #endif
 #if defined(STRUMPACK_USE_KBLAS)
         kblasCreate(&k_);
@@ -93,7 +101,7 @@ namespace strumpack {
         gpu_check(hipblasCreate(&bh_));
         gpu_check(rocblas_create_handle(&sh_));
 #if defined(STRUMPACK_USE_MAGMA)
-        magma_queue_create_from_hip(0, get_hip_stream(s), bh_, NULL, &q_);
+        magma_queue_create_from_hip(current_device(), get_hip_stream(s), bh_, NULL, &q_);
 #endif
 #if defined(STRUMPACK_USE_KBLAS)
         kblasCreate(&k_);
