@@ -457,6 +457,21 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
+    ButterflyMatrix<scalar_t>::prepare_mult(Trans op) const {
+      if (!gpu_ || !lr_bf_) return;
+      const bool N = op == Trans::N;
+      DenseM_t X(N ? lcols_ : lrows_, 1), Y(N ? lrows_ : lcols_, 1);
+      X.zero();
+      auto lock = gpu_call_lock(gpu_);
+      if (N)
+        LRBF_mult(char(op), X.data(), Y.data(), lcols_, lrows_, 1,
+                  lr_bf_, options_, stats_, ptree_);
+      else
+        LRBF_mult(char(op), X.data(), Y.data(), lrows_, lcols_, 1,
+                  lr_bf_, options_, stats_, ptree_);
+    }
+
+    template<typename scalar_t> void
     ButterflyMatrix<scalar_t>::set_sampling_parameter(double sample_param) {
       BPACK_set_D_option<scalar_t>(options_, "sample_para", sample_param);
       BPACK_set_D_option<scalar_t>(options_, "sample_para_outer", sample_param);

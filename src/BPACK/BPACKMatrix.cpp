@@ -1113,6 +1113,19 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
+    BPACKMatrix<scalar_t>::prepare_solve() const {
+      if (!gpu_ || c_->is_null()) return;
+      DenseM_t B(lrows_, 1), X(lrows_, 1);
+      B.zero();
+      if (h2_partial_) {
+        DenseM_t out2(partial_schur_rows(), 1);
+        partial_forward(B, out2);
+        out2.zero();
+        partial_backward(X, out2);
+      } else inv_mult(Trans::N, B, X);
+    }
+
+    template<typename scalar_t> void
     BPACKMatrix<scalar_t>::partial_schur_extract
     (const std::vector<std::size_t>& I, const std::vector<std::size_t>& J,
      DenseM_t& B) const {

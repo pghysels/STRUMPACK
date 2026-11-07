@@ -194,6 +194,8 @@ namespace strumpack {
       std::cout << os.str();
     }
 
+    // on the GPU, the first solve's setup now, in the factorization
+    if (H_) H_->prepare_solve();
     if (lchild_) lchild_->release_work_memory();
     if (rchild_) rchild_->release_work_memory();
     return err_code;

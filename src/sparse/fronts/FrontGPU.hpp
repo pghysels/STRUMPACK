@@ -32,6 +32,12 @@
 #include "FrontDense.hpp"
 #include "dense/GPUWrapper.hpp"
 
+// The solve of a subtree on the device needs MAGMA's variable-size
+// batched triangular solves.
+#if defined(STRUMPACK_USE_MAGMA) && defined(STRUMPACK_USE_CUDA)
+#define STRUMPACK_FRONTGPU_DEVICE_SOLVE
+#endif
+
 namespace strumpack {
 
   template<typename scalar_t, typename integer_t> class LevelInfo;
@@ -132,6 +138,20 @@ namespace strumpack {
 
     scalar_t* get_device_F22(scalar_t* dF22) override;
 
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+    // A subtree root whose factors stayed on the device (see
+    // multifrontal_factorization) solves its whole subtree there; any
+    // other front solves on the host, as Front does.
+    void forward_multifrontal_solve(DenseM_t& b, DenseM_t* work,
+                                    int etree_level=0,
+                                    int task_depth=0) const override;
+    void backward_multifrontal_solve(DenseM_t& y, DenseM_t* work,
+                                     int etree_level=0,
+                                     int task_depth=0) const override;
+    using F_t::forward_multifrontal_solve;
+    using F_t::backward_multifrontal_solve;
+#endif
+
   private:
     std::unique_ptr<scalar_t[]> host_factors_;
     // (the CB: on the host, or left on the device for an H2 parent and
@@ -149,6 +169,20 @@ namespace strumpack {
                          const std::vector<CBSketchTarget>* targets) const;
     std::vector<int> pivot_mem_;
     int* piv_ = nullptr;
+
+#if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
+    // On a subtree root whose factors fit: the factors and pivots of all
+    // its fronts, as they were factored, kept for the solve (the host
+    // copy is made as before).  Each front of the subtree points into it.
+    gpu::DeviceMemory<char> dev_factors_;
+    scalar_t* dfac_ = nullptr;   // this front's F11, F12, F21, in a row
+    int* dpiv_ = nullptr;
+    // the batches of the subtree's solve, made at its first solve
+    struct DeviceSolve;
+    mutable std::unique_ptr<DeviceSolve> dsolve_;
+    mutable bool dsolve_failed_ = false;   // (then on the host)
+    void device_solve(bool forward, DenseM_t& b, DenseM_t* work) const;
+#endif
 
     FrontGPU(const FrontGPU&) = delete;
     FrontGPU& operator=(FrontGPU const&) = delete;

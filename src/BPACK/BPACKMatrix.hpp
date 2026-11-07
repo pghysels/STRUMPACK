@@ -736,6 +736,17 @@ namespace strumpack {
       void partial_backward(DenseM_t& X, const DenseM_t& X2) const;
 
       /**
+       * On the GPU, the first solve after a factorization uploads the
+       * factors that did not stay on the device and builds its launch and
+       * message tables (an H2: tens to hundreds of ms a matrix).  This does
+       * that now, with a zero right-hand side: for a partially factored H2
+       * its forward and backward parts, otherwise a whole solve.
+       * Collective over the matrix's ranks, like the solve; nothing on the
+       * CPU.
+       */
+      void prepare_solve() const;
+
+      /**
        * A block of the Schur complement, by 0-based indices into its
        * partial_schur_rows() x partial_schur_rows() extent.
        */
