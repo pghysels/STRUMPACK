@@ -186,6 +186,9 @@ namespace strumpack {
        {"sp_proportional_mapping",      required_argument, 0, 50},
        {"sp_enable_openmp_tree",        no_argument, 0, 51},
        {"sp_disable_openmp_tree",       no_argument, 0, 52},
+       {"sp_synthetic_coords",          required_argument, 0, 53},
+       {"sp_synthetic_coords_dim",      required_argument, 0, 54},
+       {"sp_synthetic_coords_alpha",    required_argument, 0, 55},
        {"sp_verbose",                   no_argument, 0, 'v'},
        {"sp_quiet",                     no_argument, 0, 'q'},
        {"help",                         no_argument, 0, 'h'},
@@ -430,6 +433,23 @@ namespace strumpack {
       } break;
       case 51: enable_openmp_tree(); break;
       case 52: disable_openmp_tree(); break;
+      case 53: {
+        std::istringstream iss(optarg);
+        int s;
+        iss >> s;
+        set_synthetic_coordinates(s);
+      } break;
+      case 54: {
+        std::istringstream iss(optarg);
+        int d;
+        iss >> d;
+        set_synthetic_coordinate_dim(d);
+      } break;
+      case 55: {
+        std::istringstream iss(optarg);
+        iss >> synthetic_coord_alpha_;
+        set_synthetic_coordinate_alpha(synthetic_coord_alpha_);
+      } break;
       case 'h': { describe_options(); } break;
       case 'v': set_verbose(true); break;
       case 'q': set_verbose(false); break;
@@ -555,6 +575,16 @@ namespace strumpack {
     std::cout << "#   --sp_disable_replace_tiny_pivots" << std::endl;
     std::cout << "#   --sp_write_root_front" << std::endl;
     std::cout << "#   --sp_print_compressed_front_stats" << std::endl;
+    std::cout << "#   --sp_synthetic_coords (default "
+              << synthetic_coordinates() << ")" << std::endl
+              << "#          coordinates for an H2 front from its own graph:"
+              << " 0 never, 1 when none are set, 2 always" << std::endl;
+    std::cout << "#   --sp_synthetic_coords_dim (default "
+              << synthetic_coordinate_dim() << ")" << std::endl;
+    std::cout << "#   --sp_synthetic_coords_alpha (default "
+              << synthetic_coordinate_alpha() << ")" << std::endl
+              << "#          how much of the per-axis rank transform to"
+              << " blend in, 0 to 1" << std::endl;
     std::cout << "#   --sp_proportional_mapping (default "
               << get_name(prop_map_) << ")" << std::endl
               << "#          should be [FLOPS|FACTOR_MEMORY|PEAK_MEMORY]" << std::endl

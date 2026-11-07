@@ -64,15 +64,31 @@ namespace strumpack {
     // retain (the root) is an ordinary H2 factorization.
     if (dupd) h2opts.set_H2_partial(dsep);
 
-    if (!opts.coordinates())
+    const bool synth = use_synthetic_points(opts);
+    if (!synth && !opts.coordinates())
       throw std::invalid_argument
         ("--h2_only needs the coordinates of the degrees of freedom: the "
          "sparse solver sets them itself after a GEOMETRIC reordering; with "
-         "any other ordering the application passes them with set_coordinates");
-    std::vector<std::size_t> idx(n);
-    for (int i=0; i<n; i++) idx[i] = front_to_global(i);
+         "any other ordering the application passes them with "
+         "set_coordinates, or --sp_synthetic_coords 1 computes them from "
+         "the front's own graph");
     std::vector<typename RealType<scalar_t>::value_type> points;
-    const int d = front_points(opts, idx, points);
+    int d = 0;
+    if (synth) {
+      // this front is one rank's alone, so it computes its own
+      std::vector<int> lab;
+      d = synthetic_front_points(*this, A, opts, true, points, etree_level,
+                                 &lab);
+      if (std::getenv("STRUMPACK_DUMP_CLOUD")) {
+        std::vector<std::size_t> idx(n);
+        for (int i=0; i<n; i++) idx[i] = front_to_global(i);
+        dump_front_clouds(opts, idx, points, d, dsep, etree_level, 0, &lab);
+      }
+    } else {
+      std::vector<std::size_t> idx(n);
+      for (int i=0; i<n; i++) idx[i] = front_to_global(i);
+      d = front_points(opts, idx, points);
+    }
     H_.reset(new bpack::BPACKMatrix<scalar_t>
              (commself_, n, points.data(), d, h2opts));
 

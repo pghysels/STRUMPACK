@@ -108,6 +108,9 @@ namespace strumpack {
     CSRGraph<integer_t>
     extract_graph_CB(int ordering_level,
                      const std::vector<integer_t>& upd) const override;
+    CSRGraph<integer_t>
+    extract_graph_front(int ordering_level, integer_t lo, integer_t hi,
+                        const std::vector<integer_t>& upd) const override;
 
     // ordering::Graph<integer_t> graph() const;
 

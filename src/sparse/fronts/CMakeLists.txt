@@ -10,6 +10,8 @@ target_sources(strumpack
   ${CMAKE_CURRENT_LIST_DIR}/FrontBLR.cpp
   ${CMAKE_CURRENT_LIST_DIR}/FrontBLR.hpp
   ${CMAKE_CURRENT_LIST_DIR}/FrontFactory.hpp
+  ${CMAKE_CURRENT_LIST_DIR}/SyntheticCoords.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/SyntheticCoords.hpp
   ${CMAKE_CURRENT_LIST_DIR}/Front.hpp)
 
 install(FILES

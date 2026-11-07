@@ -930,6 +930,48 @@ namespace strumpack {
     int coordinate_dim() const { return coordinates_ ? coordinate_dim_ : 0; }
 
     /**
+     * Synthetic coordinates: when an H2 front has no coordinates to cluster
+     * by, compute them from the front's own graph instead (the lowest
+     * nonzero eigenvectors of its normalized Laplacian, scaled to diffusion
+     * coordinates).  0 off, so that a front with no coordinates is an
+     * error, as it was; 1 whenever none are set, which is what METIS and a
+     * general sparse matrix need; 2 always, ignoring the coordinates there
+     * are, which is how the two are compared on a problem that has both.
+     */
+    void set_synthetic_coordinates(int s) { synthetic_coords_ = s; }
+
+    /** \see set_synthetic_coordinates() */
+    int synthetic_coordinates() const { return synthetic_coords_; }
+
+    /**
+     * Dimension of the synthetic coordinates.  3 for the union of a
+     * separator and an update set; a flat separator is intrinsically 2D and
+     * spends its third coordinate on a harmonic of the first two.
+     */
+    void set_synthetic_coordinate_dim(int d) { synthetic_coord_dim_ = d; }
+
+    /** \see set_synthetic_coordinate_dim() */
+    int synthetic_coordinate_dim() const { return synthetic_coord_dim_; }
+
+    /**
+     * How much of the per-axis rank transform to blend into the synthetic
+     * coordinates, 0 to 1.  A graph Laplacian crowds points at the boundary
+     * of the cloud -- on a structured axis by a factor of order 2m/pi --
+     * and ranking undoes that exactly; on an irregular mesh the same
+     * transform equalizes real density differences and can declare two
+     * strongly coupled clusters admissible, which is silent accuracy loss,
+     * so it is damped and off by default.
+     */
+    void set_synthetic_coordinate_alpha(real_t a) {
+      synthetic_coord_alpha_ = a;
+    }
+
+    /** \see set_synthetic_coordinate_alpha() */
+    real_t synthetic_coordinate_alpha() const {
+      return synthetic_coord_alpha_;
+    }
+
+    /**
      * Get the specified ny mesh dimension.
      * \see set_ny()
      */
@@ -1380,6 +1422,9 @@ namespace strumpack {
     int nd_param_ = 8;
     coordinate_t coordinates_;
     int coordinate_dim_ = 0;
+    int synthetic_coords_ = 1;
+    int synthetic_coord_dim_ = 3;
+    real_t synthetic_coord_alpha_ = 0.;
     int nx_ = 1;
     int ny_ = 1;
     int nz_ = 1;

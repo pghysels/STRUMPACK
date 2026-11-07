@@ -1632,6 +1632,70 @@ namespace strumpack {
     // class
   }
 
+  template<typename scalar_t,typename integer_t> CSRGraph<integer_t>
+  PropMapSparseMatrix<scalar_t,integer_t>::extract_graph_front
+  (int ordering_level, integer_t lo, integer_t hi,
+   const std::vector<integer_t>& upd) const {
+    const integer_t dsep = hi - lo, dupd = upd.size(), m = dsep + dupd;
+    std::vector<integer_t> gptr, gind;
+    gptr.reserve(m+1);
+    gptr.push_back(0);
+    if (m <= 0) return CSRGraph<integer_t>(std::move(gptr), std::move(gind));
+    gind.reserve(7*m);
+    const integer_t ulo = dupd ? upd.front() : 0;
+    const integer_t uhi = dupd ? upd.back() + 1 : 0;
+    auto place = [&](integer_t r) -> integer_t {
+      if (r >= lo && r < hi) return r - lo;
+      if (r < ulo || r >= uhi) return -1;
+      auto lb = std::lower_bound(upd.begin(), upd.end(), r);
+      return (lb != upd.end() && *lb == r)
+        ? dsep + integer_t(lb - upd.begin()) : -1;
+    };
+    // the local column of a global index, or -1 where this rank does not
+    // hold it: the proportional mapping gives a rank the rows of the
+    // fronts it works on and no others, so the length-2 walk can step
+    // outside what is here.  The row is then left out, which costs an edge
+    // and never invents one -- and the embedding is computed on the
+    // front's root and broadcast, so the ranks cannot disagree about it.
+    auto column = [&](integer_t r) -> integer_t {
+      const integer_t c = find_global(r);
+      return (c < local_cols_ && global_col_[c] == r) ? c : -1;
+    };
+    std::vector<integer_t> mark(m, -1);
+    for (integer_t k=0; k<m; k++) {
+      const integer_t i = k < dsep ? lo + k : upd[k-dsep];
+      gptr.push_back(gptr.back());
+      const integer_t ci = column(i);
+      if (ci < 0) continue;
+      for (integer_t j=ptr_[ci]; j<ptr_[ci+1]; j++) {
+        const integer_t r = ind_[j];
+        if (r == i) continue;
+        const integer_t p = place(r);
+        if (p >= 0) {
+          if (mark[p] != k) {
+            mark[p] = k;
+            gind.push_back(p);
+            gptr.back()++;
+          }
+        } else if (ordering_level > 0) {
+          const integer_t cr = column(r);
+          if (cr < 0) continue;
+          for (integer_t jj=ptr_[cr]; jj<ptr_[cr+1]; jj++) {
+            const integer_t rr = ind_[jj];
+            if (rr == i) continue;
+            const integer_t q = place(rr);
+            if (q >= 0 && mark[q] != k) {
+              mark[q] = k;
+              gind.push_back(q);
+              gptr.back()++;
+            }
+          }
+        }
+      }
+    }
+    return CSRGraph<integer_t>(std::move(gptr), std::move(gind));
+  }
+
   // explicit template instantiations
   template class PropMapSparseMatrix<float,int>;
   template class PropMapSparseMatrix<double,int>;

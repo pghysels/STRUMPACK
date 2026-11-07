@@ -56,15 +56,39 @@ namespace strumpack {
     // retain (the root) is an ordinary H2 factorization.
     if (dupd) h2opts.set_H2_partial(dsep);
 
-    if (!opts.coordinates())
+    const bool synth = use_synthetic_points(opts);
+    if (!synth && !opts.coordinates())
       throw std::invalid_argument
         ("--h2_only needs the coordinates of the degrees of freedom: the "
          "sparse solver sets them itself after a GEOMETRIC reordering; with "
-         "any other ordering the application passes them with set_coordinates");
-    std::vector<std::size_t> idx(n);
-    for (int i=0; i<n; i++) idx[i] = front_to_global(i);
+         "any other ordering the application passes them with "
+         "set_coordinates, or --sp_synthetic_coords 1 computes them from "
+         "the front's own graph");
     std::vector<typename RealType<scalar_t>::value_type> points;
-    const int d = front_points(opts, idx, points);
+    int d = 0;
+    if (synth) {
+      // collective: all of this front's ranks share the eigensolve and
+      // all of them come out with the whole cloud.  The broadcast after it
+      // is belt and braces -- they agree by construction, since every
+      // number a branch is taken on comes out of a reduction -- but a
+      // cloud differing in the last bit between two ranks gives them
+      // different Morton trees, and that shows up as a hang inside
+      // ButterflyPACK rather than as a wrong answer, so a megabyte a front
+      // is a cheap thing to pay for certainty
+      std::vector<int> lab;
+      d = synthetic_front_points(*this, A, opts, Comm().rank() == 0, points,
+                                 etree_level, &lab, &Comm());
+      Comm().broadcast(points.data(), points.size());
+      if (Comm().rank() == 0 && std::getenv("STRUMPACK_DUMP_CLOUD")) {
+        std::vector<std::size_t> idx(n);
+        for (int i=0; i<n; i++) idx[i] = front_to_global(i);
+        dump_front_clouds(opts, idx, points, d, dsep, etree_level, 0, &lab);
+      }
+    } else {
+      std::vector<std::size_t> idx(n);
+      for (int i=0; i<n; i++) idx[i] = front_to_global(i);
+      d = front_points(opts, idx, points);
+    }
     H_.reset(new bpack::BPACKMatrix<scalar_t>
              (Comm(), n, points.data(), d, h2opts));
 

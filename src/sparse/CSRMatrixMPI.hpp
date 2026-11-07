@@ -223,6 +223,10 @@ namespace strumpack {
     CSRGraph<integer_t> extract_graph_CB
     (int ordering_level, const std::vector<integer_t>& upd) const override {
       return CSRGraph<integer_t>(); };
+    CSRGraph<integer_t> extract_graph_front
+    (int ordering_level, integer_t lo, integer_t hi,
+     const std::vector<integer_t>& upd) const override {
+      return CSRGraph<integer_t>(); };
 
     void front_multiply_F11
     (Trans op, integer_t slo, integer_t shi,

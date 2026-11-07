@@ -53,6 +53,8 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> class FrontMPI;
   template<typename scalar_t,typename integer_t> class FrontBLRMPI;
 
+  struct FrontGraph;    // SyntheticCoords.hpp
+
 
   // A dense child's part in one sketch request of an H2 parent
   // (FrontH2Only::extract_sketch, Front::sketch_device_CB): the output's
@@ -357,6 +359,39 @@ namespace strumpack {
       for (integer_t i=sep_begin_; i<sep_end_; i++) idx.push_back(i);
       idx.insert(idx.end(), upd_.begin(), upd_.end());
     }
+
+    /**
+     * This front's graph, over the front's own index space (the separator
+     * first, then the update set), from which an H2 front computes
+     * synthetic coordinates when the ordering carries no geometry
+     * (SyntheticCoords.hpp).
+     *
+     * The mesh's graph, restricted to those indices: A over the separator
+     * with the paths of length up to level+1 that run through the indices
+     * this front has already eliminated, which is what connects an update
+     * index that reaches the front only through the subtree's interior.
+     * Not the elimination fill -- SyntheticCoords.hpp says why the fill is
+     * the wrong metric even though it is the right nonzero pattern.  The
+     * children's update sets are carried along, but only so that the
+     * embedding can report when it has placed two sets apart that a
+     * contribution block couples.
+     */
+    void front_graph(const SpMat_t& A, FrontGraph& g, int level=1) const;
+
+    /**
+     * The two halves of front_graph, so that a distributed front can put
+     * the halves of the graph its ranks can see together.  front_edges
+     * gives the directed edges whose row this rank holds -- the
+     * proportional mapping does not promise one rank the whole front, and
+     * a rank that assembled the graph from its own rows alone would get a
+     * graph in pieces and never know (measured: the root front of 100^3
+     * under METIS on 64 ranks came out as 2630 components instead of one).
+     * assemble_front_graph turns a complete edge list into the graph.
+     */
+    void front_edges(const SpMat_t& A,
+                     std::vector<std::pair<int,int>>& e, int level=1) const;
+    void assemble_front_graph(std::vector<std::pair<int,int>>& e,
+                              FrontGraph& g) const;
 
     virtual void
     partition_fronts(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,

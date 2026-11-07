@@ -29,8 +29,16 @@
 #ifndef FRONTAL_MATRIX_HODLR_HPP
 #define FRONTAL_MATRIX_HODLR_HPP
 
+#include <sstream>
+#include <fstream>
+#include <iomanip>
+#include <cstdlib>
+#include <limits>
+#include <unistd.h>
+
 #include "Front.hpp"
 #include "FrontBLRMPI.hpp"
+#include "SyntheticCoords.hpp"
 #include "BPACK/BPACKMatrix.hpp"
 #include "BPACK/ButterflyMatrix.hpp"
 
@@ -305,6 +313,383 @@ namespace strumpack {
     for (std::size_t k=0; k<idx.size(); k++)
       for (int c=0; c<d; c++)
         points[d*k + c] = xyz[d*k + c];
+    return d;
+  }
+
+  // Whether this front's coordinates are to be computed from its own graph
+  // rather than taken from the options' callback.
+  template<typename scalar_t> inline bool
+  use_synthetic_points(const SPOptions<scalar_t>& opts) {
+    return opts.synthetic_coordinates() == 2 ||
+      (opts.synthetic_coordinates() == 1 && !opts.coordinates());
+  }
+
+  // Diagnostic only, and off unless STRUMPACK_DUMP_CLOUD names a writable
+  // directory: write a front's two clouds side by side, the coordinates the
+  // embedding produced and the ones the mesh has for the same indices, so
+  // they can be looked at instead of summarized.  No scalar statistic shows
+  // a warp; the slope, the Spearman and the admissibility counts all missed
+  // what a picture makes obvious.  Top of the tree only (level at or below
+  // STRUMPACK_DUMP_CLOUD_LEVELS, default 2) and strided to at most 15000
+  // points, which is already more than a plot can use.
+  template<typename scalar_t> void
+  dump_front_clouds(const SPOptions<scalar_t>& opts,
+                    const std::vector<std::size_t>& idx,
+                    const std::vector<typename RealType<scalar_t>::value_type>& emb,
+                    int d_emb, int dsep, int etree_level, int tag,
+                    const std::vector<int>* comp = nullptr) {
+    static const char* dir = std::getenv("STRUMPACK_DUMP_CLOUD");
+    if (!dir || !opts.coordinates()) return;
+    static const int maxlvl = []() {
+      const char* s = std::getenv("STRUMPACK_DUMP_CLOUD_LEVELS");
+      return s ? std::atoi(s) : 2;
+    }();
+    const int n = int(idx.size());
+    if (etree_level > maxlvl || n < 64) return;
+    std::vector<typename RealType<scalar_t>::value_type> tru;
+    const int d_t = front_points(opts, idx, tru);
+    const int stride = std::max(1, n / 15000);
+    // unique even when two ranks each hold a serial front of the same
+    // size at the same level, which Poisson does at every level
+    static int seq = 0;
+    std::ostringstream fn;
+    fn << dir << "/cloud_lvl" << etree_level << "_N" << n << "_s" << dsep
+       << "_p" << int(getpid()) << "_" << seq++ << "_t" << tag << ".txt";
+    std::ofstream os(fn.str());
+    if (!os) return;
+    os << "# N= " << n << " dsep= " << dsep << " dupd= " << (n - dsep)
+       << " level= " << etree_level << " d_true= " << d_t
+       << " d_emb= " << d_emb << " stride= " << stride << "\n"
+       << "# gidx sep comp true[d_true] emb[d_emb]\n" << std::setprecision(10);
+    for (int i=0; i<n; i+=stride) {
+      os << idx[i] << ' ' << (i < dsep ? 1 : 0) << ' '
+         << ((comp && int(comp->size()) == n) ? (*comp)[i] : -1);
+      for (int c=0; c<d_t; c++) os << ' ' << tru[std::size_t(d_t)*i + c];
+      for (int c=0; c<d_emb; c++) os << ' ' << emb[std::size_t(d_emb)*i + c];
+      os << '\n';
+    }
+  }
+
+  // G3: the front's coordinates computed from its own filled graph, over
+  // the front's whole index space -- the separator first, then the update
+  // set, which is the order front_to_global uses.
+  //
+  // Collective on the front's ranks, all of which take part in the
+  // eigensolve and all of which come out with the whole embedding.  Only
+  // the rank with compute set prints it, and it is still that rank's copy
+  // the caller broadcasts: the ranks agree by construction -- every number
+  // a branch is taken on comes out of a reduction -- and a broadcast of a
+  // megabyte a front is a cheap way to be certain, because coordinates
+  // differing in the last bit give different Morton trees and the symptom
+  // is a hang inside ButterflyPACK rather than a wrong answer.
+  template<typename scalar_t,typename integer_t> int
+  synthetic_front_points
+  (const Front<scalar_t,integer_t>& f,
+   const CompressedSparseMatrix<scalar_t,integer_t>& A,
+   const SPOptions<scalar_t>& opts, bool compute,
+   std::vector<typename RealType<scalar_t>::value_type>& points,
+   int etree_level,
+   std::vector<int>* comp_label = nullptr
+#if defined(STRUMPACK_USE_MPI)
+   , const MPIComm* comm = nullptr
+#endif
+   ) {
+    const int d = std::max(1, opts.synthetic_coordinate_dim());
+    const std::size_t n = f.dim_sep() + f.dim_upd();
+    points.assign(std::size_t(d) * n, 0.);
+    FrontGraph g;
+    // Every rank of the front contributes the edges whose row it holds and
+    // the root puts them together: the proportional mapping does not give
+    // one rank the whole front, and a root that assembled the graph from
+    // its own rows alone would silently get a graph in pieces -- the root
+    // front of 100^3 under METIS on 64 ranks came out as 2630 components
+    // where one rank with the whole matrix sees one.  The embedding itself
+    // stays on the root, because that is what makes every rank of the
+    // front agree on it bit for bit.
+    std::vector<std::pair<int,int>> e;
+    f.front_edges(A, e);
+#if defined(STRUMPACK_USE_MPI)
+    if (comm && comm->size() > 1) {
+      const int P = comm->size(), pr = comm->rank();
+      std::vector<int> cnts(P, 0), displs(P, 0);
+      cnts[pr] = int(2*e.size());
+      comm->all_gather(cnts.data(), 1);
+      std::size_t tot = 0;
+      for (int p=0; p<P; p++) {
+        displs[p] = int(tot);
+        tot += cnts[p];
+      }
+      std::vector<int> all(tot);
+      for (std::size_t k=0; k<e.size(); k++) {
+        all[displs[pr] + 2*k] = e[k].first;
+        all[displs[pr] + 2*k+1] = e[k].second;
+      }
+      comm->all_gather_v(all.data(), cnts.data(), displs.data());
+      e.resize(tot/2);
+      for (std::size_t k=0; k<e.size(); k++)
+        e[k] = {all[2*k], all[2*k+1]};
+    }
+#else
+    if (!compute) return d;
+#endif
+    f.assemble_front_graph(e, g);
+#if defined(STRUMPACK_USE_MPI)
+    // The cliques now decide which components get joined, so they have to
+    // be the same on every rank of the front: a rank holds a child object
+    // only where it took part in that child, and a rank that saw one child
+    // would join differently from a rank that saw both.  Gather them the
+    // way the edges were gathered, flattened as a length and its members,
+    // then sort and unique, which makes the set identical whatever each
+    // rank could see.  Small beside the edges -- it is the children's
+    // update sets, which the edge list already spans.
+    if (comm && comm->size() > 1) {
+      std::vector<int> flat;
+      for (const auto& cq : g.cliques) {
+        flat.push_back(int(cq.size()));
+        flat.insert(flat.end(), cq.begin(), cq.end());
+      }
+      const int P = comm->size(), pr = comm->rank();
+      std::vector<int> cnts(P, 0), displs(P, 0);
+      cnts[pr] = int(flat.size());
+      comm->all_gather(cnts.data(), 1);
+      std::size_t tot = 0;
+      for (int p=0; p<P; p++) {
+        displs[p] = int(tot);
+        tot += cnts[p];
+      }
+      std::vector<int> all(tot);
+      std::copy(flat.begin(), flat.end(), all.begin() + displs[pr]);
+      comm->all_gather_v(all.data(), cnts.data(), displs.data());
+      std::vector<std::vector<int>> cq;
+      for (std::size_t k=0; k<all.size(); ) {
+        const int len = all[k++];
+        if (len <= 0 || k + std::size_t(len) > all.size()) break;
+        cq.emplace_back(all.begin()+k, all.begin()+k+len);
+        k += std::size_t(len);
+      }
+      std::sort(cq.begin(), cq.end());
+      cq.erase(std::unique(cq.begin(), cq.end()), cq.end());
+      g.cliques.swap(cq);
+    }
+#endif
+    JoinInfo ji;
+    const int cb_joins =
+      connect_components(g, &ji, opts.print_compressed_front_stats());
+    SynthCoordOptions so;
+    so.dim = d;
+    so.alpha = double(opts.synthetic_coordinate_alpha());
+    SynthCoordStats st;
+    std::vector<double> p;
+#if defined(STRUMPACK_USE_MPI)
+    synthetic_coordinates(g, so, p, st, comm);
+#else
+    synthetic_coordinates(g, so, p, st);
+#endif
+    // Bridge modes.  When a front came apart into pieces of comparable,
+    // large volume and the join put one edge between them, lambda2 is
+    // cut/volume and so near zero, its eigenvector is a piecewise-constant
+    // indicator of the pieces rather than geometry, and 1/sqrt(lambda) then
+    // makes that indicator the longest axis of the cloud: each piece
+    // collapses to a segment and the H2 tree cannot subdivide it.  The
+    // largest consecutive ratio never passes 7 over the 1017 fronts of
+    // Poisson 200^3, MFEM ex1 and ex3, and runs 288-348 on the ex2 fronts
+    // that never finish, so 20 sits clear of both.  A one-node piece has
+    // volume 1 and an O(1) mode, which is why many components are harmless
+    // and only few bridge edges between big ones are not.
+    auto worst_gap = [](const std::vector<double>& l) {
+      double w = 1.;
+      for (std::size_t k=0; k+1<l.size(); k++)
+        if (l[k] > 0.) w = std::max(w, l[k+1] / l[k]);
+      return w;
+    };
+    int widened = 0;
+    if (ji.comps > 1 && st.lambda.size() >= 2 && st.lambda[0] > 0. &&
+        worst_gap(st.lambda) >= 20.) {
+      // lambda2 grows about linearly in the cut, so ask each bridge for as
+      // many more pairs as the deficit; what the cliques hold caps it
+      int k_each = int(std::min(4096., std::max(2.,
+        std::ceil(worst_gap(st.lambda)))));
+#if defined(STRUMPACK_USE_MPI)
+      // they agree by construction -- the eigensolve is collective -- but a
+      // rank that widened differently would build a different graph, and
+      // that shows up as a hang rather than a wrong answer
+      if (comm && comm->size() > 1) comm->broadcast(&k_each, 1);
+#endif
+      widened = widen_join(g, ji.label, k_each);
+      if (widened > 0) {
+        SynthCoordStats st2;
+        std::vector<double> p2;
+#if defined(STRUMPACK_USE_MPI)
+        synthetic_coordinates(g, so, p2, st2, comm);
+#else
+        synthetic_coordinates(g, so, p2, st2);
+#endif
+        if (worst_gap(st2.lambda) < worst_gap(st.lambda)) {
+          p.swap(p2);
+          st = st2;
+        } else widened = -widened;   // kept the first one
+      }
+    }
+    // A component of at most d+1 points carries no geometry of its own:
+    // the eigensolve has nothing to place it by, so it is placed by the one
+    // join edge that attaches it, and that puts it outside everything.
+    // Measured on the N=4899 level-5 front of ex2, whose graph comes apart
+    // into one body of 4697 and 196 single points: those land at 7x the
+    // body's own radius, in 19 distinct positions, and stretch one axis of
+    // the bounding box from 0.0695 to 1.0915 -- 15.7x -- so the body gets
+    // 6.4% of that axis and the equal-cube tree cannot subdivide it.  In
+    // the mesh the same points are ordinary interior dofs, 0.031 from their
+    // nearest neighbour against a body radius of 0.779.
+    //
+    // So place them the way step 3 of synthetic_coordinates already places
+    // the strays it meets on the packing path: along the diagonal of what
+    // the rest of the cloud occupies.  That path is unreachable once the
+    // graph has been joined, which is why this is here and not there.
+    if (ji.comps > 1 && int(ji.label.size()) == int(n)) {
+      // Which pieces are mis-placed, rather than which are small.  A piece
+      // joined by one edge has no say in where it goes, and the eigensolve
+      // puts it outside everything: on the N=4899 level-5 front of ex2 the
+      // 196 single points land at 7x the body's radius and a piece of 6
+      // lands at 7.8x, together stretching one axis of the bounding box
+      // 15.7x, so the body gets 6.4% of that axis and the equal-cube tree
+      // cannot subdivide it.  In the mesh they are ordinary interior dofs.
+      //
+      // Sizing the test by d+1 -- "too small to embed at all" -- misses the
+      // piece of 6 and leaves the box inflated, and it relocates pieces on
+      // fronts where the placement was fine (129,038 points on ex1, to no
+      // effect).  So test the placement: a piece whose centroid sits beyond
+      // twice the body's own radius is outside the cloud it belongs to.
+      // Anything big enough to carry its own geometry is left alone; a
+      // bridge that wide is widen_join's business, not this one.
+      std::vector<int> csize(ji.comps, 0);
+      for (int v : ji.label) csize[v]++;
+      const int big =
+        int(std::max_element(csize.begin(), csize.end()) - csize.begin());
+      const int max_absorb = std::max(d + 1, int(n) / 100);
+      std::vector<double> ctr(std::size_t(d)*ji.comps, 0.);
+      for (std::size_t i=0; i<n; i++)
+        for (int k=0; k<d; k++)
+          ctr[std::size_t(d)*ji.label[i] + k] += p[std::size_t(d)*i + k];
+      for (int c=0; c<ji.comps; c++)
+        if (csize[c])
+          for (int k=0; k<d; k++) ctr[std::size_t(d)*c + k] /= csize[c];
+      double rad = 0.;
+      for (std::size_t i=0; i<n; i++)
+        if (ji.label[i] == big) {
+          double r = 0.;
+          for (int k=0; k<d; k++) {
+            const double e = p[std::size_t(d)*i + k] - ctr[std::size_t(d)*big + k];
+            r += e * e;
+          }
+          rad = std::max(rad, std::sqrt(r));
+        }
+      std::vector<char> drop(ji.comps, 0);
+      if (rad > 0.)
+        for (int c=0; c<ji.comps; c++) {
+          if (c == big || !csize[c] || csize[c] > max_absorb) continue;
+          double dd = 0.;
+          for (int k=0; k<d; k++) {
+            const double e = ctr[std::size_t(d)*c + k] - ctr[std::size_t(d)*big + k];
+            dd += e * e;
+          }
+          if (std::sqrt(dd) > 2. * rad) drop[c] = 1;
+        }
+      std::vector<int> absorb;
+      for (std::size_t i=0; i<n; i++)
+        if (drop[ji.label[i]]) absorb.push_back(int(i));
+      if (!absorb.empty() && int(absorb.size()) < int(n)) {
+        // along the diagonal of what the rest of the cloud occupies, which
+        // is what step 3 of synthetic_coordinates does with its own strays
+        std::vector<char> is_abs(n, 0);
+        for (int i : absorb) is_abs[i] = 1;
+        std::vector<double> lo(d, std::numeric_limits<double>::max()),
+          hi(d, std::numeric_limits<double>::lowest());
+        for (std::size_t i=0; i<n; i++)
+          if (!is_abs[i])
+            for (int k=0; k<d; k++) {
+              const double v = p[std::size_t(d)*i + k];
+              lo[k] = std::min(lo[k], v);
+              hi[k] = std::max(hi[k], v);
+            }
+        int j = 0;
+        for (int i : absorb) {
+          const double tt = (double(j++) + 0.5) / double(absorb.size());
+          for (int k=0; k<d; k++)
+            p[std::size_t(d)*i + k] = lo[k] + (hi[k] - lo[k]) * tt;
+        }
+        st.absorbed += int(absorb.size());
+      }
+    }
+    const bool stats = opts.print_compressed_front_stats();
+    // the diagnostic is a breadth-first search and serial, so it stays on
+    // the one rank that prints it
+    EmbedProfile prof;
+    if (compute && stats)
+      st.spearman = embedding_spearman(g, p.data(), d, 4, 4000, &prof);
+    points.resize(p.size());
+    for (std::size_t i=0; i<p.size(); i++)
+      points[i] = typename RealType<scalar_t>::value_type(p[i]);
+    if (compute && (stats || !st.converged || st.cb_spans > 1)) {
+      std::ostringstream os;
+      os << "#   - synthetic coords: N= " << n << " level= " << etree_level
+         << " comps= " << st.comps << " (biggest " << st.big_comp << ")"
+         << " matvecs= " << st.matvecs << " ranks= " << st.ranks
+         << " edges= " << g.ind.size()/2 << " sep-upd= " << g.cross
+         << " cb-joins= " << cb_joins
+         << (widened ? (widened > 0 ? " widened= " : " widen-rejected= ") : "")
+         << (widened ? std::to_string(std::abs(widened)) : std::string())
+         << " absorbed= " << st.absorbed
+         << " time= " << st.time << " sec";
+      if (!st.lambda.empty()) {
+        os << "\n#        lambda=";
+        for (auto l : st.lambda) os << " " << l;
+      }
+      if (st.spearman <= 1.) os << " , spearman= " << st.spearman;
+      if (ji.comps > 1) {
+        // what a wider bridge could be drawn from: a pair of pieces joined
+        // by one edge leaves a near-zero eigenvalue whose eigenvector is
+        // their indicator, and 1/sqrt(lambda) makes it the cloud's longest
+        // axis.  matching-available is how many distinct node pairs the
+        // cliques hold for each pair of pieces the join bridges.
+        os << "\n#        join: comps= " << ji.comps
+           << " biggest= " << ji.biggest
+           << " sizes[1|2-4|5-64|>64]= " << ji.hist[0] << '|' << ji.hist[1]
+           << '|' << ji.hist[2] << '|' << ji.hist[3];
+        if (ji.detailed) {
+          os << " sizes=";
+          for (auto v : ji.comp_size) os << ' ' << v;
+          os << " spanning-cliques= " << ji.spanning_cliques
+             << " largest= " << ji.max_clique << " matching-available=";
+          for (const auto& b : ji.avail)
+            os << ' ' << b[0] << '-' << b[1] << ':' << b[2];
+        }
+      }
+      if (!prof.hops.empty()) {
+        // the scale reading: 1 is faithful, well under 1 means the far
+        // pairs are relatively too close and admissibility is being
+        // refused where the mesh grants it
+        os << "\n#        dist-profile slope= " << prof.slope
+           << " far= " << prof.far_slope << " r2= " << prof.r2 << " hops=";
+        for (std::size_t b=0; b<prof.hops.size(); b++)
+          os << " " << prof.hops[b] << ":" << prof.mean[b]
+             << "+-" << prof.sd[b] << "(" << prof.count[b] << ")";
+      }
+      if (st.cb_spans > 1)
+        os << "\n#        WARNING a child's contribution block reaches "
+           << "across " << st.cb_spans << " of the " << st.comps
+           << " components, which the packing has called mutually "
+           << "admissible";
+      if (st.degenerate)
+        os << "\n#        WARNING a degenerate eigenvalue cluster straddles"
+           << " the cut: the retained coordinates are an arbitrary slice"
+           << " of it";
+      if (!st.converged)
+        os << "\n#        WARNING the eigensolver stopped at residual "
+           << st.resid << ", above the tolerance " << so.tol;
+      os << std::endl;
+      std::cout << os.str();
+    }
+    if (comp_label) *comp_label = ji.label;
     return d;
   }
 

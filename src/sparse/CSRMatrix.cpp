@@ -1351,6 +1351,60 @@ namespace strumpack {
       (mat.size(), mat.ptr(), mat.ind(), new_val.data(), mat.symm_sparse());
   }
 
+  template<typename scalar_t,typename integer_t> CSRGraph<integer_t>
+  CSRMatrix<scalar_t,integer_t>::extract_graph_front
+  (int ordering_level, integer_t lo, integer_t hi,
+   const std::vector<integer_t>& upd) const {
+    const integer_t dsep = hi - lo, dupd = upd.size(), m = dsep + dupd;
+    std::vector<integer_t> gptr, gind;
+    gptr.reserve(m+1);
+    gptr.push_back(0);
+    if (m <= 0) return CSRGraph<integer_t>(std::move(gptr), std::move(gind));
+    gind.reserve(7*m);
+    // a global index's place in the front, by a range test and then a
+    // search: a dense map would be one entry per unknown in the matrix,
+    // which at 400^3 is half a gigabyte for one front
+    const integer_t ulo = dupd ? upd.front() : 0;
+    const integer_t uhi = dupd ? upd.back() + 1 : 0;
+    auto place = [&](integer_t r) -> integer_t {
+      if (r >= lo && r < hi) return r - lo;
+      if (r < ulo || r >= uhi) return -1;
+      auto lb = std::lower_bound(upd.begin(), upd.end(), r);
+      return (lb != upd.end() && *lb == r)
+        ? dsep + integer_t(lb - upd.begin()) : -1;
+    };
+    // marked by the row being built, so the marks never need clearing
+    std::vector<integer_t> mark(m, -1);
+    for (integer_t k=0; k<m; k++) {
+      const integer_t i = k < dsep ? lo + k : upd[k-dsep];
+      gptr.push_back(gptr.back());
+      for (integer_t j=ptr_[i]; j<ptr_[i+1]; j++) {
+        const integer_t c = ind_[j];
+        if (c == i) continue;
+        const integer_t p = place(c);
+        if (p >= 0) {
+          if (mark[p] != k) {
+            mark[p] = k;
+            gind.push_back(p);
+            gptr.back()++;
+          }
+        } else if (ordering_level > 0) {
+          for (integer_t jj=ptr_[c]; jj<ptr_[c+1]; jj++) {
+            const integer_t cc = ind_[jj];
+            if (cc == i) continue;
+            const integer_t q = place(cc);
+            if (q >= 0 && mark[q] != k) {
+              mark[q] = k;
+              gind.push_back(q);
+              gptr.back()++;
+            }
+          }
+        }
+      }
+    }
+    return CSRGraph<integer_t>(std::move(gptr), std::move(gind));
+  }
+
   // explicit template instantiations
   template class CSRMatrix<float,int>;
   template class CSRMatrix<double,int>;

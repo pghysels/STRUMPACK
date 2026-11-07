@@ -33,6 +33,8 @@
 #include <cmath>
 
 #include "Front.hpp"
+#include "SyntheticCoords.hpp"
+#include "sparse/CSRGraph.hpp"
 #if defined(STRUMPACK_USE_MPI)
 #include "ExtendAdd.hpp"
 #include "FrontMPI.hpp"
@@ -647,6 +649,88 @@ namespace strumpack {
     } else ldata.push_back(this);
   }
 
+  template<typename scalar_t,typename integer_t> void
+  Front<scalar_t,integer_t>::front_edges
+  (const SpMat_t& A, std::vector<std::pair<int,int>>& e, int level) const {
+    const integer_t dsep = dim_sep(), dupd = dim_upd(), n = dsep + dupd;
+    e.clear();
+    if (n <= 0) return;
+    // The whole index set at once, with the paths of length two through
+    // the indices this front has already eliminated.  Those paths are what
+    // makes the set connected: on 3D Poisson 30^3 the deepest H2 fronts
+    // have 29 direct separator-to-update edges and still come apart into
+    // two pieces at level 0, because a slab of the update set reaches the
+    // front only through the subtree's interior.
+    //
+    // The contribution blocks' own couplings are left out, for the reason
+    // SyntheticCoords.hpp gives: they would make the root front's graph
+    // complete.
+    auto gf = A.extract_graph_front(level, sep_begin_, sep_end_, upd_);
+    e.reserve(gf.edges());
+    for (integer_t i=0; i<n && i<gf.vertices(); i++)
+      for (auto k=gf.ptr(i); k<gf.ptr(i+1); k++)
+        e.emplace_back(int(i), int(gf.ind(k)));
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  Front<scalar_t,integer_t>::assemble_front_graph
+  (std::vector<std::pair<int,int>>& e, FrontGraph& g) const {
+    const integer_t dsep = dim_sep(), dupd = dim_upd(), n = dsep + dupd;
+    g.n = int(n);
+    g.dsep = int(dsep);
+    g.cross = 0;
+    g.ptr.assign(n+1, 0);
+    g.ind.clear();
+    g.cliques.clear();
+    if (n <= 0) return;
+    // symmetric, no diagonal, no repeats: A's pattern need not be
+    // symmetric, the ranks' views overlap, and a Laplacian would count a
+    // repeat twice
+    const std::size_t half = e.size();
+    e.reserve(2*half);
+    for (std::size_t k=0; k<half; k++)
+      e.emplace_back(e[k].second, e[k].first);
+    e.erase(std::remove_if(e.begin(), e.end(),
+                           [](const std::pair<int,int>& p) {
+                             return p.first == p.second; }), e.end());
+    std::sort(e.begin(), e.end());
+    e.erase(std::unique(e.begin(), e.end()), e.end());
+    g.ind.resize(e.size());
+    for (std::size_t k=0; k<e.size(); k++) {
+      g.ind[k] = e[k].second;
+      g.ptr[e[k].first + 1]++;
+    }
+    for (integer_t i=0; i<n; i++) g.ptr[i+1] += g.ptr[i];
+    for (auto& p : e)
+      if (p.first < int(dsep) && p.second >= int(dsep)) g.cross++;
+    // the children's update sets, for the packing check only
+    auto clique = [&](const F_t* ch) {
+      if (!ch) return;
+      const auto& cu = ch->upd();
+      if (cu.size() < 2) return;
+      std::vector<int> c;
+      c.reserve(cu.size());
+      for (auto v : cu)
+        if (v >= sep_begin_ && v < sep_end_)
+          c.push_back(int(v - sep_begin_));
+        else {
+          auto lb = std::lower_bound(upd_.begin(), upd_.end(), v);
+          if (lb != upd_.end() && *lb == v)
+            c.push_back(int(dsep + std::distance(upd_.begin(), lb)));
+        }
+      if (c.size() > 1) g.cliques.push_back(std::move(c));
+    };
+    clique(lchild_.get());
+    clique(rchild_.get());
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  Front<scalar_t,integer_t>::front_graph(const SpMat_t& A, FrontGraph& g,
+                                         int level) const {
+    std::vector<std::pair<int,int>> e;
+    front_edges(A, e, level);
+    assemble_front_graph(e, g);
+  }
 
   // explicit template instantiations
   template class Front<float,int>;

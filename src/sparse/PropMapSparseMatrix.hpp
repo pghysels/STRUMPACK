@@ -164,6 +164,9 @@ namespace strumpack {
     CSRGraph<integer_t>
     extract_graph_CB(int ordering_level,
                      const std::vector<integer_t>& upd) const override;
+    CSRGraph<integer_t>
+    extract_graph_front(int ordering_level, integer_t lo, integer_t hi,
+                        const std::vector<integer_t>& upd) const override;
 
     void spmv(const DenseM_t& x, DenseM_t& y) const override {};
     void spmv(const scalar_t* x, scalar_t* y) const override {};
