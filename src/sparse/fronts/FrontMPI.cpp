@@ -193,6 +193,7 @@ namespace strumpack {
       Comm().all_to_all_v(sbuf, rbuf, pbuf);
     }
     xlap(xp.a2a);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
     for (std::size_t i=0; i<nB; i++)
       if (B[i].active()) B[i].zero();
     if (!skip_sparse)
@@ -218,26 +219,64 @@ namespace strumpack {
         chs[s]->find_upd_indices(J[i], lj, oJ[s][i]);
       }
     }
-    for (std::size_t i=0; i<nB; i++) {
-      auto& Bi = B[i];
-      if (!Bi.active()) continue;
+    // When every child serves parts, where each block's values start in
+    // the buffers is known up front, and the blocks add a thread a block:
+    // each entry still gets the sparse part, then child 0's, then child 1's
+    // (serially this was 0.45-1.0 s of the slowest rank's F22 entries at the
+    // lower distributed levels, Poisson 400^3 on 64 ranks).
+    const bool all_parts = (!chs[0] || parts[0]) && (!chs[1] || parts[1]);
+    if (all_parts) {
+      std::vector<const scalar_t*> from[2];
       for (int s=0; s<2; s++) {
         const auto ch = chs[s];
         if (!ch) continue;
-        if (!parts[s]) {
-          subgrid_add_from_buffers(ch->grid(), master(ch), Bi, pbuf);
-          continue;
+        from[s].assign(nB, nullptr);
+        for (std::size_t i=0; i<nB; i++) {
+          if (!B[i].active()) continue;
+          const auto& oi = oI[s][i];
+          const auto& oj = oJ[s][i];
+          if (oi.empty() || oj.empty()) continue;
+          const int q = master(ch) + lands[s][i];
+          if (q == rank) from[s][i] = Bp[s][i].data();
+          else {
+            from[s][i] = pbuf[q];
+            pbuf[q] += oi.size() * oj.size();
+          }
         }
-        const auto& oi = oI[s][i];
-        const auto& oj = oJ[s][i];
-        if (oi.empty() || oj.empty()) continue;
-        const int q = master(ch) + lands[s][i];
-        const scalar_t* v = (q == rank) ? Bp[s][i].data() : pbuf[q];
-        for (auto c : oj)
-          for (auto r : oi) Bi(r, c) += *v++;
-        if (q != rank) pbuf[q] += oi.size() * oj.size();
       }
-    }
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+      for (std::size_t i=0; i<nB; i++) {
+        auto& Bi = B[i];
+        if (!Bi.active()) continue;
+        for (int s=0; s<2; s++) {
+          if (!chs[s]) continue;
+          const scalar_t* v = from[s][i];
+          if (!v) continue;
+          for (auto c : oJ[s][i])
+            for (auto r : oI[s][i]) Bi(r, c) += *v++;
+        }
+      }
+    } else
+      for (std::size_t i=0; i<nB; i++) {
+        auto& Bi = B[i];
+        if (!Bi.active()) continue;
+        for (int s=0; s<2; s++) {
+          const auto ch = chs[s];
+          if (!ch) continue;
+          if (!parts[s]) {
+            subgrid_add_from_buffers(ch->grid(), master(ch), Bi, pbuf);
+            continue;
+          }
+          const auto& oi = oI[s][i];
+          const auto& oj = oJ[s][i];
+          if (oi.empty() || oj.empty()) continue;
+          const int q = master(ch) + lands[s][i];
+          const scalar_t* v = (q == rank) ? Bp[s][i].data() : pbuf[q];
+          for (auto c : oj)
+            for (auto r : oi) Bi(r, c) += *v++;
+          if (q != rank) pbuf[q] += oi.size() * oj.size();
+        }
+      }
     xlap(xp.unpack);
   }
 
