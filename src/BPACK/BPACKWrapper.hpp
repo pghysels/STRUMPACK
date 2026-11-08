@@ -342,11 +342,13 @@ namespace strumpack {
     template<typename scalar_t> void BPACK_inv_mult
     (char op, const scalar_t* B, scalar_t* X, int Xlrows, int Blrows, int rhs,
      F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree);
-    // X = op(A)^{-1} B on device vectors for a one-rank H2 factorized on
-    // the GPU (c_bpack_inv_mult_device): B and X device memory, lrows x rhs
-    // at leading dimensions ldb and ldx, B written on `stream`, X complete
-    // on return; perm (may be null): row i of the H2's order is the caller's
-    // row perm[i] - 1.  False when ButterflyPACK declined (nothing written).
+    // X = op(A)^{-1} B on device vectors for an H2 factorized on the GPU
+    // (c_bpack_inv_mult_device, collective): B and X device memory, lrows x
+    // rhs at leading dimensions ldb and ldx, B written on `stream`, X
+    // complete on return; perm (may be null, the same on every rank): row i
+    // of the H2's global order is the caller's row perm[i] - 1, the caller's
+    // rows split over the ranks as the H2's are.  False on every rank when
+    // ButterflyPACK declined (nothing written).
     template<typename scalar_t> bool BPACK_inv_mult_device
     (char op, const scalar_t* B, int ldb, scalar_t* X, int ldx, int lrows,
      int rhs, const int* perm, void* stream, F2Cptr ho_bf, F2Cptr options,

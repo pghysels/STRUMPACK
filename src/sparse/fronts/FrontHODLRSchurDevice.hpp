@@ -10,8 +10,7 @@
 // (Poisson 200^3, 4 ranks: the black box was 106 of the 110 s S took, of it
 // 57 outside F11's solve).  Here F12 and F21 apply to device vectors, and
 // so does F11's inverse where ButterflyPACK can (an H2 factorized on the
-// GPU on one rank, BPACKMatrix::inv_mult_device); elsewhere it takes host
-// copies.
+// GPU, BPACKMatrix::inv_mult_device); elsewhere it takes host copies.
 #ifndef FRONT_HODLR_SCHUR_DEVICE_HPP
 #define FRONT_HODLR_SCHUR_DEVICE_HPP
 
