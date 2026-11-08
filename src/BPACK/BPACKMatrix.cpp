@@ -146,6 +146,10 @@ namespace strumpack {
      C2Fptr AC) {
       using DistMW_t = DistributedMatrixWrapper<scalar_t>;
       auto temp = static_cast<AelemCommPtrs<scalar_t>*>(AC);
+      if (!temp->gl)
+        throw std::logic_error
+          ("BPACK_block_evaluation: entries asked for after the factorization"
+           " released the grids (BPACKMatrix::factor)");
       std::vector<std::vector<std::size_t>> I(*Ninter), J(*Ninter);
       std::vector<DistMW_t> B(*Ninter);
       auto& comm = *(temp->c);
@@ -219,6 +223,10 @@ namespace strumpack {
      int* Npmap, int* pmaps, C2Fptr AC) {
       using DistMW_t = DistributedMatrixWrapper<scalar_t>;
       auto temp = static_cast<AelemCommPtrs<scalar_t>*>(AC);
+      if (!temp->gl)
+        throw std::logic_error
+          ("BPACK_sketch_evaluation: entries asked for after the factorization"
+           " released the grids (BPACKMatrix::factor)");
       const int ns = *Nsketch;
       std::vector<std::vector<std::size_t>> I, J;
       std::vector<SketchOmega> W;
@@ -891,11 +899,10 @@ namespace strumpack {
 
     template<typename scalar_t> void
     BPACKMatrix<scalar_t>::compress(const delem_blocks_t& Aelem) {
-      BLACSGrid gloc(MPIComm(MPI_COMM_SELF), 1),
-        gnull(MPIComm(MPI_COMM_NULL), 1);
       // An H2 reads its entries in c_bpack_factor, not here, so the callback
       // has to outlive this call; the grids do too, as the blocks handed to
-      // it are wrappers on them (see the elem_blocks_t overload).
+      // it are wrappers on them (see the elem_blocks_t overload).  factor()
+      // releases the grids once it has read the entries.
       if (h2_) {
         h2_delem_ = Aelem;
         h2_gloc_.reset(new BLACSGrid(MPIComm(MPI_COMM_SELF), 1));
@@ -913,6 +920,8 @@ namespace strumpack {
           BPACK_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
         return;
       }
+      BLACSGrid gloc(MPIComm(MPI_COMM_SELF), 1),
+        gnull(MPIComm(MPI_COMM_NULL), 1);
       AelemCommPtrs<scalar_t> AC{&Aelem, c_, &gloc, &gnull};
       BPACK_construct_element_compute<scalar_t>
         (ho_bf_, options_, stats_, msh_, kerquant_, ptree_,
@@ -1081,6 +1090,18 @@ namespace strumpack {
     BPACKMatrix<scalar_t>::factor() {
       if (c_->is_null()) return;
       BPACK_factor<scalar_t>(ho_bf_, options_, stats_, ptree_, msh_);
+      // The H2 has read its entries: the one-rank grid the blocks were
+      // wrapped on goes (a BLACS grid holds four communicators, MPICH allows
+      // about 4096 a process, and a rank keeps hundreds of sequential H2
+      // fronts until the solve).  The callbacks refuse a later request
+      // (BPACK_block_evaluation).  A compression-only H2 is not factored
+      // here and keeps them.
+      if (h2_ && !h2_compression_only_ && h2_delem_ptrs_) {
+        h2_delem_ptrs_->gl = nullptr;
+        h2_delem_ptrs_->g0 = nullptr;
+        h2_gloc_.reset();
+        h2_gnull_.reset();
+      }
     }
 
     template<typename scalar_t> long long int

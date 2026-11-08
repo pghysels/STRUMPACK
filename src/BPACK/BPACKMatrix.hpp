@@ -820,7 +820,8 @@ namespace strumpack {
       std::vector<std::vector<int>> h2_send_, h2_recv_;
       // What the distributed element-block callback needs kept alive until
       // factor() reads the entries: the callback, the one-rank and null grids
-      // the blocks are wrapped on, and the struct handed to ButterflyPACK.
+      // the blocks are wrapped on (factor() then releases the grids), and the
+      // struct handed to ButterflyPACK.
       delem_blocks_t h2_delem_;
       delem_sketch_t h2_dsketch_;
       delem_sketch_device_t h2_dsketch_device_;
