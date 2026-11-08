@@ -36,6 +36,8 @@
 #include <cassert>
 #include <complex>
 #include <cstdint>
+#include <functional>
+#include <vector>
 
 #include "dense/DenseMatrix.hpp"
 #include "misc/MPIWrapper.hpp"
@@ -267,6 +269,47 @@ namespace strumpack {
      std::int64_t Nalldat_loc, int* allrows, int* allcols, scalar_t* alldat_loc,
      int* rowidx, int* colidx, int* pgidx, int Npmap, int* pmaps);
 
+    // A butterfly's blocks on one process added into device memory
+    // (c_bf_extractelement_device), placed as BPACK_extract_elements_device
+    // places them; false when it declined (nothing written).
+    template<typename scalar_t> bool LRBF_extract_elements_device
+    (F2Cptr& lr_bf, F2Cptr& options, F2Cptr& ptree, int Ninter,
+     int* allrows, int* allcols, int* rowidx, int* colidx, void** dout,
+     std::int64_t* ldo, int* drows, int* dcols, void* stream);
+
+    // One block a butterfly's GPU block evaluator asks for: out (device
+    // memory, leading dimension ld) = A(rows, cols), m x n, rows and cols
+    // the butterfly's 0-based ones (host arrays).
+    struct DeviceBlockRequest {
+      int m = 0, n = 0;
+      std::int64_t ld = 0;
+      void* out = nullptr;
+      const std::int64_t* rows = nullptr;
+      const std::int64_t* cols = nullptr;
+    };
+    using device_blocks_t = std::function
+      <void(const std::vector<DeviceBlockRequest>&, void* stream)>;
+    // f fills the blocks of the next construction from entries
+    // (c_bf_set_gpu_block_evaluator with host ids; *f must outlive it);
+    // false when this build has no GPU evaluators for scalar_t.
+    template<typename scalar_t> bool LRBF_set_device_blocks
+    (F2Cptr& lr_bf, const device_blocks_t* f);
+
+    // A butterfly's black box on the device for its construction from
+    // matvecs (c_bf_set_gpu_matvec): fn(op, nin, nout, nvec, x, y, stream,
+    // user) writes y = op(A) x, device memory, leading dimensions nin and
+    // nout; fn null clears it.  False when this build has no device black
+    // boxes for scalar_t.
+    using device_matvec_fn = void (*)(char, int, int, int, const void*, void*,
+                                      void*, void*);
+    template<typename scalar_t> bool LRBF_set_device_matvec
+    (F2Cptr& lr_bf, device_matvec_fn fn, void* user);
+    // y = alpha op(A) x + beta y, x and y device memory (c_bf_gpu_mult),
+    // complete on return; false when the device declined (nothing written).
+    template<typename scalar_t> bool LRBF_mult_device
+    (F2Cptr& lr_bf, F2Cptr& ptree, char op, int nrhs, const scalar_t* x,
+     int ldx, scalar_t* y, int ldy, scalar_t alpha, scalar_t beta);
+
     template<typename scalar_t> void BPACK_deletestats(F2Cptr&);
 
     template<typename scalar_t> void BPACK_deleteproctree(F2Cptr&);
@@ -299,6 +342,17 @@ namespace strumpack {
     template<typename scalar_t> void BPACK_inv_mult
     (char op, const scalar_t* B, scalar_t* X, int Xlrows, int Blrows, int rhs,
      F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree);
+    // X = op(A)^{-1} B on device vectors for an H2 factorized on the GPU
+    // (c_bpack_inv_mult_device, collective): B and X device memory, lrows x
+    // rhs at leading dimensions ldb and ldx, B written on `stream`, X
+    // complete on return; perm (may be null, the same on every rank): row i
+    // of the H2's global order is the caller's row perm[i] - 1, the caller's
+    // rows split over the ranks as the H2's are.  False on every rank when
+    // ButterflyPACK declined (nothing written).
+    template<typename scalar_t> bool BPACK_inv_mult_device
+    (char op, const scalar_t* B, int ldb, scalar_t* X, int ldx, int lrows,
+     int rhs, const int* perm, void* stream, F2Cptr ho_bf, F2Cptr options,
+     F2Cptr stats, F2Cptr ptree);
 
     // The partial factorization (ButterflyPACK's H2_partial = the number of
     // leading points forming F11): factor eliminates F11 only, and the

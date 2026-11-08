@@ -177,6 +177,48 @@ namespace strumpack {
                                 std::vector<DenseMW_t>& B);
       void extract_add_elements(ExtractionMeta& e, std::vector<DistMW_t>& B);
       void extract_add_elements(ExtractionMeta& e, std::vector<DenseMW_t>& B);
+      /**
+       * On one rank (GPU): the blocks (I[k], J[k]) (0-based rows and
+       * columns of this butterfly) added into device memory: block k's
+       * entry (i, j) into B[k] at (rows[k][i], cols[k][j]).  Complete on
+       * return; false when the device did not (nothing written).
+       */
+      bool extract_add_elements_device(const VecVec_t& I, const VecVec_t& J,
+                                       const std::vector<SketchTarget>& B,
+                                       const std::vector<std::vector<int>>& rows,
+                                       const std::vector<std::vector<int>>& cols,
+                                       void* stream);
+      /**
+       * One rank, GPU: the entries the next compress(Aelem) asks for, from
+       * Ablocks into device memory instead (ButterflyPACK's GPU block
+       * evaluator, which leaves them there for the device rank-reveal).
+       * Ablocks(I, J, B, stream) fills B[k] (zeroed) with A(I[k], J[k]),
+       * 0-based rows and columns of this butterfly, complete on return;
+       * it must fill them (there is no host fallback below it).  False when
+       * this build has no GPU block evaluators.
+       */
+      bool set_device_blocks
+      (const typename BPACKMatrix<scalar_t>::delem_blocks_device_t& Ablocks);
+      /**
+       * GPU: Y = alpha op(this) X + beta Y with X and Y in device memory
+       * (this rank's rows, leading dimensions ldx and ldy), complete on
+       * return; false when the device declined (nothing written).
+       * Collective over the butterfly's ranks.
+       */
+      bool mult_device(Trans op, int nrhs, const scalar_t* X, int ldx,
+                       scalar_t* Y, int ldy, scalar_t alpha=scalar_t(1.),
+                       scalar_t beta=scalar_t(0.));
+      /**
+       * GPU: the black box of the next compress(Amult) on the device
+       * instead: Amult(op, nvec, X, Y, stream) writes Y = op(A) X (device
+       * memory, this rank's rows, leading dimensions the rows), collective
+       * over the butterfly's ranks.  It must outlive that compress; an empty
+       * function clears it.  False when this build has no device black
+       * boxes for scalar_t.
+       */
+      using device_mult_t = std::function
+        <void(Trans op, int nvec, const scalar_t* X, scalar_t* Y, void* stream)>;
+      bool set_device_mult(const device_mult_t& Amult);
 
       double get_stat(const std::string& name) const;
 
@@ -207,6 +249,11 @@ namespace strumpack {
       int rows_ = 0, cols_ = 0, lrows_ = 0, lcols_ = 0;
       std::vector<int> rdist_, cdist_;  // begin rows/cols of each rank
       bool gpu_ = false;  // applied on the GPU: gpu_call_lock
+      // set_device_blocks' callback (a bpack::device_blocks_t, of the
+      // internal BPACKWrapper.hpp; ButterflyPACK holds a pointer to it)
+      std::shared_ptr<void> dblocks_;
+      // set_device_mult's black box (ButterflyPACK holds a pointer to it)
+      std::shared_ptr<device_mult_t> dmult_;
 
       void set_dist();
 

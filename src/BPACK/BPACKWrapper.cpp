@@ -967,6 +967,98 @@ namespace strumpack {
          allcols, rowidx, colidx, dout, ldo, drows, dcols, stream, &done);
       return done != 0;
     }
+    // ButterflyPACK's block evaluator: a batch handed to the front's
+    // device_blocks_t as requests (host ids, BPACK_GPU_HOST_IDS)
+    static void device_blocks_trampoline
+    (const bpack_gpu_block_batch* batch, void* user) {
+      std::vector<DeviceBlockRequest> b(batch->count);
+      for (int k=0; k<batch->count; k++) {
+        const auto& x = batch->blocks[k];
+        b[k] = {x.m, x.n, std::int64_t(x.ld), x.out,
+                x.row_ids_host, x.col_ids_host};
+      }
+      (*static_cast<const device_blocks_t*>(user))(b, batch->stream);
+    }
+    template<> bool LRBF_set_device_blocks<float>
+    (F2Cptr&, const device_blocks_t*) { return false; }
+    template<> bool LRBF_set_device_blocks<std::complex<float>>
+    (F2Cptr&, const device_blocks_t*) { return false; }
+    template<> bool LRBF_set_device_blocks<double>
+    (F2Cptr& lr_bf, const device_blocks_t* f) {
+      const int flags = BPACK_GPU_HOST_IDS;
+      d_c_bf_set_gpu_block_evaluator
+        (&lr_bf, &device_blocks_trampoline,
+         const_cast<device_blocks_t*>(f), &flags);
+      return true;
+    }
+    template<> bool LRBF_set_device_blocks<std::complex<double>>
+    (F2Cptr& lr_bf, const device_blocks_t* f) {
+      const int flags = BPACK_GPU_HOST_IDS;
+      z_c_bf_set_gpu_block_evaluator
+        (&lr_bf, &device_blocks_trampoline,
+         const_cast<device_blocks_t*>(f), &flags);
+      return true;
+    }
+
+    template<> bool LRBF_set_device_matvec<float>
+    (F2Cptr&, device_matvec_fn, void*) { return false; }
+    template<> bool LRBF_set_device_matvec<std::complex<float>>
+    (F2Cptr&, device_matvec_fn, void*) { return false; }
+    template<> bool LRBF_set_device_matvec<double>
+    (F2Cptr& lr_bf, device_matvec_fn fn, void* user) {
+      d_c_bf_set_gpu_matvec(&lr_bf, fn, user);
+      return true;
+    }
+    template<> bool LRBF_set_device_matvec<std::complex<double>>
+    (F2Cptr& lr_bf, device_matvec_fn fn, void* user) {
+      z_c_bf_set_gpu_matvec(&lr_bf, fn, user);
+      return true;
+    }
+    template<> bool LRBF_mult_device<float>
+    (F2Cptr&, F2Cptr&, char, int, const float*, int, float*, int, float,
+     float) { return false; }
+    template<> bool LRBF_mult_device<std::complex<float>>
+    (F2Cptr&, F2Cptr&, char, int, const std::complex<float>*, int,
+     std::complex<float>*, int, std::complex<float>, std::complex<float>) {
+      return false;
+    }
+    template<> bool LRBF_mult_device<double>
+    (F2Cptr& lr_bf, F2Cptr& ptree, char op, int nrhs, const double* x,
+     int ldx, double* y, int ldy, double alpha, double beta) {
+      double flops = 0.;
+      int info = 1;
+      d_c_bf_gpu_mult(lr_bf, ptree, &op, &nrhs, x, &ldx, y, &ldy, &alpha,
+                      &beta, &flops, &info);
+      return info == 0;
+    }
+    template<> bool LRBF_mult_device<std::complex<double>>
+    (F2Cptr& lr_bf, F2Cptr& ptree, char op, int nrhs,
+     const std::complex<double>* x, int ldx, std::complex<double>* y, int ldy,
+     std::complex<double> alpha, std::complex<double> beta) {
+      double flops = 0.;
+      int info = 1;
+      z_c_bf_gpu_mult(lr_bf, ptree, &op, &nrhs, x, &ldx, y, &ldy, &alpha,
+                      &beta, &flops, &info);
+      return info == 0;
+    }
+
+#define STRUMPACK_LRBF_EXTRACT_DEVICE(T, PRE)                           \
+    template<> bool LRBF_extract_elements_device<T>                     \
+    (F2Cptr& lr_bf, F2Cptr& options, F2Cptr& ptree, int Ninter,         \
+     int* allrows, int* allcols, int* rowidx, int* colidx, void** dout, \
+     std::int64_t* ldo, int* drows, int* dcols, void* stream) {         \
+      int done = 0;                                                     \
+      PRE##_c_bf_extractelement_device                                  \
+        (&lr_bf, &options, &ptree, &Ninter, allrows, allcols, rowidx,   \
+         colidx, dout, ldo, drows, dcols, stream, &done);               \
+      return done != 0;                                                 \
+    }
+    STRUMPACK_LRBF_EXTRACT_DEVICE(float, s)
+    STRUMPACK_LRBF_EXTRACT_DEVICE(double, d)
+    STRUMPACK_LRBF_EXTRACT_DEVICE(std::complex<float>, c)
+    STRUMPACK_LRBF_EXTRACT_DEVICE(std::complex<double>, z)
+#undef STRUMPACK_LRBF_EXTRACT_DEVICE
+
     template<> void BPACK_extract_sketches<double>
     (F2Cptr& ho_bf, F2Cptr& options, F2Cptr& msh, F2Cptr& stats,
      F2Cptr& ptree, int Nsketch, int Nallrows, int Nallcols,
@@ -1250,6 +1342,24 @@ namespace strumpack {
          reinterpret_cast<_Complex double*>(X),
          &Xlrows, &Blrows, &rhs, &ho_bf, &options, &stats, &ptree);
     }
+
+#define STRUMPACK_BPACK_INV_MULT_DEVICE(T, CT, PRE)                     \
+    template<> bool BPACK_inv_mult_device<T>                            \
+    (char op, const T* B, int ldb, T* X, int ldx, int lrows, int rhs,   \
+     const int* perm, void* stream, F2Cptr ho_bf, F2Cptr options,       \
+     F2Cptr stats, F2Cptr ptree) {                                      \
+      int done = 0;                                                     \
+      PRE##_c_bpack_inv_mult_device                                     \
+        (&op, reinterpret_cast<const CT*>(B), &ldb,                     \
+         reinterpret_cast<CT*>(X), &ldx, &lrows, &rhs, perm, stream,    \
+         &ho_bf, &options, &stats, &ptree, &done);                      \
+      return done != 0;                                                 \
+    }
+    STRUMPACK_BPACK_INV_MULT_DEVICE(float, float, s)
+    STRUMPACK_BPACK_INV_MULT_DEVICE(double, double, d)
+    STRUMPACK_BPACK_INV_MULT_DEVICE(std::complex<float>, _Complex float, c)
+    STRUMPACK_BPACK_INV_MULT_DEVICE(std::complex<double>, _Complex double, z)
+#undef STRUMPACK_BPACK_INV_MULT_DEVICE
 
     template<> void BPACK_partial_forward<float>
     (float* out2, const float* b, int lrows, int n22, int rhs,

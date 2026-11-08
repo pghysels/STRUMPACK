@@ -30,6 +30,13 @@
 #include "FrontHODLR.hpp"
 #include "BPACK/BPACKWrapper.hpp"
 #include "ExtendAdd.hpp"
+#if defined(STRUMPACK_USE_CUDA)
+#include "FrontGPUKernels.hpp"
+#include <cuda_runtime.h>
+#endif
+#include "FrontHODLRSchurDevice.hpp"
+
+#include <numeric>
 
 namespace strumpack {
 
@@ -489,6 +496,15 @@ namespace strumpack {
   FrontHODLR<scalar_t,integer_t>::multifrontal_factorization
   (const SpMat_t& A, const Opts_t& opts, int etree_level, int task_depth) {
     ReturnCode err_code = ReturnCode::SUCCESS;
+    // An H2 front on the GPU takes its children's contribution blocks on
+    // the device (four_block_extraction_device), so a FrontGPU child
+    // leaves its own there, as for FrontH2Only.
+    if (opts.compression() == CompressionType::H2 &&
+        bpack_options(opts).use_gpu() && !task_depth && this->dim_blk() &&
+        bpack_options(opts).compression_algorithm() ==
+        bpack::CompressionAlgorithm::ELEMENT_EXTRACTION)
+      for (auto* ch : {lchild_.get(), rchild_.get()})
+        if (ch) ch->keep_CB_on_device(true);
     if (lchild_) {
       auto el = lchild_->multifrontal_factorization
         (A, opts, etree_level+1, task_depth);
@@ -563,6 +579,10 @@ namespace strumpack {
            << " , F22= " << step_time_[5] << " sec\n";
         os << "#   - HODLR front F22 entries: sparse+CB= " << step_time_[6]
            << " , Schur= " << step_time_[7] << " sec\n";
+        // (of the Schur step: F11's inverse inside its samples, as
+        // FrontHODLRMPI prints it)
+        os << "#   - HODLR front Schur samples: F11 inverse= " << f11_inv_time_
+           << " sec in " << f11_inv_calls_ << " calls\n";
         {
           const char* bn[16] = {"fill", "entry", "entry_traverse", "entry_BF", "entry_comm", "C_extract", "C_mult", "gemm_time", "gemm_cnt", "mvp_leaf", "mvp_kern", "mvp_exch", "mvp_a2a", "mvp_other", "mvp_fl_leaf", "mvp_fl_kern"};
           for (int w=0; w<3; w++) {
@@ -638,6 +658,12 @@ namespace strumpack {
     // Until that is implemented, an H2 F22 takes the Schur's entries through
     // Schur.extract_add_elements, which is what F22_gpu_ false selects.
     if (h2) F22_gpu_ = false;
+    // (element extraction only: a sampled front's blocks never ask for
+    // entries)
+    h2_gpu_ = h2 && hopts.use_gpu() > 0 &&
+      bpack_options(opts).compression_algorithm() ==
+      bpack::CompressionAlgorithm::ELEMENT_EXTRACTION;
+    F22_h2_gpu_ = h2_gpu_ && dim_upd() > 0;
     auto h11opts = hopts;
     if (h2) {
       if (!opts.coordinates())
@@ -733,8 +759,41 @@ namespace strumpack {
         for (auto& Jk : J) for (auto& j : Jk) j += this->sep_begin_;
         element_extraction(A, I, J, B, task_depth);
       };
+    // On the GPU F11 and F22 take their entries on the device, as
+    // FrontH2Only's H2 does: a device block callback (tried first) adds the
+    // children's contribution blocks from their device copies and the
+    // sparse part as entries into the H2's own device blocks, so nothing
+    // goes through the host.  The host callbacks stay for the calls the
+    // device one declines, in the distributed form the device callback is
+    // registered with (one rank: 1 x 1 grids).
+    using DistMW_t = DistributedMatrixWrapper<scalar_t>;
+    using BPM_t = bpack::BPACKMatrix<scalar_t>;
+    auto local = [](std::vector<DistMW_t>& B) {
+      std::vector<DenseMW_t> Bl;
+      Bl.reserve(B.size());
+      for (auto& Bk : B)
+        Bl.emplace_back(Bk.rows(), Bk.cols(), Bk.data(), std::max(1, Bk.ld()));
+      return Bl;
+    };
     { TIMER_TIME(TaskType::HSS_COMPRESS, 0, t_f11_compress);
-      F11_.compress(extract_F11); }
+      if (h2_gpu_) {
+        auto extract_F11_dist =
+          [&](VecVec_t& I, VecVec_t& J, std::vector<DistMW_t>& B,
+              bpack::ExtractionMeta& e) {
+            auto Bl = local(B);
+            extract_F11(I, J, Bl, e);
+          };
+        auto extract_F11_device =
+          [&](VecVec_t& I, VecVec_t& J,
+              const std::vector<bpack::SketchTarget>& B, void* stream) {
+            for (auto& Ik : I) for (auto& i : Ik) i += this->sep_begin_;
+            for (auto& Jk : J) for (auto& j : Jk) j += this->sep_begin_;
+            return four_block_extraction_device(A, I, J, B, false, stream);
+          };
+        F11_.compress(extract_F11_dist, typename BPM_t::delem_sketch_t(),
+                      typename BPM_t::delem_sketch_device_t(),
+                      extract_F11_device);
+      } else F11_.compress(extract_F11); }
     step_time_[0] = lap();
     { TIMER_TIME(TaskType::HSS_FACTOR, 0, t_fact);
       F11_.factor(); }
@@ -765,6 +824,62 @@ namespace strumpack {
           for (auto& Jk : J) for (auto& j : Jk) j += this->sep_begin_;
           element_extraction(A, I, J, B, task_depth);
         };
+      // On the GPU F12's and F21's entries go to the device too: the
+      // butterflies' GPU block evaluator (ButterflyPACK leaves them there
+      // for the device rank-reveal), filled as F11's and F22's are; a
+      // child that cannot serve on the device leaves the host's blocks to
+      // be uploaded, since the evaluator has no host fallback below it.
+#if defined(STRUMPACK_USE_CUDA)
+      auto fill_device =
+        [&](VecVec_t& I, VecVec_t& J,
+            const std::vector<bpack::SketchTarget>& B, void* stream) {
+          if (four_block_extraction_device(A, I, J, B, false, stream))
+            return true;
+          const std::size_t nk = I.size();
+          std::vector<DenseM_t> Bh(nk);
+          std::vector<DenseMW_t> Bw;
+          Bw.reserve(nk);
+          for (std::size_t k=0; k<nk; k++) {
+            Bh[k] = DenseM_t(I[k].size(), J[k].size());
+            Bw.emplace_back(Bh[k].rows(), Bh[k].cols(), Bh[k].data(),
+                            std::max(std::size_t(1), Bh[k].rows()));
+          }
+          element_extraction(A, I, J, Bw, task_depth);
+          auto s = static_cast<cudaStream_t>(stream);
+          for (std::size_t k=0; k<nk; k++)
+            if (Bh[k].rows() && Bh[k].cols())
+              cudaMemcpy2DAsync
+                (B[k].p, B[k].ld*sizeof(scalar_t), Bh[k].data(),
+                 Bh[k].ld()*sizeof(scalar_t), Bh[k].rows()*sizeof(scalar_t),
+                 Bh[k].cols(), cudaMemcpyHostToDevice, s);
+          cudaStreamSynchronize(s);
+          return true;
+        };
+      if (h2_gpu_) {
+        F12_.set_device_blocks
+          ([&](VecVec_t& I, VecVec_t& J,
+               const std::vector<bpack::SketchTarget>& B, void* stream) {
+            for (auto& Ik : I) for (auto& i : Ik) i += this->sep_begin_;
+#if defined(STRUMPACK_PERMUTE_CB)
+            for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[CB_iperm_[j]];
+#else
+            for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[j];
+#endif
+            return fill_device(I, J, B, stream);
+          });
+        F21_.set_device_blocks
+          ([&](VecVec_t& I, VecVec_t& J,
+               const std::vector<bpack::SketchTarget>& B, void* stream) {
+#if defined(STRUMPACK_PERMUTE_CB)
+            for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[CB_iperm_[i]];
+#else
+            for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[i];
+#endif
+            for (auto& Jk : J) for (auto& j : Jk) j += this->sep_begin_;
+            return fill_device(I, J, B, stream);
+          });
+      }
+#endif
       { TIMER_TIME(TaskType::LRBF_COMPRESS, 0, t_lrbf_compress);
         F12_.compress(extract_F12);
         step_time_[2] = lap();
@@ -814,7 +929,23 @@ namespace strumpack {
       if (lr) {
         Schur.compress_schur(F21_, F11_, F12_);
         compress_flops_Schur(F11_.get_stat("Flop_C_Mult"));
-      } else Schur.compress(sample_Schur);
+      } else {
+#if defined(STRUMPACK_USE_CUDA)
+        // on the GPU, S's samples on the device (FrontHODLRSchurDevice.hpp)
+        std::unique_ptr<SchurDeviceBox<scalar_t>> sbox;
+        if (h2_gpu_) {
+          sbox.reset(new SchurDeviceBox<scalar_t>
+                     (F12_, F21_, F11_, f11_inv_time_, f11_inv_calls_));
+          Schur.set_device_mult
+            ([&](Trans op, int nvec, const scalar_t* X, scalar_t* Y,
+                 void* stream) { (*sbox)(op, nvec, X, Y, stream); });
+        }
+#endif
+        Schur.compress(sample_Schur);
+#if defined(STRUMPACK_USE_CUDA)
+        if (sbox) Schur.set_device_mult({});
+#endif
+      }
       if (schur_added) Schur.add_to_entries(*F22_);
       step_time_[4] = lap();
       auto extract_F22 =
@@ -836,7 +967,83 @@ namespace strumpack {
           step_time_[7] += MPI_Wtime() - t1;
         };
       TIMER_TIME(TaskType::HSS_COMPRESS, 0, t_f22_compress);
-      F22_->compress(extract_F22);
+      if (h2_gpu_) {
+        auto extract_F22_dist =
+          [&](VecVec_t& I, VecVec_t& J, std::vector<DistMW_t>& B,
+              bpack::ExtractionMeta& e) {
+            auto Bl = local(B);
+            extract_F22(I, J, Bl, e);
+          };
+        // the children's blocks, then S's from its device copy at F22's
+        // own indices (the butterfly is over them), each block's rows and
+        // columns in order
+        auto extract_F22_device =
+          [&](VecVec_t& I, VecVec_t& J,
+              const std::vector<bpack::SketchTarget>& B, void* stream) {
+            const VecVec_t Il(I), Jl(J);
+#if defined(STRUMPACK_PERMUTE_CB)
+            for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[CB_iperm_[i]];
+            for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[CB_iperm_[j]];
+#else
+            for (auto& Ik : I) for (auto& i : Ik) i = this->upd_[i];
+            for (auto& Jk : J) for (auto& j : Jk) j = this->upd_[j];
+#endif
+            double t0 = MPI_Wtime();
+            if (!four_block_extraction_device(A, I, J, B, true, stream))
+              return false;
+            double t1 = MPI_Wtime();
+            step_time_[6] += t1 - t0;
+            const std::size_t nk = Il.size();
+            std::vector<std::vector<int>> rows(nk), cols(nk);
+            for (std::size_t k=0; k<nk; k++) {
+              rows[k].resize(Il[k].size());
+              std::iota(rows[k].begin(), rows[k].end(), 0);
+              cols[k].resize(Jl[k].size());
+              std::iota(cols[k].begin(), cols[k].end(), 0);
+            }
+            if (!schur_added &&
+                !Schur.extract_add_elements_device(Il, Jl, B, rows, cols, stream)) {
+#if defined(STRUMPACK_USE_CUDA)
+              // (no device room for S's partial products) its host blocks,
+              // as entries
+              std::vector<DenseM_t> Sh(nk);
+              std::vector<DenseMW_t> Sw;
+              Sw.reserve(nk);
+              for (std::size_t k=0; k<nk; k++) {
+                Sh[k] = DenseM_t(Il[k].size(), Jl[k].size());
+                Sh[k].zero();
+                Sw.emplace_back(Sh[k].rows(), Sh[k].cols(), Sh[k].data(),
+                                std::max(std::size_t(1), Sh[k].rows()));
+              }
+              Schur.extract_add_elements(Il, Jl, Sw);
+              schur_xflops_ += Schur.get_stat("Flop_C_Extract");
+              std::vector<int> ek, ei, ej;
+              std::vector<scalar_t> ev;
+              for (std::size_t k=0; k<nk; k++)
+                for (std::size_t j=0; j<Sh[k].cols(); j++)
+                  for (std::size_t i=0; i<Sh[k].rows(); i++) {
+                    ek.push_back(int(k));
+                    ei.push_back(int(i));
+                    ej.push_back(int(j));
+                    ev.push_back(Sh[k](i, j));
+                  }
+              std::vector<void*> dst(nk);
+              std::vector<std::int64_t> ld(nk);
+              for (std::size_t k=0; k<nk; k++) {
+                dst[k] = B[k].p;
+                ld[k] = B[k].ld;
+              }
+              gpu::add_entries(dst, ld, ek, ei, ej, ev,
+                               static_cast<cudaStream_t>(stream));
+#endif
+            }
+            step_time_[7] += MPI_Wtime() - t1;
+            return true;
+          };
+        F22_->compress(extract_F22_dist, typename BPM_t::delem_sketch_t(),
+                       typename BPM_t::delem_sketch_device_t(),
+                       extract_F22_device);
+      } else F22_->compress(extract_F22);
       if (schur_added) F22_->clear_entry_addend();
       step_time_[5] = lap();
       for (int q=0; q<16; q++)
@@ -1111,6 +1318,109 @@ namespace strumpack {
     CB_extract(lI, lJ, Bloc);
     for (std::size_t q=0; q<of.size(); q++)
       B[of[q]] = std::move(Bloc[q]);
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  FrontHODLR<scalar_t,integer_t>::extract_CB_sub_matrix_blocks_into
+  (const VecVec_t& I, const VecVec_t& J,
+   const std::vector<CBBlockTarget>& targets) const {
+    if (!dim_upd()) return true;
+    if (!F22_h2_gpu_ || !F22_) return false;
+    TIMER_TIME(TaskType::HSS_EXTRACT_SCHUR, 3, t_ex_schur);
+    // (as extract_CB_sub_matrix_blocks: each block's rows and columns in
+    // the update set, and their places in the parent's block)
+    const std::size_t nB = I.size();
+    VecVec_t lI(nB), lJ(nB), oI(nB), oJ(nB);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+    for (std::size_t b=0; b<nB; b++) {
+      this->find_upd_indices(I[b], lI[b], oI[b]);
+      if (lI[b].empty()) continue;
+      this->find_upd_indices(J[b], lJ[b], oJ[b]);
+#if defined(STRUMPACK_PERMUTE_CB)
+      if (CB_perm_.size() == std::size_t(dim_upd())) {
+        for (auto& li : lI[b]) li = CB_perm_[li];
+        for (auto& lj : lJ[b]) lj = CB_perm_[lj];
+      }
+#endif
+    }
+    VecVec_t LI, LJ;
+    std::vector<bpack::SketchTarget> tg;
+    std::vector<std::vector<int>> rows, cols;
+    for (std::size_t b=0; b<nB; b++) {
+      if (lI[b].empty() || lJ[b].empty()) continue;
+      LI.push_back(std::move(lI[b]));
+      LJ.push_back(std::move(lJ[b]));
+      tg.push_back({targets[b].p, targets[b].ld});
+      rows.emplace_back(oI[b].begin(), oI[b].end());
+      cols.emplace_back(oJ[b].begin(), oJ[b].end());
+    }
+    if (LI.empty()) return true;
+    return F22_->extract_elements_device(LI, LJ, tg, rows, cols, nullptr);
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  FrontHODLR<scalar_t,integer_t>::four_block_extraction_device
+  (const SpMat_t& A, const VecVec_t& I, const VecVec_t& J,
+   const std::vector<bpack::SketchTarget>& B, bool skip_sparse,
+   void* stream) const {
+#if defined(STRUMPACK_USE_CUDA)
+    // a child holding its contribution block on the host only would send
+    // all of its entries as adds: the host's blocks are asked for instead
+    for (auto* ch : {lchild_.get(), rchild_.get()})
+      if (ch && !ch->has_device_CB()) return false;
+    const std::size_t nk = I.size();
+    std::vector<CBBlockTarget> tg(nk);
+    for (std::size_t k=0; k<nk; k++) tg[k] = {B[k].p, B[k].ld};
+    // the host's part as entries (k, i, j, value), added on the device at
+    // the end: the sparse matrix's nonzeros, and a child that could not add
+    // its blocks there (its device extraction declined) by its host copy
+    std::vector<int> ek, ei, ej;
+    std::vector<scalar_t> ev;
+    {
+      TIMER_TIME(TaskType::GET_SUBMATRIX_2D, 2, t_getsub);
+      for (auto* ch : {lchild_.get(), rchild_.get()}) {
+        if (!ch || ch->extract_CB_sub_matrix_blocks_into(I, J, tg)) continue;
+        std::vector<DenseM_t> Bh;
+        ch->extract_CB_sub_matrix_blocks(I, J, Bh, 0);
+        for (std::size_t k=0; k<nk; k++)
+          for (std::size_t j=0; j<Bh[k].cols(); j++)
+            for (std::size_t i=0; i<Bh[k].rows(); i++)
+              if (Bh[k](i, j) != scalar_t(0)) {
+                ek.push_back(int(k));
+                ei.push_back(int(i));
+                ej.push_back(int(j));
+                ev.push_back(Bh[k](i, j));
+              }
+      }
+    }
+    if (!skip_sparse) {
+      TIMER_TIME(TaskType::EXTRACT_SEP_2D, 2, t_ex_sep);
+      std::vector<std::vector<Triplet<scalar_t,int>>> nz(nk);
+#pragma omp parallel for schedule(dynamic, 1) if(!omp_in_parallel())
+      for (std::size_t k=0; k<nk; k++)
+        A.extract_separator_nonzeros(sep_end_, I[k], J[k], nz[k]);
+      for (std::size_t k=0; k<nk; k++)
+        for (const auto& t : nz[k]) {
+          ek.push_back(int(k));
+          ei.push_back(t.r);
+          ej.push_back(t.c);
+          ev.push_back(t.v);
+        }
+    }
+    if (!ek.empty()) {
+      std::vector<void*> dst(nk);
+      std::vector<std::int64_t> ld(nk);
+      for (std::size_t k=0; k<nk; k++) {
+        dst[k] = B[k].p;
+        ld[k] = B[k].ld;
+      }
+      gpu::add_entries(dst, ld, ek, ei, ej, ev,
+                       static_cast<cudaStream_t>(stream));
+    }
+    return true;
+#else
+    return false;
+#endif
   }
 
   template<typename scalar_t,typename integer_t> void

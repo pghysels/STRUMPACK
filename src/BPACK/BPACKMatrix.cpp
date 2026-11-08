@@ -680,6 +680,14 @@ namespace strumpack {
           // requires format 1, so leaving HODLR_use_gpu set would stop the run
           BPACK_set_I_option<scalar_t>(options_, "HODLR_use_gpu", 0);
           BPACK_set_I_option<scalar_t>(options_, "H2_use_gpu", opts.use_gpu());
+          // A compression-only H2 (a four-block front's F22) serves a
+          // one-rank caller's host blocks from the device: its values from
+          // the blocks the compression kept there, downloaded once.  The
+          // host path computes them no faster and then packs, routes and
+          // unpacks them on the one rank (Poisson 200^3, 4 ranks: those
+          // three were 90 of the 124 rank-s the children's blocks took).
+          if (opts.compression_only())
+            BPACK_set_I_option<scalar_t>(options_, "H2_extract", 1);
         }
       }
     }
@@ -1007,6 +1015,21 @@ namespace strumpack {
         }
       }
       redistribute_1D_to_2D(Y1D, Y);
+    }
+
+    template<typename scalar_t> bool
+    BPACKMatrix<scalar_t>::inv_mult_device
+    (Trans op, int nrhs, const scalar_t* B, int ldb, scalar_t* X, int ldx,
+     void* stream) const {
+      if (c_->is_null() || !h2_ || !gpu_ || nrhs <= 0)
+        return false;
+      auto lock = gpu_call_lock(gpu_);
+      // (perm_, the same on every rank: row i of the tree's order is the
+      // caller's row perm_[i] - 1, both orders split over the ranks by
+      // dist_, as h2_to_tree and h2_from_tree take them)
+      return BPACK_inv_mult_device
+        (char(op), B, std::max(ldb, 1), X, std::max(ldx, 1), lrows_, nrhs,
+         perm_.data(), stream, ho_bf_, options_, stats_, ptree_);
     }
 
     template<typename scalar_t> long long int
