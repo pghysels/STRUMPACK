@@ -623,6 +623,17 @@ namespace strumpack {
        */
       long long int inv_mult(Trans op, const DenseM_t& B, DenseM_t& X) const;
 
+      /**
+       * inv_mult on device vectors: X = op(A)^{-1} B, B and X device
+       * memory, this.lrows() x nrhs at leading dimensions ldb and ldx
+       * (the rows in this matrix's order), B written on the device
+       * stream `stream`, X complete on return.  Applies to an H2
+       * factorized on the GPU on one rank (otherwise returns false and
+       * writes nothing: the caller takes inv_mult on host copies).
+       */
+      bool inv_mult_device(Trans op, int nrhs, const scalar_t* B, int ldb,
+                           scalar_t* X, int ldx, void* stream) const;
+
       void extract_elements(const VecVec_t& I, const VecVec_t& J,
                             std::vector<DistM_t>& B);
       void extract_elements(const VecVec_t& I, const VecVec_t& J,

@@ -9,7 +9,9 @@
 // device butterfly fed host vectors), F11's solve and F21, and back up
 // (Poisson 200^3, 4 ranks: the black box was 106 of the 110 s S took, of it
 // 57 outside F11's solve).  Here F12 and F21 apply to device vectors, and
-// only F11's inverse sees the host: the H2 solve takes host vectors.
+// so does F11's inverse where ButterflyPACK can (an H2 factorized on the
+// GPU on one rank, BPACKMatrix::inv_mult_device); elsewhere it takes host
+// copies.
 #ifndef FRONT_HODLR_SCHUR_DEVICE_HPP
 #define FRONT_HODLR_SCHUR_DEVICE_HPP
 
@@ -53,20 +55,33 @@ namespace strumpack {
       const std::size_t bs = std::size_t(std::max(nsep, 1)) * nvec;
       grow(d1_, c1_, bs);
       grow(d2_, c2_, bs);
-      DenseM_t T1(nsep, nvec), T2(nsep, nvec);
-      if (F1.mult_device(op, nvec, X, std::max(nin, 1), d1_, std::max(nsep, 1)))
-        copy(T1.data(), T1.ld(), d1_, nsep, nsep, nvec, cudaMemcpyDeviceToHost, s);
-      else {  // (the device declined: the host's product)
-        DenseM_t Xh(nin, nvec);
-        copy(Xh.data(), Xh.ld(), X, nin, nin, nvec, cudaMemcpyDeviceToHost, s);
-        F1.mult(op, Xh, T1);
+      const bool f1_device =
+        F1.mult_device(op, nvec, X, std::max(nin, 1), d1_, std::max(nsep, 1));
+      // F11's solve on the device vectors where ButterflyPACK can, else on
+      // host copies; into d2_ either way
+      const bool f11_device = f1_device &&
+        F11_.inv_mult_device(op, nvec, d1_, nsep, d2_, nsep, stream);
+      DenseM_t T2(f11_device ? 0 : nsep, nvec);
+      if (!f11_device) {
+        DenseM_t T1(nsep, nvec);
+        if (f1_device)
+          copy(T1.data(), T1.ld(), d1_, nsep, nsep, nvec, cudaMemcpyDeviceToHost, s);
+        else {  // (the device declined: the host's product)
+          DenseM_t Xh(nin, nvec);
+          copy(Xh.data(), Xh.ld(), X, nin, nin, nvec, cudaMemcpyDeviceToHost, s);
+          F1.mult(op, Xh, T1);
+        }
+        F11_.inv_mult(op, T1, T2);
+        copy(d2_, nsep, T2.data(), T2.ld(), nsep, nvec, cudaMemcpyHostToDevice, s);
       }
-      F11_.inv_mult(op, T1, T2);
       inv_time_ += F11_.get_stat("Time_C_Mult");
       inv_calls_ += 1;
-      copy(d2_, nsep, T2.data(), T2.ld(), nsep, nvec, cudaMemcpyHostToDevice, s);
       if (!F2.mult_device(op, nvec, d2_, std::max(nsep, 1), Y,
                           std::max(nout, 1), scalar_t(-1.), scalar_t(0.))) {
+        if (f11_device) {
+          T2.resize(nsep, nvec);
+          copy(T2.data(), T2.ld(), d2_, nsep, nsep, nvec, cudaMemcpyDeviceToHost, s);
+        }
         DenseM_t Yh(nout, nvec);
         F2.mult(op, T2, Yh);
         Yh.scale(scalar_t(-1.));

@@ -1343,6 +1343,24 @@ namespace strumpack {
          &Xlrows, &Blrows, &rhs, &ho_bf, &options, &stats, &ptree);
     }
 
+#define STRUMPACK_BPACK_INV_MULT_DEVICE(T, CT, PRE)                     \
+    template<> bool BPACK_inv_mult_device<T>                            \
+    (char op, const T* B, int ldb, T* X, int ldx, int lrows, int rhs,   \
+     const int* perm, void* stream, F2Cptr ho_bf, F2Cptr options,       \
+     F2Cptr stats, F2Cptr ptree) {                                      \
+      int done = 0;                                                     \
+      PRE##_c_bpack_inv_mult_device                                     \
+        (&op, reinterpret_cast<const CT*>(B), &ldb,                     \
+         reinterpret_cast<CT*>(X), &ldx, &lrows, &rhs, perm, stream,    \
+         &ho_bf, &options, &stats, &ptree, &done);                      \
+      return done != 0;                                                 \
+    }
+    STRUMPACK_BPACK_INV_MULT_DEVICE(float, float, s)
+    STRUMPACK_BPACK_INV_MULT_DEVICE(double, double, d)
+    STRUMPACK_BPACK_INV_MULT_DEVICE(std::complex<float>, _Complex float, c)
+    STRUMPACK_BPACK_INV_MULT_DEVICE(std::complex<double>, _Complex double, z)
+#undef STRUMPACK_BPACK_INV_MULT_DEVICE
+
     template<> void BPACK_partial_forward<float>
     (float* out2, const float* b, int lrows, int n22, int rhs,
      F2Cptr ho_bf, F2Cptr options, F2Cptr stats, F2Cptr ptree) {

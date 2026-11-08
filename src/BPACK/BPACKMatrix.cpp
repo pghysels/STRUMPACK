@@ -1017,6 +1017,20 @@ namespace strumpack {
       redistribute_1D_to_2D(Y1D, Y);
     }
 
+    template<typename scalar_t> bool
+    BPACKMatrix<scalar_t>::inv_mult_device
+    (Trans op, int nrhs, const scalar_t* B, int ldb, scalar_t* X, int ldx,
+     void* stream) const {
+      if (c_->is_null() || !h2_ || !gpu_ || c_->size() != 1 || nrhs <= 0)
+        return false;
+      auto lock = gpu_call_lock(gpu_);
+      // (perm_: row i of the tree's order is the caller's row perm_[i] - 1,
+      // as h2_to_tree and h2_from_tree take it on one rank)
+      return BPACK_inv_mult_device
+        (char(op), B, std::max(ldb, 1), X, std::max(ldx, 1), lrows_, nrhs,
+         perm_.data(), stream, ho_bf_, options_, stats_, ptree_);
+    }
+
     template<typename scalar_t> long long int
     BPACKMatrix<scalar_t>::inv_mult
     (Trans op, const DenseM_t& X, DenseM_t& Y) const {
