@@ -1308,11 +1308,11 @@ namespace strumpack {
           const int d22 = front_points(opts, idx22, p22);
           F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
             (new bpack::BPACKMatrix<scalar_t>
-             (Comm(), int(dim_upd()), p22.data(), d22, h22opts));
+             (Comm(), int(dim_upd()), p22.data(), d22, h22opts, &F11_));
         } else
           F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
             (new bpack::BPACKMatrix<scalar_t>
-             (Comm(), CB_tree, gCB, bpack_options(opts)));
+             (Comm(), CB_tree, gCB, bpack_options(opts), &F11_));
         // the rows' neighbor searches shared out over the front's ranks
         // (the graphs, so the lists, are the same on every rank): every rank
         // searching every row was 30.6 of the 32.2 s a rank the searches
@@ -1329,7 +1329,7 @@ namespace strumpack {
         CB_tree.refine(bpack_options(opts).leaf_size());
         F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
           (new bpack::BPACKMatrix<scalar_t>
-           (Comm(), CB_tree, bpack_options(opts)));
+           (Comm(), CB_tree, bpack_options(opts), &F11_));
         F12_ = bpack::ButterflyMatrix<scalar_t>(F11_, *F22_);
         F21_ = bpack::ButterflyMatrix<scalar_t>(*F22_, F11_);
       }

@@ -37,6 +37,8 @@
 #include <complex>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <numeric>
 #include <vector>
 
 #include "dense/DenseMatrix.hpp"
@@ -313,6 +315,23 @@ namespace strumpack {
     template<typename scalar_t> void BPACK_deletestats(F2Cptr&);
 
     template<typename scalar_t> void BPACK_deleteproctree(F2Cptr&);
+
+    // Process trees contain communicators and BLACS grids, but no matrix
+    // data.  Share them explicitly between blocks with the same ordered
+    // communicator: a front's F11, F22, F12 and F21 had one each, and a
+    // rank keeps hundreds of fronts while MPICH allows ~4096 communicators.
+    template<typename scalar_t> std::shared_ptr<void>
+    BPACK_shared_process_tree(const MPIComm& comm) {
+      int P = comm.size();
+      std::vector<int> groups(P);
+      std::iota(groups.begin(), groups.end(), 0);
+      F2Cptr tree = nullptr;
+      BPACK_createptree<scalar_t>
+        (P, groups.data(), MPI_Comm_c2f(comm.comm()), tree);
+      return std::shared_ptr<void>(tree, [](void* p) {
+        BPACK_deleteproctree<scalar_t>(p);
+      });
+    }
 
     template<typename scalar_t> void BPACK_deletemesh(F2Cptr&);
 

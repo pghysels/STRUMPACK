@@ -34,6 +34,7 @@
 #include "misc/TaskTimer.hpp"
 #include "misc/Tools.hpp"
 #include "ButterflyMatrix.hpp"
+#include <stdexcept>
 #include "BPACKWrapper.hpp"
 #if defined(STRUMPACK_USE_CUDA)
 #include <cuda_runtime.h>
@@ -56,11 +57,7 @@ namespace strumpack {
       rows_ = A.rows();
       cols_ = B.cols();
       Fcomm_ = A.Fcomm_;
-      int P = c_->size();
-      std::vector<int> groups(P);
-      std::iota(groups.begin(), groups.end(), 0);
-      // create hodlr data structures
-      BPACK_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
+      share_process_tree(A, B);
       BPACK_createstats<scalar_t>(stats_);
       F2Cptr Aoptions = const_cast<F2Cptr>(A.options_);
       BPACK_copyoptions<scalar_t>(Aoptions, options_);
@@ -77,6 +74,20 @@ namespace strumpack {
          lr_bf_, options_, stats_, msh_, kerquant_, ptree_,
          nullptr, nullptr, nullptr);
       set_dist();
+    }
+
+    template<typename scalar_t> void
+    ButterflyMatrix<scalar_t>::share_process_tree
+    (const BPACKMatrix<scalar_t>& A, const BPACKMatrix<scalar_t>& B) {
+      if (!A.process_tree_ || !B.process_tree_)
+        throw std::invalid_argument("Butterfly blocks require nonempty process trees");
+      int comparison = MPI_UNEQUAL;
+      MPI_Comm_compare(A.c_->comm(), B.c_->comm(), &comparison);
+      if (comparison != MPI_IDENT && comparison != MPI_CONGRUENT)
+        throw std::invalid_argument
+          ("Butterfly blocks require the same ordered MPI group");
+      process_tree_ = A.process_tree_;
+      ptree_ = process_tree_.get();
     }
 
     template<typename scalar_t> double
@@ -99,12 +110,8 @@ namespace strumpack {
     template<typename scalar_t> void
     ButterflyMatrix<scalar_t>::options_init(const opts_t& opts) {
       gpu_ = opts.use_gpu() > 0;
-      auto P = c_->size();
-      std::vector<int> groups(P);
-      std::iota(groups.begin(), groups.end(), 0);
-
-      // create hodlr data structures
-      BPACK_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
+      process_tree_ = BPACK_shared_process_tree<scalar_t>(*c_);
+      ptree_ = process_tree_.get();
       BPACK_createoptions<scalar_t>(options_);
       BPACK_createstats<scalar_t>(stats_);
 
@@ -275,11 +282,7 @@ namespace strumpack {
       rows_ = A.rows();
       cols_ = B.cols();
       Fcomm_ = A.Fcomm_;
-      int P = c_->size();
-      std::vector<int> groups(P);
-      std::iota(groups.begin(), groups.end(), 0);
-      // create hodlr data structures
-      BPACK_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
+      share_process_tree(A, B);
       BPACK_createstats<scalar_t>(stats_);
       F2Cptr Aoptions = const_cast<F2Cptr>(A.options_);
       BPACK_copyoptions<scalar_t>(Aoptions, options_);
@@ -332,16 +335,24 @@ namespace strumpack {
     }
 
     template<typename scalar_t> ButterflyMatrix<scalar_t>::~ButterflyMatrix() {
+      clear();
+    }
+
+    template<typename scalar_t> void ButterflyMatrix<scalar_t>::clear() {
       if (stats_) BPACK_deletestats<scalar_t>(stats_);
-      if (ptree_) BPACK_deleteproctree<scalar_t>(ptree_);
       if (msh_) BPACK_deletemesh<scalar_t>(msh_);
       if (kerquant_) BPACK_deletekernelquant<scalar_t>(kerquant_);
       if (options_) BPACK_deleteoptions<scalar_t>(options_);
       if (lr_bf_) LRBF_deletebf<scalar_t>(lr_bf_);
+      lr_bf_ = options_ = stats_ = msh_ = kerquant_ = ptree_ = nullptr;
+      process_tree_.reset();
     }
 
     template<typename scalar_t> ButterflyMatrix<scalar_t>&
     ButterflyMatrix<scalar_t>::operator=(ButterflyMatrix<scalar_t>&& h) {
+      if (this == &h) return *this;
+      clear();
+      process_tree_ = std::move(h.process_tree_);
       lr_bf_ = h.lr_bf_;       h.lr_bf_ = nullptr;
       options_ = h.options_;   h.options_ = nullptr;
       stats_ = h.stats_;       h.stats_ = nullptr;

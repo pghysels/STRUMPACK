@@ -719,11 +719,11 @@ namespace strumpack {
           const int d22 = front_points(opts, idx22, p22);
           F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
             (new bpack::BPACKMatrix<scalar_t>
-             (commself_, int(dim_upd()), p22.data(), d22, h22opts));
+             (commself_, int(dim_upd()), p22.data(), d22, h22opts, &F11_));
         } else
           F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
             (new bpack::BPACKMatrix<scalar_t>
-             (commself_, CB_tree, gCB, hopts));
+             (commself_, CB_tree, gCB, hopts, &F11_));
         auto knn = bpack_options(opts).knn_lrbf();
         auto nns12 = bpack::get_odiag_neighbors(knn, g12, g, gCB);
         auto nns21 = bpack::get_odiag_neighbors(knn, g21, gCB, g);
@@ -736,7 +736,7 @@ namespace strumpack {
         CB_tree.refine(bpack_options(opts).leaf_size());
         F22_ = std::unique_ptr<bpack::BPACKMatrix<scalar_t>>
           (new bpack::BPACKMatrix<scalar_t>
-           (commself_, CB_tree, hopts));
+           (commself_, CB_tree, hopts, &F11_));
         F12_ = bpack::ButterflyMatrix<scalar_t>(F11_, *F22_);
         F21_ = bpack::ButterflyMatrix<scalar_t>(*F22_, F11_);
       }

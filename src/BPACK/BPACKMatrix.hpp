@@ -36,6 +36,7 @@
 
 #include <cassert>
 #include <functional>
+#include <memory>
 #include <mutex>
 
 #include "kernel/Kernel.hpp"
@@ -263,8 +264,12 @@ namespace strumpack {
        * compression
        * \see compress, BPACKOptions
        */
+      // If supplied, share the owner's process tree and BLACS grids. The
+      // communicator must have the same members in the same rank order.
+      // Shared ownership allows the new matrix to outlive process_tree_owner.
       BPACKMatrix(const MPIComm& c, const structured::ClusterTree& tree,
-                  const opts_t& opts);
+                  const opts_t& opts,
+                  const BPACKMatrix* process_tree_owner = nullptr);
 
       /**
        * Build an H2 matrix (ButterflyPACK's format 7, opts.use_h2()) over n
@@ -280,9 +285,12 @@ namespace strumpack {
        * \param coords n*d coordinates, point-major, 1 <= d <= 3
        * \param d spatial dimension of the points
        * \param opts options, with use_h2() set
+       * \param process_tree_owner if given, the matrix whose process tree
+       * (communicators, BLACS grids) this one shares: same ordered group
        */
       BPACKMatrix(const MPIComm& c, int n, const real_t* coords, int d,
-                  const opts_t& opts);
+                  const opts_t& opts,
+                  const BPACKMatrix* process_tree_owner = nullptr);
 
       /**
        * Construct a matrix using a specified cluster tree. After
@@ -299,7 +307,8 @@ namespace strumpack {
        */
       template<typename integer_t>
       BPACKMatrix(const MPIComm& c, const structured::ClusterTree& tree,
-                  const CSRGraph<integer_t>& graph, const opts_t& opts);
+                  const CSRGraph<integer_t>& graph, const opts_t& opts,
+                  const BPACKMatrix* process_tree_owner = nullptr);
 
       /**
        * Copy constructor is not supported.
@@ -791,9 +800,10 @@ namespace strumpack {
       F2Cptr stats_ = nullptr;     // statistics structure returned by Fortran code
       F2Cptr msh_ = nullptr;       // mesh structure returned by Fortran code
       F2Cptr kerquant_ = nullptr;  // kernel quantities structure returned by Fortran code
-      F2Cptr ptree_ = nullptr;     // process tree returned by Fortran code
-      MPI_Fint Fcomm_;             // the fortran MPI communicator
-      const MPIComm* c_;
+      F2Cptr ptree_ = nullptr;     // borrowed alias of process_tree_.get()
+      std::shared_ptr<void> process_tree_; // owns process tree and BLACS grids
+      MPI_Fint Fcomm_ = 0;        // the fortran MPI communicator
+      const MPIComm* c_ = nullptr;
       int rows_ = 0, cols_ = 0, lrows_ = 0, lvls_ = 0;
       std::vector<int> perm_, iperm_; // permutation used by ButterflyPACK
       std::vector<int> dist_;         // begin rows of each rank
@@ -829,7 +839,9 @@ namespace strumpack {
       std::unique_ptr<BLACSGrid> h2_gloc_, h2_gnull_;
       std::unique_ptr<AelemCommPtrs<scalar_t>> h2_delem_ptrs_;
 
-      void options_init(const opts_t& opts);
+      void clear();
+      void options_init(const opts_t& opts,
+                        const BPACKMatrix* process_tree_owner = nullptr);
       void perm_init();
       void dist_init();
       void h2_redist_init();

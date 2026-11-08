@@ -415,7 +415,7 @@ namespace strumpack {
 
     template<typename scalar_t> BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const opts_t& opts) {
+     const opts_t& opts, const BPACKMatrix* process_tree_owner) {
       rows_ = cols_ = tree.size;
       structured::ClusterTree full_tree(tree);
       int min_lvl = 2 + std::ceil(std::log2(c.size()));
@@ -425,7 +425,7 @@ namespace strumpack {
       c_ = &c;
       if (c_->is_null()) return;
       Fcomm_ = MPI_Comm_c2f(c_->comm());
-      options_init(opts);
+      options_init(opts, process_tree_owner);
       perm_.resize(rows_);
       BPACK_construct_init<scalar_t,real_t>
         (rows_, 0, nullptr, nullptr, lvls_-1, leafs_.data(), perm_.data(),
@@ -437,7 +437,7 @@ namespace strumpack {
 
     template<typename scalar_t> BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, int n, const real_t* coords, int d,
-     const opts_t& opts) {
+     const opts_t& opts, const BPACKMatrix* process_tree_owner) {
       if (!opts.use_h2())
         throw std::invalid_argument
           ("BPACKMatrix: the coordinate constructor needs opts.use_h2()");
@@ -451,7 +451,7 @@ namespace strumpack {
       c_ = &c;
       if (c_->is_null()) return;
       Fcomm_ = MPI_Comm_c2f(c_->comm());
-      options_init(opts);
+      options_init(opts, process_tree_owner);
       perm_.resize(rows_);
       // format 7 reads the points and ignores nlevel and the tree: it builds
       // its own Morton tree and hands back the permutation and this rank's
@@ -488,7 +488,8 @@ namespace strumpack {
     template<typename scalar_t> template<typename integer_t>
     BPACKMatrix<scalar_t>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<integer_t>& graph, const opts_t& opts) {
+     const CSRGraph<integer_t>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner) {
       rows_ = cols_ = tree.size;
       structured::ClusterTree full_tree(tree);
       int min_lvl = 2 + std::ceil(std::log2(c.size()));
@@ -498,7 +499,7 @@ namespace strumpack {
       c_ = &c;
       if (c_->is_null()) return;
       Fcomm_ = MPI_Comm_c2f(c_->comm());
-      options_init(opts);
+      options_init(opts, process_tree_owner);
       perm_.resize(rows_);
       BPACK_set_I_option<scalar_t>(options_, "nogeo", 3);
       int knn = opts.knn_hodlrbf();
@@ -550,14 +551,22 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    BPACKMatrix<scalar_t>::options_init(const opts_t& opts) {
+    BPACKMatrix<scalar_t>::options_init
+    (const opts_t& opts, const BPACKMatrix* process_tree_owner) {
       gpu_ = opts.use_gpu() > 0;
-      auto P = c_->size();
-      std::vector<int> groups(P);
-      std::iota(groups.begin(), groups.end(), 0);
+      if (process_tree_owner) {
+        int comparison = MPI_UNEQUAL;
+        if (!process_tree_owner->process_tree_)
+          throw std::invalid_argument("Cannot share an empty process tree");
+        MPI_Comm_compare(c_->comm(), process_tree_owner->c_->comm(), &comparison);
+        if (comparison != MPI_IDENT && comparison != MPI_CONGRUENT)
+          throw std::invalid_argument
+            ("Process-tree sharing requires the same ordered MPI group");
+        process_tree_ = process_tree_owner->process_tree_;
+      } else process_tree_ = BPACK_shared_process_tree<scalar_t>(*c_);
+      ptree_ = process_tree_.get();
 
-      // create hodlr data structures
-      BPACK_createptree<scalar_t>(P, groups.data(), Fcomm_, ptree_);
+      // Matrix-specific data remain private to this block.
       BPACK_createoptions<scalar_t>(options_);
       BPACK_createstats<scalar_t>(stats_);
 
@@ -805,16 +814,25 @@ namespace strumpack {
     }
 
     template<typename scalar_t> BPACKMatrix<scalar_t>::~BPACKMatrix() {
+      clear();
+    }
+
+    template<typename scalar_t> void BPACKMatrix<scalar_t>::clear() {
       if (stats_) BPACK_deletestats<scalar_t>(stats_);
-      if (ptree_) BPACK_deleteproctree<scalar_t>(ptree_);
       if (msh_) BPACK_deletemesh<scalar_t>(msh_);
       if (kerquant_) BPACK_deletekernelquant<scalar_t>(kerquant_);
       if (ho_bf_) BPACK_delete<scalar_t>(ho_bf_);
       if (options_) BPACK_deleteoptions<scalar_t>(options_);
+      ho_bf_ = options_ = stats_ = msh_ = kerquant_ = ptree_ = nullptr;
+      // Release grids only after all matrix-specific handles are destroyed.
+      process_tree_.reset();
     }
 
     template<typename scalar_t> BPACKMatrix<scalar_t>&
     BPACKMatrix<scalar_t>::operator=(BPACKMatrix<scalar_t>&& h) {
+      if (this == &h) return *this;
+      clear();
+      process_tree_ = std::move(h.process_tree_);
       ho_bf_ = h.ho_bf_;       h.ho_bf_ = nullptr;
       options_ = h.options_;   h.options_ = nullptr;
       stats_ = h.stats_;       h.stats_ = nullptr;
@@ -1801,42 +1819,54 @@ namespace strumpack {
     // explicit instantiations for the integer type in the CSRGraph
     template BPACKMatrix<float>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<int>& graph, const opts_t& opts);
+     const CSRGraph<int>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
     template BPACKMatrix<double>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<int>& graph, const opts_t& opts);
+     const CSRGraph<int>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
     template BPACKMatrix<std::complex<float>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<int>& graph, const opts_t& opts);
+     const CSRGraph<int>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
     template BPACKMatrix<std::complex<double>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<int>& graph, const opts_t& opts);
+     const CSRGraph<int>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
 
     template BPACKMatrix<float>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<long>& graph, const opts_t& opts);
+     const CSRGraph<long>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
     template BPACKMatrix<double>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<long>& graph, const opts_t& opts);
+     const CSRGraph<long>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
     template BPACKMatrix<std::complex<float>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<long>& graph, const opts_t& opts);
+     const CSRGraph<long>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
     template BPACKMatrix<std::complex<double>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<long>& graph, const opts_t& opts);
+     const CSRGraph<long>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
 
     template BPACKMatrix<float>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<long long int>& graph, const opts_t& opts);
+     const CSRGraph<long long int>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
     template BPACKMatrix<double>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<long long int>& graph, const opts_t& opts);
+     const CSRGraph<long long int>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
     template BPACKMatrix<std::complex<float>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<long long int>& graph, const opts_t& opts);
+     const CSRGraph<long long int>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
     template BPACKMatrix<std::complex<double>>::BPACKMatrix
     (const MPIComm& c, const structured::ClusterTree& tree,
-     const CSRGraph<long long int>& graph, const opts_t& opts);
+     const CSRGraph<long long int>& graph, const opts_t& opts,
+     const BPACKMatrix* process_tree_owner);
 
   } // end namespace bpack
 } // end namespace strumpack
