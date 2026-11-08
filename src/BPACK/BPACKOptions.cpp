@@ -326,11 +326,12 @@ namespace strumpack {
                 << use_gpu() << ")" << std::endl
                 << "#          0 CPU, 1 the H2 GPU backend"
                 << " (ButterflyPACK's H2_use_gpu)" << std::endl
-                << "#   --h2_compress_factors [0|1] (default "
+                << "#   --h2_compress_factors [0|1|2] (default "
                 << H2_compress_factors() << ")" << std::endl
-                << "#          lossy (nvCOMP bitcomp) factors and"
-                << " factorization data on the GPU, at the tolerance"
-                << std::endl
+                << "#          lossy (nvCOMP bitcomp) factors: 0 none,"
+                << " 1 the H2 fronts' (GPU) and the dense fronts'," << std::endl
+                << "#          2 the dense fronts' only (needs a build"
+                << " with Bitcomp)" << std::endl
                 << "#   --h2_ID_proxy [0|1|2] (default "
                 << H2_ID_proxy() << ")" << std::endl
                 << "#          ID proxy mode: 0 none, 1 geometric surface,"

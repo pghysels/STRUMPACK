@@ -60,6 +60,7 @@
 #cmakedefine STRUMPACK_USE_BPACK
 #cmakedefine STRUMPACK_USE_ZFP
 #cmakedefine STRUMPACK_USE_SZ3
+#cmakedefine STRUMPACK_USE_BITCOMP
 #cmakedefine STRUMPACK_USE_SLATE_SCALAPACK
 #cmakedefine STRUMPACK_USE_GETOPT
 #cmakedefine STRUMPACK_USE_MAGMA
@@ -144,6 +145,14 @@ inline bool have_butterflypack() {
 
 inline bool have_zfp() {
 #if defined(STRUMPACK_USE_ZFP)
+  return true;
+#else
+  return false;
+#endif
+}
+
+inline bool have_bitcomp() {
+#if defined(STRUMPACK_USE_BITCOMP)
   return true;
 #else
   return false;

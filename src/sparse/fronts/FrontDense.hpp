@@ -36,6 +36,7 @@
 #include <random>
 
 #include "Front.hpp"
+#include "dense/BitcompPanel.hpp"
 #if defined(STRUMPACK_USE_MPI)
 #include "FrontBLRMPI.hpp"
 #endif
@@ -177,11 +178,24 @@ namespace strumpack {
                                        DenseM_t& S, const F_t* pa,
                                        int task_depth);
 
+    /**
+     * Under --sp_compression h2 with --h2_compress_factors 1 or 2, in a
+     * build with Bitcomp: the bound a dense front at etree_level keeps
+     * its F12 and F21 to (BitcompPanel), 0.2 of its H2 tolerance
+     * rel_tol / (etree_level + 1), as the H2 fronts' own (X_NR's
+     * kXnrToleranceFraction in ButterflyPACK).  0: no compression.
+     */
+    static double bitcomp_tol(const Opts_t& opts, int etree_level);
+
   protected:
     DenseM_t F11_, F12_, F21_;
     DenseMW_t F22_;
     std::vector<scalar_t,NoInit<scalar_t>> CBstorage_;
     std::vector<int> piv_; // regular int because it is passed to BLAS
+    // F12 and F21 compressed (bitcomp_tol), then F12_ and F21_ are empty
+    BitcompPanel<scalar_t> cF12_, cF21_;
+
+    long long node_factor_nonzeros() const override;
 
     FrontDense(const FrontDense&) = delete;
     FrontDense& operator=(FrontDense const&) = delete;

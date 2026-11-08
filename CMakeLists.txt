@@ -18,6 +18,7 @@ option(TPL_ENABLE_COMBBLAS   "Use CombBLAS for weighted matching" OFF)
 option(TPL_ENABLE_BPACK      "Use BPACK (ButterflyPACK) code by Yang Liu" ON)
 option(TPL_ENABLE_ZFP        "Build with support for ZFP compression" ON)
 option(TPL_ENABLE_SZ3        "Build with support for SZ3 compression" OFF)
+option(TPL_ENABLE_BITCOMP    "Build with nvCOMP Bitcomp compression of the dense fronts (H2)" ON)
 option(TPL_ENABLE_MAGMA      "Build with support for MAGMA" OFF)
 option(TPL_ENABLE_KBLAS      "Build with support for KBLAS (requires CUDA)" OFF)
 option(TPL_ENABLE_MATLAB     "Build with Matlab interface" OFF)
@@ -490,6 +491,24 @@ if(TPL_ENABLE_ZFP)
   endif()
 endif()
 
+# nvCOMP's Bitcomp: lossy compression of the dense fronts' factors under
+# --sp_compression h2 (--h2_compress_factors 1 or 2), with its host codec
+# (the CPU fronts' factors and the GPU fronts' host copies; see
+# src/dense/BitcompPanel.hpp).  TPL_BITCOMP_PREFIX is the nvCOMP install
+# (the directory with lib/cmake/nvcomp).
+if(TPL_ENABLE_BITCOMP)
+  list(APPEND CMAKE_PREFIX_PATH ${TPL_BITCOMP_PREFIX}
+    $ENV{NVCOMP_ROOT} $ENV{nvcomp_DIR})
+  find_package(nvcomp CONFIG QUIET)
+  if(nvcomp_FOUND)
+    message(STATUS "Found nvCOMP for Bitcomp: ${nvcomp_DIR}")
+    option(STRUMPACK_USE_BITCOMP "" ON)
+  else()
+    message(STATUS "nvCOMP not found: no Bitcomp compression of dense fronts "
+      "(set TPL_BITCOMP_PREFIX to the nvCOMP install)")
+  endif()
+endif()
+
 if(TPL_ENABLE_SZ3)
   list(APPEND CMAKE_PREFIX_PATH ${TPL_SZ3_PREFIX}
     $ENV{SZ3_ROOT} $ENV{SZ3_DIR})
@@ -670,6 +689,10 @@ endif()
 
 if(SZ3_FOUND)
   target_link_libraries(strumpack PUBLIC SZ3::SZ3)
+endif()
+
+if(nvcomp_FOUND)
+  target_link_libraries(strumpack PUBLIC nvcomp::nvcomp)
 endif()
 
 if(ButterflyPACK_FOUND)

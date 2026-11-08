@@ -396,9 +396,20 @@ namespace strumpack {
       bool compression_only() const { return compression_only_; }
 
       /**
-       * ButterflyPACK's H2_compress_factors: lossy compression (nvCOMP
-       * bitcomp) of a GPU H2's factors and of the factorization's own
-       * data, at tol_comp.  0 off (the default), 1 on.  The
+       * Lossy compression (nvCOMP Bitcomp) under --sp_compression h2: 0
+       * off (the default), 1 the H2 fronts' factors and the dense
+       * fronts', 2 the dense fronts' only.  The dense fronts (those below
+       * the compression thresholds, on the CPU or the GPU) keep their
+       * off-diagonal factors F12 and F21 compressed, each entry within
+       * 0.2 of the front's H2 tolerance (rel_tol / (etree_level + 1))
+       * times the block's largest entry; the LU of F11 and its pivots
+       * stay exact.  This needs a STRUMPACK built with Bitcomp
+       * (TPL_ENABLE_BITCOMP, STRUMPACK_USE_BITCOMP); without it the dense
+       * fronts stay uncompressed.
+       *
+       * For the H2 fronts (1) this is ButterflyPACK's H2_compress_factors:
+       * lossy compression of a GPU H2's factors and of the factorization's
+       * own data, at tol_comp.  The
        * factorization becomes lossy too, within the tolerance.  Only
        * used by H2 (format 7), and only the GPU backend acts on it.
        * Off by default because on a 200^3 Poisson front it loses on

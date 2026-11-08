@@ -669,8 +669,9 @@ namespace strumpack {
         BPACK_set_I_option<scalar_t>(options_, "H2_XRR_factor", 1);
         // the two that are worth tuning per problem: lossy factors (GPU
         // only) and the ID proxy mode, both off by default
+        // (2 compresses the dense fronts only, not the H2 fronts)
         BPACK_set_I_option<scalar_t>(options_, "H2_compress_factors",
-                                     opts.H2_compress_factors());
+                                     opts.H2_compress_factors() == 1 ? 1 : 0);
         BPACK_set_I_option<scalar_t>(options_, "H2_ID_proxy",
                                      opts.H2_ID_proxy());
         // H2_partial: F11 is the leading n11 points, F22 the rest, and the

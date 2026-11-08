@@ -154,6 +154,13 @@ namespace strumpack {
 
   private:
     std::unique_ptr<scalar_t[]> host_factors_;
+    // --h2_compress_factors (FrontDense::bitcomp_tol): F12 and F21 on the
+    // host compressed, then F12_ and F21_ are empty and host_factors_
+    // holds F11 alone (of the whole level, on the level's first front)
+    BitcompPanel<scalar_t> cF12_, cF21_;
+    void compress_panels(double tol);
+    static void compress_level(LInfo_t& L, double tol);
+    long long node_factor_nonzeros() const override;
     // (the CB: on the host, or left on the device for an H2 parent and
     // brought to the host when another reader asks, CB_to_host)
     mutable std::unique_ptr<scalar_t[]> host_Schur_;

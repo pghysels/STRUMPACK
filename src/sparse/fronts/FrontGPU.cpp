@@ -320,8 +320,52 @@ namespace strumpack {
 #if defined(STRUMPACK_COUNT_FLOPS)
     const std::size_t dupd = dim_upd();
     const std::size_t dsep = dim_sep();
-    STRUMPACK_SUB_MEMORY(dsep*(dsep+2*dupd)*sizeof(scalar_t));
+    // (compressed: the panels were counted off then, and count themselves)
+    if (cF12_.active() || cF21_.active()) {
+      STRUMPACK_SUB_MEMORY(dsep*dsep*sizeof(scalar_t));
+    } else {
+      STRUMPACK_SUB_MEMORY(dsep*(dsep+2*dupd)*sizeof(scalar_t));
+    }
 #endif
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::compress_panels(double tol) {
+    if (!dim_sep() || !dim_upd()) return;
+    cF12_ = BitcompPanel<scalar_t>(F12_, tol);
+    cF21_ = BitcompPanel<scalar_t>(F21_, tol);
+    STRUMPACK_SUB_MEMORY(2*std::size_t(dim_sep())*dim_upd()*sizeof(scalar_t));
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontGPU<scalar_t,integer_t>::compress_level(LInfo_t& L, double tol) {
+    // a task a front, whose panels' chunks are tasks too (BitcompPanel)
+    BitcompPanel<scalar_t>::for_tasks
+      (L.f.size(), [&](std::size_t i) { L.f[i]->compress_panels(tol); });
+    // the level's host copy, F11, F12, F21 a front in a row, becomes
+    // the F11 blocks alone
+    std::size_t n11 = 0;
+    for (auto F : L.f) n11 += std::size_t(F->dim_sep()) * F->dim_sep();
+    std::unique_ptr<scalar_t[]> f11(new scalar_t[std::max<std::size_t>(n11, 1)]);
+    scalar_t* p = f11.get();
+    for (auto F : L.f) {
+      const std::size_t dsep = F->dim_sep();
+      std::copy(F->F11_.data(), F->F11_.data() + dsep*dsep, p);
+      F->F11_ = DenseMW_t(dsep, dsep, p, dsep);
+      F->F12_ = DenseMW_t();
+      F->F21_ = DenseMW_t();
+      p += dsep*dsep;
+    }
+    L.f[0]->host_factors_ = std::move(f11);
+  }
+
+  template<typename scalar_t,typename integer_t> long long
+  FrontGPU<scalar_t,integer_t>::node_factor_nonzeros() const {
+    if (!cF12_.active() && !cF21_.active())
+      return F_t::node_factor_nonzeros();
+    // F11 and the compressed bytes, as entries
+    const long long dsep = dim_sep(), s = sizeof(scalar_t);
+    return dsep * dsep + (cF12_.memory() + cF21_.memory() + s - 1) / s;
   }
 
   template<typename scalar_t,typename integer_t> scalar_t*
@@ -988,6 +1032,17 @@ namespace strumpack {
       trsm_flops(Side::R, scalar_t(1.), F11_, F21_);
     (void)level_flops;
     STRUMPACK_FULL_RANK_FLOPS(level_flops);
+    // --h2_compress_factors: as compress_level, for this front's own copy
+    if (const double ctol = FrontDense<scalar_t,integer_t>::bitcomp_tol
+        (opts, etree_level); ctol > 0 && dsep && dupd) {
+      compress_panels(ctol);
+      std::unique_ptr<scalar_t[]> f11(new scalar_t[dsep*dsep]);
+      std::copy(F11_.data(), F11_.data() + dsep*dsep, f11.get());
+      F11_ = DenseMW_t(dsep, dsep, f11.get(), dsep);
+      F12_ = DenseMW_t();
+      F21_ = DenseMW_t();
+      host_factors_ = std::move(f11);
+    }
     // if (opts.verbose()) {
     //   auto level_time = tl.elapsed();
     //   std::cout << "#   GPU Factorization complete, took: "
@@ -1285,6 +1340,11 @@ namespace strumpack {
 #endif
         L.set_factor_pointers(L.f[0]->host_factors_.get());
         L.set_pivot_pointers(L.f[0]->pivot_mem_.data());
+        // --h2_compress_factors: F12 and F21 compressed, the level's host
+        // copy cut to the F11 blocks (the device copy, if kept, is not)
+        if (const double ctol = FrontDense<scalar_t,integer_t>::bitcomp_tol
+            (opts, etree_level + l); ctol > 0)
+          compress_level(L, ctol);
 
         std::vector<int> getrf_infos(L.f.size());
         gpu::copy_device_to_host
@@ -1381,7 +1441,9 @@ namespace strumpack {
       DenseMW_t bloc(dim_sep(), b.cols(), b, this->sep_begin_, 0);
       F11_.solve_LU_in_place(bloc, piv_, task_depth);
       if (dim_upd()) {
-        if (b.cols() == 1)
+        if (cF21_.active())
+          cF21_.mult_sub(bloc, bupd);
+        else if (b.cols() == 1)
           gemv(Trans::N, scalar_t(-1.), F21_, bloc,
                scalar_t(1.), bupd, task_depth);
         else
@@ -1396,15 +1458,15 @@ namespace strumpack {
   (DenseM_t& y, DenseM_t& yupd, int etree_level, int task_depth) const {
     if (dim_sep()) {
       DenseMW_t yloc(dim_sep(), y.cols(), y, this->sep_begin_, 0);
-      if (y.cols() == 1) {
-        if (dim_upd())
-          gemv(Trans::N, scalar_t(-1.), F12_, yupd,
-               scalar_t(1.), yloc, task_depth);
-      } else {
-        if (dim_upd())
-          gemm(Trans::N, Trans::N, scalar_t(-1.), F12_, yupd,
-               scalar_t(1.), yloc, task_depth);
-      }
+      if (!dim_upd()) return;
+      if (cF12_.active())
+        cF12_.mult_sub(yupd, yloc);
+      else if (y.cols() == 1)
+        gemv(Trans::N, scalar_t(-1.), F12_, yupd,
+             scalar_t(1.), yloc, task_depth);
+      else
+        gemm(Trans::N, Trans::N, scalar_t(-1.), F12_, yupd,
+             scalar_t(1.), yloc, task_depth);
     }
   }
 
