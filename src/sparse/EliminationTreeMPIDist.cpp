@@ -27,6 +27,7 @@
  *
  */
 #include <stack>
+#include <tuple>
 
 #include "EliminationTreeMPIDist.hpp"
 #include "Redistribute.hpp"
@@ -131,9 +132,9 @@ namespace strumpack {
   EliminationTreeMPIDist<scalar_t,integer_t>::get_sparse_mapped_destination
   (const CSRMPI_t& A, integer_t oi, integer_t oj,
    integer_t i, integer_t j, bool duplicate_fronts) const {
-    auto fi = row_pfront_[i];
+    auto fi = row_pfront(i);
     if (fi < 0) return std::make_tuple(-fi-1, 1, 1);
-    auto fj = row_pfront_[j];
+    auto fj = row_pfront(j);
     if (fj < 0) return std::make_tuple(-fj-1, 1, 1);
     constexpr auto B = DistM_t::default_MB;
     int pfront =
@@ -209,7 +210,7 @@ namespace strumpack {
 #pragma omp parallel for
     for (std::size_t r=0; r<n_loc; r++) {
       std::size_t pr = nd_.perm()[r+lo];
-      auto rf = row_pfront_[pr];
+      auto rf = row_pfront(pr);
       if (rf < 0)
         row_owner_[r] = -rf-1;
       else {
@@ -219,19 +220,45 @@ namespace strumpack {
     }
   }
 
+  /**
+   * The rows' fronts as ranges, with what a vector of one entry a row
+   * would hold: rank p's subtree -p-1 (a later rank over an earlier
+   * one), then each parallel front's separator over those, and 0 for a
+   * row in none of them.
+   */
   template<typename scalar_t,typename integer_t> void
   EliminationTreeMPIDist<scalar_t,integer_t>::find_row_front
   (const CSRMPI_t& A) {
-    row_pfront_.resize(A.size());
-    for (int p=0; p<P_; p++) // local separators
-      for (integer_t r=subtree_ranges_[p].first;
-           r<subtree_ranges_[p].second; r++)
-        row_pfront_[r] = -p-1;
-    for (std::size_t i=0; i<all_pfronts_.size(); i++) {
-      auto& f = all_pfronts_[i];
-      for (integer_t r=f.sep_begin; r<f.sep_end; r++)
-        row_pfront_[r] = i;
-    }
+    // (begin, end, front), in the order they are applied
+    std::vector<std::tuple<integer_t,integer_t,int>> fr;
+    for (int p=0; p<P_; p++)
+      fr.emplace_back(subtree_ranges_[p].first, subtree_ranges_[p].second,
+                      -p-1);
+    for (std::size_t i=0; i<all_pfronts_.size(); i++)
+      fr.emplace_back(all_pfronts_[i].sep_begin, all_pfronts_[i].sep_end,
+                      int(i));
+    // the segments between consecutive range boundaries
+    std::vector<integer_t> b = {0, A.size()};
+    for (auto& t : fr)
+      if (std::get<0>(t) < std::get<1>(t)) {
+        b.push_back(std::get<0>(t));
+        b.push_back(std::get<1>(t));
+      }
+    std::sort(b.begin(), b.end());
+    b.erase(std::unique(b.begin(), b.end()), b.end());
+    b.pop_back(); // A.size() starts no segment
+    std::vector<int> code(b.size(), 0);
+    for (auto& t : fr)
+      for (auto s = std::lower_bound(b.begin(), b.end(), std::get<0>(t));
+           s != b.end() && *s < std::get<1>(t); s++)
+        code[s - b.begin()] = std::get<2>(t);
+    pf_begin_.clear();
+    pf_code_.clear();
+    for (std::size_t s=0; s<b.size(); s++)
+      if (!s || code[s] != code[s-1]) {
+        pf_begin_.push_back(b[s]);
+        pf_code_.push_back(code[s]);
+      }
   }
 
   template<typename scalar_t,typename integer_t> ReturnCode
@@ -263,7 +290,7 @@ namespace strumpack {
         scnts[row_owner_[r]]++;
     else {
       for (integer_t r=0; r<m; r++) {
-        int pf = row_pfront_[nd_.perm()[r+lo]];
+        int pf = row_pfront(nd_.perm()[r+lo]);
         if (pf < 0) scnts[row_owner_[r]] += n;
         else {
           auto& f = all_pfronts_[pf];
@@ -285,7 +312,7 @@ namespace strumpack {
       for (integer_t r=0; r<m; r++) {
         auto destr = row_owner_[r];
         auto permr = nd_.perm()[r+lo];
-        int pf = row_pfront_[permr];
+        int pf = row_pfront(permr);
         if (pf < 0)
           for (integer_t c=0; c<n; c++)
             sbuf[pp[destr]++] = {permr, c, x(r,c)};

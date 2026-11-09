@@ -30,6 +30,7 @@
 #define ELIMINATION_TREE_MPI_DIST_HPP
 
 #include <cstddef>
+#include <algorithm>
 
 #include "EliminationTreeMPI.hpp"
 #include "PropMapSparseMatrix.hpp"
@@ -98,11 +99,20 @@ namespace strumpack {
     void find_row_owner(const CSRMPI_t& A);
 
     /**
-     * vector of size A.size(), storing for each row, to which front
-     * it belongs.
+     * For each row of the reordered matrix, the parallel front it
+     * belongs to (its index in all_pfronts_), or -p-1 for a row of
+     * rank p's subtree.  The rows come in about 2P ranges, so they are
+     * kept as ranges, not as one entry per row on every rank: range s
+     * starts at pf_begin_[s] (the first at 0) and has front
+     * pf_code_[s].
      */
-    std::vector<int> row_pfront_;
+    std::vector<integer_t> pf_begin_;
+    std::vector<int> pf_code_;
     void find_row_front(const CSRMPI_t& A);
+    int row_pfront(integer_t r) const {
+      return pf_code_[std::upper_bound(pf_begin_.begin(), pf_begin_.end(), r)
+                      - pf_begin_.begin() - 1];
+    }
 
     struct ParallelFront {
       ParallelFront() {}
