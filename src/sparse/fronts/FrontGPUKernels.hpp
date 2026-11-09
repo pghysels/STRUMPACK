@@ -134,6 +134,22 @@ namespace strumpack {
                 const std::vector<int>& k, const std::vector<int>& i,
                 const std::vector<int>& q, const std::vector<T>& v,
                 cudaStream_t stream);
+    /**
+     * chunk_absmax: out[i] = the largest |entry| of the n[i] reals at
+     * p[i], for every item (device arrays), on stream: the step of the
+     * dense fronts' Bitcomp compression is set from them.
+     */
+    struct AbsMaxItem { const void* p; std::size_t n; };
+    template<typename real_t> void
+    chunk_absmax(const AbsMaxItem* items, int nitems, real_t* out,
+                 cudaStream_t stream);
+    /**
+     * copy_spans: the bytes of every span from src to dst (device
+     * arrays; 4-byte aligned, multiples of 4), on stream: compressed
+     * chunks packed, F11 blocks gathered.
+     */
+    struct CopySpan { const char* src; char* dst; std::size_t bytes; };
+    void copy_spans(const CopySpan* spans, int nspans, cudaStream_t stream);
 #endif
 
   } // end namespace gpu

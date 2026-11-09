@@ -159,7 +159,22 @@ namespace strumpack {
     // holds F11 alone (of the whole level, on the level's first front)
     BitcompPanel<scalar_t> cF12_, cF21_;
     void compress_panels(double tol);
+    // with the host codec, then host_F11_only
     static void compress_level(LInfo_t& L, double tol);
+    // the level's host copy, F11, F12, F21 a front in a row, cut to the
+    // F11 blocks once the panels are compressed
+    static void host_F11_only(LInfo_t& L);
+#if defined(STRUMPACK_USE_CUDA) && defined(STRUMPACK_USE_BITCOMP)
+    // compress_level on the device: the level's panels, at dlev as the host
+    // copy lays them out, by Bitcomp's batched codec, only the compressed
+    // bytes copied back (into cF12_ and cF21_); with keep (the device
+    // solve's) also kept there, with F11 and the pivots (dpiv), one store
+    // a group of the level.  False, with no store added, when it cannot
+    // (device memory): the caller then drops keep or uses compress_level.
+    static bool compress_level_device
+    (LInfo_t& L, double tol, const scalar_t* dlev, const int* dpiv,
+     std::vector<gpu::DeviceMemory<char>>* keep, gpu::Stream& stream);
+#endif
     long long node_factor_nonzeros() const override;
     // (the CB: on the host, or left on the device for an H2 parent and
     // brought to the host when another reader asks, CB_to_host)
@@ -184,6 +199,14 @@ namespace strumpack {
     gpu::DeviceMemory<char> dev_factors_;
     scalar_t* dfac_ = nullptr;   // this front's F11, F12, F21, in a row
     int* dpiv_ = nullptr;
+    // --h2_compress_factors: the subtree's factors kept compressed instead
+    // (compress_level_device), the levels' stores on the subtree root;
+    // dfac_ is then F11 alone, and the panels are this front's chunks in
+    // them, laid out as cF12_ and cF21_ are
+    std::vector<gpu::DeviceMemory<char>> dev_levels_;
+    const char *dF12c_ = nullptr, *dF21c_ = nullptr;
+    bool device_kept() const
+    { return dev_factors_.size() || !dev_levels_.empty(); }
     // the batches of the subtree's solve, made at its first solve
     struct DeviceSolve;
     mutable std::unique_ptr<DeviceSolve> dsolve_;

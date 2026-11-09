@@ -27,6 +27,7 @@
  *
  */
 #include <complex>
+#include <cstdint>
 #include <iostream>
 #include <thrust/complex.h>
 
@@ -715,6 +716,52 @@ namespace strumpack {
       atomic_add_to(dst[k[e]] + i[e] + std::size_t(q[e])*ld[k[e]], v[e]);
     }
 
+    template<typename real_t> __global__ void
+    chunk_absmax_kernel(const AbsMaxItem* items, int nitems, real_t* out) {
+      __shared__ real_t s[256];
+      for (int i=blockIdx.x; i<nitems; i+=gridDim.x) {
+        const real_t* p = static_cast<const real_t*>(items[i].p);
+        const std::size_t n = items[i].n;
+        real_t v = 0;
+        for (std::size_t k=threadIdx.x; k<n; k+=blockDim.x) {
+          const real_t a = p[k] < real_t(0) ? -p[k] : p[k];
+          v = a > v ? a : v;
+        }
+        s[threadIdx.x] = v;
+        __syncthreads();
+        for (int w=blockDim.x/2; w>0; w/=2) {
+          if (threadIdx.x < w && s[threadIdx.x+w] > s[threadIdx.x])
+            s[threadIdx.x] = s[threadIdx.x+w];
+          __syncthreads();
+        }
+        if (threadIdx.x == 0) out[i] = s[0];
+        __syncthreads();
+      }
+    }
+    template<typename real_t> void
+    chunk_absmax(const AbsMaxItem* items, int nitems, real_t* out,
+                 cudaStream_t stream) {
+      if (nitems <= 0) return;
+      chunk_absmax_kernel<real_t><<<std::min(nitems, 65535), 256, 0, stream>>>
+        (items, nitems, out);
+      gpu_check(cudaPeekAtLastError());
+    }
+
+    __global__ void copy_spans_kernel(const CopySpan* spans, int nspans) {
+      for (int i=blockIdx.x; i<nspans; i+=gridDim.x) {
+        const auto src = reinterpret_cast<const std::uint32_t*>(spans[i].src);
+        const auto dst = reinterpret_cast<std::uint32_t*>(spans[i].dst);
+        const std::size_t w = spans[i].bytes / 4;
+        for (std::size_t k=threadIdx.x; k<w; k+=blockDim.x) dst[k] = src[k];
+      }
+    }
+    void copy_spans(const CopySpan* spans, int nspans, cudaStream_t stream) {
+      if (nspans <= 0) return;
+      copy_spans_kernel<<<std::min(nspans, 65535), 256, 0, stream>>>
+        (spans, nspans);
+      gpu_check(cudaPeekAtLastError());
+    }
+
     template<typename T> void
     add_entries(const std::vector<void*>& dst,
                 const std::vector<std::int64_t>& ld,
@@ -750,6 +797,8 @@ namespace strumpack {
     template void cb_sketch(const double*, std::size_t, bool, const CBSketchItem*, const CBSketchTask*, int, double*, cudaStream_t);
     template void cb_sketch(const std::complex<float>*, std::size_t, bool, const CBSketchItem*, const CBSketchTask*, int, std::complex<float>*, cudaStream_t);
     template void cb_sketch(const std::complex<double>*, std::size_t, bool, const CBSketchItem*, const CBSketchTask*, int, std::complex<double>*, cudaStream_t);
+    template void chunk_absmax(const AbsMaxItem*, int, float*, cudaStream_t);
+    template void chunk_absmax(const AbsMaxItem*, int, double*, cudaStream_t);
     template void cb_gather(const float*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, float*, cudaStream_t);
     template void cb_gather(const double*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, double*, cudaStream_t);
     template void cb_gather(const std::complex<float>*, std::size_t, const CBGatherItem*, const CBGatherTask*, int, std::complex<float>*, cudaStream_t);

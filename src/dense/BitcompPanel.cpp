@@ -44,13 +44,17 @@ namespace strumpack {
 
   namespace {
 
-    // About this many bytes a chunk: large enough that the chunk headers
-    // and the per-chunk quantization cost little ratio (as for the H2
-    // factors' X_NR), small enough to stay in a core's cache between its
-    // decompression and its product.
-    constexpr std::size_t kChunkBytes = 512 * 1024;
-    // a chunk's compressed bytes start at a multiple of this
-    constexpr std::size_t kChunkAlign = 16;
+    // About this many bytes a chunk.  The device decompresses a batch in
+    // parallel across its chunks, and a level of the device solve holds
+    // only tens to hundreds of 512 KB ones: 0.17 s an application of
+    // Poisson 200^3 on 4 ranks went to decompression, ~86 GB/s, where
+    // ButterflyPACK measured 548 GB/s at 891 chunks and 641 at 3503
+    // (0.125 MB), the ratio 19.00 -> 18.90 (its X_NR, GPU_CA_PLAN.md).
+    constexpr std::size_t kChunkBytes = 128 * 1024;
+    // The host product decompresses runs of consecutive chunks of up to
+    // this many bytes before each multiply, so that its BLAS calls stay
+    // as wide as with 512 KB chunks.
+    constexpr std::size_t kRunBytes = 512 * 1024;
 
     // Bitcomp quantizes the real type: a complex block is its real and
     // imaginary parts, interleaved.
@@ -128,6 +132,21 @@ namespace strumpack {
 #endif
   }
 
+  template<typename scalar_t> std::size_t
+  BitcompPanel<scalar_t>::chunk_columns(std::size_t rows) {
+    return rows ? std::max<std::size_t>
+      (1, kChunkBytes / (rows * sizeof(scalar_t))) : 1;
+  }
+
+  template<typename scalar_t>
+  BitcompPanel<scalar_t>::BitcompPanel
+  (std::size_t rows, std::size_t cols, std::vector<std::size_t>&& off,
+   std::vector<char>&& data)
+    : active_(true), rows_(rows), cols_(cols), ccols_(chunk_columns(rows)),
+      off_(std::move(off)), data_(std::move(data)) {
+    STRUMPACK_ADD_MEMORY(memory());
+  }
+
   template<typename scalar_t> bool BitcompPanel<scalar_t>::available() {
 #if defined(STRUMPACK_USE_BITCOMP)
     return true;
@@ -145,8 +164,7 @@ namespace strumpack {
     rows_ = A.rows();
     cols_ = A.cols();
     active_ = true;
-    ccols_ = rows_ ? std::max<std::size_t>
-      (1, kChunkBytes / (rows_ * sizeof(scalar_t))) : 1;
+    ccols_ = chunk_columns(rows_);
     const std::size_t nchunks = cols_ ? (cols_ + ccols_ - 1) / ccols_ : 0;
     off_.assign(nchunks+1, 0);
     if (!rows_ || !cols_) {
@@ -192,7 +210,7 @@ namespace strumpack {
     std::size_t total = 0;
     for (std::size_t c=0; c<nchunks; c++) {
       off_[c] = total;
-      total += (parts[c].size() + kChunkAlign - 1) / kChunkAlign * kChunkAlign;
+      total += (parts[c].size() + chunk_align() - 1) / chunk_align() * chunk_align();
     }
     off_[nchunks] = total;
     data_.resize(total);
@@ -243,13 +261,18 @@ namespace strumpack {
     using real_t = typename Parts<scalar_t>::real_t;
     if (!rows_ || !cols_) return;
     const std::size_t nrhs = x.cols(), nchunks = off_.size() - 1;
-    // c's columns times x's rows into z (ld ldz): z += A(:, c) x(c, :)
-    auto chunk = [&](std::size_t c, scalar_t* z, std::size_t ldz) {
-      const std::size_t j0 = c * ccols_, nc = std::min(ccols_, cols_ - j0),
-        bytes = nc * rows_ * sizeof(scalar_t);
-      auto& a = scratch<scalar_t>(ccols_ * rows_);
-      check(bitcompHostUncompress(plan<real_t>(bytes), data_.data() + off_[c],
-                                  a.data()), "uncompress");
+    // chunks c0 to c1 (consecutive) decompressed in a row, then their
+    // columns times x's rows into z (ld ldz): z += A(:, cols) x(cols, :)
+    auto run = [&](std::size_t c0, std::size_t c1, scalar_t* z, std::size_t ldz) {
+      const std::size_t j0 = c0 * ccols_, j1 = std::min(cols_, c1 * ccols_),
+        nc = j1 - j0;
+      auto& a = scratch<scalar_t>(nc * rows_);
+      for (std::size_t c=c0; c<c1; c++) {
+        const std::size_t cj0 = c * ccols_, cnc = std::min(ccols_, cols_ - cj0);
+        check(bitcompHostUncompress(plan<real_t>(cnc * rows_ * sizeof(scalar_t)),
+                                    data_.data() + off_[c],
+                                    a.data() + (cj0 - j0) * rows_), "uncompress");
+      }
       if (nrhs == 1)
         blas::gemv('N', rows_, nc, scalar_t(1.), a.data(), rows_,
                    x.ptr(j0, 0), 1, scalar_t(1.), z, 1);
@@ -257,21 +280,25 @@ namespace strumpack {
         blas::gemm('N', 'N', rows_, nrhs, nc, scalar_t(1.), a.data(), rows_,
                    x.ptr(j0, 0), x.ld(), scalar_t(1.), z, ldz);
     };
+    const std::size_t per_run = std::max<std::size_t>
+      (1, kRunBytes / std::max<std::size_t>(1, ccols_ * rows_ * sizeof(scalar_t)));
     // groups of chunks as tasks, each into its own accumulator (the
     // decompression is the cost, about 2.4 GB/s a thread: one thread a
     // front was 2x slower than the uncompressed solve, the groups 25%
     // faster, Poisson 200^3 on 4 ranks), then y -= their sum
     std::size_t groups = 1;
 #if defined(_OPENMP) && defined(STRUMPACK_USE_OPENMP_TASKLOOP)
-    if (nchunks >= 4)
+    const std::size_t nruns = (nchunks + per_run - 1) / per_run;
+    if (nruns >= 4)
       groups = std::min<std::size_t>
-        (nchunks / 2, std::max(1, omp_in_parallel() ? omp_get_num_threads()
-                               : omp_get_max_threads()));
+        (nruns / 2, std::max(1, omp_in_parallel() ? omp_get_num_threads()
+                             : omp_get_max_threads()));
 #endif
     std::vector<scalar_t> acc(groups * rows_ * nrhs, scalar_t(0.));
     for_tasks(groups, [&](std::size_t g) {
-      for (std::size_t c=g*nchunks/groups; c<(g+1)*nchunks/groups; c++)
-        chunk(c, acc.data() + g * rows_ * nrhs, rows_);
+      const std::size_t c1 = (g+1)*nchunks/groups;
+      for (std::size_t c=g*nchunks/groups; c<c1; c+=per_run)
+        run(c, std::min(c1, c+per_run), acc.data() + g * rows_ * nrhs, rows_);
     });
     for (std::size_t g=0; g<groups; g++)
       for (std::size_t j=0; j<nrhs; j++) {

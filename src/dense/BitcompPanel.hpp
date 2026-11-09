@@ -39,13 +39,14 @@ namespace strumpack {
    * compression (--h2_compress_factors 1 or 2, a build with
    * STRUMPACK_USE_BITCOMP).
    *
-   * The block is cut into chunks of whole columns, about 512 KB each,
+   * The block is cut into chunks of whole columns, about 128 KB each
+   * (the device decompresses a batch in parallel across its chunks),
    * every one quantized so that no entry moves by more than tol times the
    * block's largest entry.  The only use is the triangular solve's
-   * y -= A x, which decompresses one chunk at a time into a small scratch
-   * and multiplies it there, so the block is never decompressed whole and
-   * each chunk is read from memory compressed (the dense factors compress
-   * 13-24x at tol 2e-4, Poisson 200^3).
+   * y -= A x, which decompresses a run of chunks at a time (up to 512 KB)
+   * into a small scratch and multiplies it there, so the block is never
+   * decompressed whole and each chunk is read from memory compressed (the
+   * dense factors compress 13-24x at tol 2e-4, Poisson 200^3).
    */
   template<typename scalar_t> class BitcompPanel {
   public:
@@ -56,6 +57,14 @@ namespace strumpack {
      * Throws when the build has no Bitcomp.
      */
     BitcompPanel(const DenseMatrix<scalar_t>& A, double tol);
+    /**
+     * A block whose chunks were compressed elsewhere (on the device, by
+     * Bitcomp's batched codec, which writes what the host codec reads):
+     * chunk c of chunk_columns(rows) columns at data[off[c], off[c+1]),
+     * each starting at a multiple of chunk_align().
+     */
+    BitcompPanel(std::size_t rows, std::size_t cols,
+                 std::vector<std::size_t>&& off, std::vector<char>&& data);
     ~BitcompPanel();
     BitcompPanel(const BitcompPanel&) = delete;
     BitcompPanel& operator=(const BitcompPanel&) = delete;
@@ -77,6 +86,14 @@ namespace strumpack {
 
     /** Whether the build has Bitcomp. */
     static bool available();
+
+    /** The columns a chunk of a block with this many rows holds. */
+    static std::size_t chunk_columns(std::size_t rows);
+    /** A chunk's compressed bytes start at a multiple of this. */
+    static constexpr std::size_t chunk_align() { return 16; }
+    std::size_t chunks() const { return off_.empty() ? 0 : off_.size() - 1; }
+    /** Where chunk c's compressed bytes start, from the block's first. */
+    std::size_t chunk_offset(std::size_t c) const { return off_[c]; }
 
     /**
      * f(0), ..., f(n-1) as OpenMP tasks: of the current team when called
