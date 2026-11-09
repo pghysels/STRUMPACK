@@ -399,7 +399,8 @@ namespace strumpack {
        * Lossy compression (nvCOMP Bitcomp) under --sp_compression h2: 0
        * off (the default), 1 the H2 fronts' factors and the dense
        * fronts', 2 the dense fronts' only.  The dense fronts (those below
-       * the compression thresholds, on the CPU or the GPU) keep their
+       * the compression thresholds, on the CPU, on the GPU, or
+       * distributed, each rank its blocks) keep their
        * off-diagonal factors F12 and F21 compressed, each entry within
        * 0.2 of the front's H2 tolerance (rel_tol / (etree_level + 1))
        * times the block's largest entry; the LU of F11 and its pivots

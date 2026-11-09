@@ -27,8 +27,11 @@
  *
  */
 #include <fstream>
+#include <cassert>
+#include <stdexcept>
 
 #include "FrontDenseMPI.hpp"
+#include "FrontDense.hpp"
 #include "FrontBLRMPI.hpp"
 #include "ExtendAdd.hpp"
 #include "BLR/BLRExtendAdd.hpp"
@@ -89,6 +92,13 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> long long
   FrontDenseMPI<scalar_t,integer_t>::node_factor_nonzeros() const {
+    if (bitcomp_) {
+      // F11 (on the root, as FrontMPI counts it) and every rank's
+      // compressed bytes, as entries
+      const long long dsep = this->dim_sep(), s = sizeof(scalar_t);
+      return (Comm().is_root() ? dsep * dsep : 0) +
+        (cF12_.memory() + cF21_.memory() + s - 1) / s;
+    }
 #if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
     if (compressed_)
       return (F11c_.compressed_size() + F12c_.compressed_size() +
@@ -267,7 +277,87 @@ namespace strumpack {
 #if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
     compress(opts);
 #endif
+    compress_bitcomp(opts, etree_level);
     return err_code;
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontDenseMPI<scalar_t,integer_t>::compress_bitcomp
+  (const SPOptions<scalar_t>& opts, int etree_level) {
+#if defined(STRUMPACK_USE_SLATE_SCALAPACK)
+    (void)opts; (void)etree_level;  // (the solve's products are SLATE's)
+#else
+    const double tol = FrontDense<scalar_t,integer_t>::bitcomp_tol
+      (opts, etree_level);
+    if (tol <= 0 || !this->dim_sep() || !this->dim_upd() ||
+        !grid()->active())
+      return;
+    // each rank's blocks, each within tol of its own largest entry (no
+    // looser than of the whole panel's)
+    if (F12_.lrows() && F12_.lcols())
+      cF12_ = BitcompPanel<scalar_t>(F12_.dense_wrapper(), tol);
+    if (F21_.lrows() && F21_.lcols())
+      cF21_ = BitcompPanel<scalar_t>(F21_.dense_wrapper(), tol);
+    F12_.clear();
+    F21_.clear();
+    bitcomp_ = true;
+#endif
+  }
+
+  namespace {
+    // a sum over the scope of the BLACS grid ctxt ('A' all, 'R' this
+    // process row), left on all of it (complex as pairs of reals)
+    template<typename scalar_t> void
+    grid_sum(int ctxt, char scope, DenseMatrix<scalar_t>& a) {
+      using real_t = typename RealType<scalar_t>::value_type;
+      constexpr int per = sizeof(scalar_t) / sizeof(real_t);
+      if (!a.rows() || !a.cols()) return;
+      scalapack::gsum2d(ctxt, scope, ' ', a.rows()*per, a.cols(),
+                        reinterpret_cast<real_t*>(a.data()), a.ld()*per,
+                        -1, -1);
+    }
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontDenseMPI<scalar_t,integer_t>::mult_sub_bitcomp
+  (const BitcompPanel<scalar_t>& cA, int m, int n,
+   const DistM_t& x, DistM_t& y) const {
+    if (!x.fixed() || !y.fixed())
+      throw std::logic_error
+        ("FrontDenseMPI: a compressed product needs the default blocks");
+    const auto g = grid();
+    const int k = x.cols(), MB = DistM_t::default_MB, NB = DistM_t::default_NB,
+      pr = g->prow(), pc = g->pcol(), npr = g->nprows(), npc = g->npcols();
+    // x on every process: its entries where they are, zeros elsewhere,
+    // summed (the fronts kept dense are small)
+    DenseM_t xg(n, k);
+    xg.zero();
+    for (int c=0; c<x.lcols(); c++) {
+      const int gc = x.coll2g(c);
+      for (int r=0; r<x.lrows(); r++)
+        xg(x.rowl2g(r), gc) = x(r, c);
+    }
+    grid_sum(g->ctxt(), 'A', xg);
+    // this rank's block times x's rows of its columns, summed over the
+    // process row, whose rows are y's rows here
+    const int lr = scalapack::numroc(m, MB, pr, 0, npr),
+      lc = scalapack::numroc(n, NB, pc, 0, npc);
+    DenseM_t s(lr, k);
+    s.zero();
+    if (lr && lc && cA.active()) {
+      DenseM_t xJ(lc, k);
+      for (int c=0; c<k; c++)
+        for (int j=0; j<lc; j++)
+          xJ(j, c) = xg(indxl2g(j+1, NB, pc, 0, npc) - 1, c);
+      cA.mult_sub(xJ, s);  // s = -A x
+    }
+    grid_sum(g->ctxt(), 'R', s);
+    assert(y.lrows() == 0 || y.lrows() == lr);
+    for (int c=0; c<y.lcols(); c++) {
+      const int gc = y.coll2g(c);
+      for (int r=0; r<y.lrows(); r++)
+        y(r, c) += s(r, gc);
+    }
   }
 
 #if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
@@ -336,13 +426,16 @@ namespace strumpack {
 #else
     if (this->dim_sep()) {
       b.laswp(piv, true);
-      if (b.cols() == 1) {
+      if (b.cols() == 1)
         trsv(UpLo::L, Trans::N, Diag::U, F11, b);
-        if (this->dim_upd())
-          gemv(Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
-      } else {
+      else
         trsm(Side::L, UpLo::L, Trans::N, Diag::U, scalar_t(1.), F11, b);
-        if (this->dim_upd())
+      if (this->dim_upd()) {
+        if (bitcomp_)
+          mult_sub_bitcomp(cF21_, this->dim_upd(), this->dim_sep(), b, bupd);
+        else if (b.cols() == 1)
+          gemv(Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
+        else
           gemm(Trans::N, Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
       }
     }
@@ -403,15 +496,18 @@ namespace strumpack {
 #else
     if (this->dim_sep()) {
       TIMER_TIME(TaskType::SOLVE_UPPER, 0, t_s);
-      if (y.cols() == 1) {
-        if (this->dim_upd())
+      if (this->dim_upd()) {
+        if (bitcomp_)
+          mult_sub_bitcomp(cF12_, this->dim_sep(), this->dim_upd(), yupd, y);
+        else if (y.cols() == 1)
           gemv(Trans::N, scalar_t(-1.), F12, yupd, scalar_t(1.), y);
-        trsv(UpLo::U, Trans::N, Diag::N, F11, y);
-      } else {
-        if (this->dim_upd())
+        else
           gemm(Trans::N, Trans::N, scalar_t(-1.), F12, yupd, scalar_t(1.), y);
-        trsm(Side::L, UpLo::U, Trans::N, Diag::N, scalar_t(1.), F11, y);
       }
+      if (y.cols() == 1)
+        trsv(UpLo::U, Trans::N, Diag::N, F11, y);
+      else
+        trsm(Side::L, UpLo::U, Trans::N, Diag::N, scalar_t(1.), F11, y);
     }
 #endif
   }
@@ -514,6 +610,9 @@ namespace strumpack {
     F12_ = DistM_t();
     F21_ = DistM_t();
     F22_ = DistM_t();
+    cF12_ = BitcompPanel<scalar_t>();
+    cF21_ = BitcompPanel<scalar_t>();
+    bitcomp_ = false;
     piv = std::vector<int>();
   }
 

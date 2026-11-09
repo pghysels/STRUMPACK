@@ -492,9 +492,9 @@ if(TPL_ENABLE_ZFP)
 endif()
 
 # nvCOMP's Bitcomp: lossy compression of the dense fronts' factors under
-# --sp_compression h2 (--h2_compress_factors 1 or 2), with its host codec
-# (the CPU fronts' factors and the GPU fronts' host copies; see
-# src/dense/BitcompPanel.hpp).  TPL_BITCOMP_PREFIX is the nvCOMP install
+# --sp_compression h2 (--h2_compress_factors 1 or 2): the GPU fronts' with
+# its batched device codec, the CPU and distributed fronts' with its host
+# codec (see src/dense/BitcompPanel.hpp).  TPL_BITCOMP_PREFIX is the nvCOMP install
 # (the directory with lib/cmake/nvcomp).
 if(TPL_ENABLE_BITCOMP)
   list(APPEND CMAKE_PREFIX_PATH ${TPL_BITCOMP_PREFIX}
