@@ -104,6 +104,39 @@ namespace strumpack {
       char* data_ = nullptr;
     };
 
+    // n entries from the device to new host memory through the two pinned
+    // halves of m entries each, the threads copying a piece out while the
+    // next comes over (a synchronous copy into a new block faults its
+    // pages in on one thread); without halves (m = 0), directly
+    template<typename T> void staged_to_host
+    (T* dst, const T* src, std::size_t n, T* pinned, std::size_t m,
+     gpu::Stream& s) {
+      if (!n) return;
+      if (!m) {
+        s.synchronize();
+        gpu::copy_device_to_host(dst, src, n);
+        return;
+      }
+      const std::size_t pieces = (n + m - 1) / m;
+      T* pin[2] = {pinned, pinned + m};
+      gpu::Event got[2];
+      auto start = [&](std::size_t k) {
+        const std::size_t at = k * m;
+        gpu::copy_device_to_host_async<T>
+          (pin[k % 2], src + at, std::min(m, n - at), s);
+        got[k % 2].record(s);
+      };
+      start(0);
+      for (std::size_t k=0; k<pieces; k++) {
+        if (k+1 < pieces) start(k+1);
+        got[k % 2].synchronize();
+        const std::size_t at = k * m, mk = std::min(m, n - at);
+        const T* p = pin[k % 2];
+#pragma omp parallel for schedule(static)
+        for (std::size_t i=0; i<mk; i++) dst[at+i] = p[i];
+      }
+    }
+
 #if defined(STRUMPACK_USE_CUDA)
     // The reads of a CB left on the device (an H2 parent's entries and
     // sketches): their own stream, never destroyed (as the pinned cache),
@@ -466,12 +499,21 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> bool
   FrontGPU<scalar_t,integer_t>::compress_level_device
   (LInfo_t& L, double tol, const scalar_t* dlev, const int* dpiv,
-   std::vector<gpu::DeviceMemory<char>>* keep, gpu::Stream& gs) {
+   std::vector<gpu::DeviceMemory<char>>* keep, gpu::Stream& gs,
+   scalar_t* pinned, std::size_t max_pinned) {
     using real_t = typename RealType<scalar_t>::value_type;
     using BP = BitcompPanel<scalar_t>;
     constexpr std::size_t per = sizeof(scalar_t) / sizeof(real_t);
     cudaStream_t stream = gpu::get_cuda_stream(gs);
-    const scalar_t* hbase = L.f[0]->host_factors_.get();
+    // each front's F11 in the level's layout (LevelInfo::set_factor_pointers)
+    std::vector<std::size_t> o11(L.f.size());
+    std::size_t n11 = 0;
+    for (std::size_t i=0, o=0; i<L.f.size(); i++) {
+      const std::size_t ds = L.f[i]->dim_sep(), du = L.f[i]->dim_upd();
+      o11[i] = o;
+      o += ds*(ds + 2*du);
+      n11 += ds*ds;
+    }
     // the panels, F12 then F21 of every front with both, and their
     // chunks, as BitcompPanel cuts them
     struct Panel {
@@ -480,10 +522,11 @@ namespace strumpack {
     std::vector<Panel> P;
     std::vector<gpu::AbsMaxItem> items;
     std::vector<std::size_t> cbytes;
-    for (auto F : L.f) {
+    for (std::size_t i=0; i<L.f.size(); i++) {
+      auto F = L.f[i];
       const std::size_t ds = F->dim_sep(), du = F->dim_upd();
       if (!ds || !du) continue;
-      const std::size_t o = F->F11_.data() - hbase + ds*ds;
+      const std::size_t o = o11[i] + ds*ds;
       for (int k=0; k<2; k++) {
         Panel p{F, k == 1, k ? du : ds, k ? ds : du, o + (k ? ds*du : 0),
                 items.size(), 0};
@@ -618,41 +661,60 @@ namespace strumpack {
           p0 = p1;
         }
       }
+      // F11, cut to its blocks from where the level was factored, to the
+      // host; with keep kept there too, with the pivots
+      const std::size_t b11 = gpu::round_up(std::max<std::size_t>(n11, 1)*sizeof(scalar_t)),
+        bpiv = keep ? gpu::round_up(std::max<std::size_t>(L.piv_size, 1)*sizeof(int)) : 0;
+      gpu::DeviceMemory<char> st;
+      std::unique_ptr<StreamBuf> tmp11;
+      char* g11 = nullptr;
+      if (keep) { st = gpu::DeviceMemory<char>(b11 + bpiv); g11 = st; }
+      else { tmp11.reset(new StreamBuf(b11, stream)); g11 = tmp11->p; }
+      auto d11 = reinterpret_cast<scalar_t*>(g11);
+      {
+        std::vector<gpu::CopySpan> sp;
+        for (std::size_t i=0, at=0; i<L.f.size(); i++) {
+          const std::size_t ds = L.f[i]->dim_sep();
+          if (!ds) continue;
+          sp.push_back({reinterpret_cast<const char*>(dlev + o11[i]),
+                        reinterpret_cast<char*>(d11 + at), ds*ds*sizeof(scalar_t)});
+          at += ds*ds;
+        }
+        if (!sp.empty()) {
+          StreamBuf dsp(sp.size()*sizeof(gpu::CopySpan), stream);
+          gpu_check(cudaMemcpyAsync(dsp.p, sp.data(), sp.size()*sizeof(gpu::CopySpan),
+                                    cudaMemcpyHostToDevice, stream));
+          gpu::copy_spans(reinterpret_cast<gpu::CopySpan*>(dsp.p), int(sp.size()), stream);
+        }
+      }
+      std::unique_ptr<scalar_t[]> f11(new scalar_t[std::max<std::size_t>(n11, 1)]);
+      staged_to_host(f11.get(), d11, n11, pinned, max_pinned, gs);
 #if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
       if (keep) {
-        // F11 and the pivots, from where the level was factored
-        std::size_t n11 = 0;
-        for (auto F : L.f) n11 += std::size_t(F->dim_sep()) * F->dim_sep();
-        const std::size_t b11 = gpu::round_up(std::max<std::size_t>(n11, 1)*sizeof(scalar_t)),
-          bpiv = gpu::round_up(std::max<std::size_t>(L.piv_size, 1)*sizeof(int));
-        gpu::DeviceMemory<char> st(b11 + bpiv);
-        auto d11 = st.template as<scalar_t>();
-        auto dp = reinterpret_cast<int*>(static_cast<char*>(st) + b11);
-        std::vector<gpu::CopySpan> sp;
-        for (auto F : L.f) {
-          const std::size_t ds = F->dim_sep();
-          if (!ds) continue;
-          sp.push_back({reinterpret_cast<const char*>(dlev + (F->F11_.data() - hbase)),
-                        reinterpret_cast<char*>(d11), ds*ds*sizeof(scalar_t)});
-          d11 += ds*ds;
-        }
-        StreamBuf dsp(sp.size()*sizeof(gpu::CopySpan), stream);
-        gpu_check(cudaMemcpyAsync(dsp.p, sp.data(), sp.size()*sizeof(gpu::CopySpan),
-                                  cudaMemcpyHostToDevice, stream));
-        gpu::copy_spans(reinterpret_cast<gpu::CopySpan*>(dsp.p), int(sp.size()), stream);
+        auto dp = reinterpret_cast<int*>(g11 + b11);
         if (L.piv_size)
           gpu_check(cudaMemcpyAsync(dp, dpiv, L.piv_size*sizeof(int),
                                     cudaMemcpyDeviceToDevice, stream));
         gpu_check(cudaStreamSynchronize(stream));
-        d11 = st.template as<scalar_t>();
-        for (auto F : L.f) {
-          F->dfac_ = d11;
+        for (std::size_t i=0, at=0; i<L.f.size(); i++) {
+          auto F = L.f[i];
+          F->dfac_ = d11 + at;
           F->dpiv_ = dp + (F->piv_ - L.f[0]->piv_);
-          d11 += std::size_t(F->dim_sep()) * F->dim_sep();
+          at += std::size_t(F->dim_sep()) * F->dim_sep();
         }
         stores.push_back(std::move(st));
       }
 #endif
+      // the host copy is F11 alone (host_F11_only's layout)
+      scalar_t* p = f11.get();
+      for (auto F : L.f) {
+        const std::size_t ds = F->dim_sep();
+        F->F11_ = DenseMW_t(ds, ds, p, ds);
+        F->F12_ = DenseMW_t();
+        F->F21_ = DenseMW_t();
+        p += ds*ds;
+      }
+      L.f[0]->host_factors_ = std::move(f11);
     } catch (const std::exception&) {
       (void)cudaStreamSynchronize(stream);
       return false;
@@ -1522,6 +1584,7 @@ namespace strumpack {
       // tl.start();
       auto& L = ldata[l];
       // if (opts.verbose()) L.print_info(l, lvls);
+      long long level_flops = 0, small_flops = 0;
       try {
         char *work_mem = nullptr, *dea_mem = nullptr;
         scalar_t* dev_factors = nullptr;
@@ -1585,18 +1648,30 @@ namespace strumpack {
           }
         }
 
+        // --h2_compress_factors: F12 and F21 compressed on the device,
+        // where only F11 and the compressed bytes leave it
+        // (compress_level_device); the level comes to the host whole only
+        // when that cannot run
+        const double ctol = FrontDense<scalar_t,integer_t>::bitcomp_tol
+          (opts, etree_level + l);
+        bool on_device = false;
+#if defined(STRUMPACK_USE_CUDA) && defined(STRUMPACK_USE_BITCOMP)
+        on_device = ctol > 0;
+#endif
         e_small.wait(copy_stream);
-        gpu::copy_device_to_host_async<scalar_t>
-          (pinned, dev_factors, L.factors_small, copy_stream);
-
         STRUMPACK_ADD_MEMORY(L.factor_bytes);
-        L.f[0]->host_factors_.reset(new scalar_t[L.factor_size]);
-        scalar_t* host_factors = L.f[0]->host_factors_.get();
-        copy_stream.synchronize();
+        scalar_t* host_factors = nullptr;
+        if (!on_device) {
+          gpu::copy_device_to_host_async<scalar_t>
+            (pinned, dev_factors, L.factors_small, copy_stream);
+          L.f[0]->host_factors_.reset(new scalar_t[L.factor_size]);
+          host_factors = L.f[0]->host_factors_.get();
+          copy_stream.synchronize();
 #pragma omp parallel for
-        for (std::size_t i=0; i<L.factors_small; i++)
-          host_factors[i] = pinned[i];
-        host_factors += L.factors_small;
+          for (std::size_t i=0; i<L.factors_small; i++)
+            host_factors[i] = pinned[i];
+          host_factors += L.factors_small;
+        }
 
         if (!chunks.empty()) {
           scalar_t* pin[2] = {pinned, pinned + max_pinned};
@@ -1607,7 +1682,7 @@ namespace strumpack {
 #pragma omp parallel
 #pragma omp single
             {
-              if (c) {
+              if (c && !on_device) {
 #pragma omp task
                 {
                   gpu::activate();
@@ -1646,17 +1721,21 @@ namespace strumpack {
                 }
                 events[c].record(streams[s]);
                 events[c].wait(copy_stream);
-                auto& f = *(L.f[n0]);
-                gpu::copy_device_to_host_async<scalar_t>
-                  (pin[c % 2], f.F11_.data(), factors_chunk[c], copy_stream);
+                if (!on_device) {
+                  auto& f = *(L.f[n0]);
+                  gpu::copy_device_to_host_async<scalar_t>
+                    (pin[c % 2], f.F11_.data(), factors_chunk[c], copy_stream);
+                }
               }
             }
           }
           copy_stream.synchronize();
-          auto fc = factors_chunk.back();
+          if (!on_device) {
+            auto fc = factors_chunk.back();
 #pragma omp parallel for
-          for (std::size_t i=0; i<fc; i++)
-            host_factors[i] = pin[(chunks.size()-1) % 2][i];
+            for (std::size_t i=0; i<fc; i++)
+              host_factors[i] = pin[(chunks.size()-1) % 2][i];
+          }
         }
 
         L.f[0]->pivot_mem_.resize(L.piv_size);
@@ -1678,21 +1757,21 @@ namespace strumpack {
 #endif
         const int* dpiv_level = L.f[0]->piv_;  // (the device's, still)
         (void)dpiv_level;
-        L.set_factor_pointers(L.f[0]->host_factors_.get());
         L.set_pivot_pointers(L.f[0]->pivot_mem_.data());
-        // --h2_compress_factors: F12 and F21 compressed, the level's host
-        // copy cut to the F11 blocks; on the device when it can, which then
-        // keeps the device solve's copy compressed too
-        if (const double ctol = FrontDense<scalar_t,integer_t>::bitcomp_tol
-            (opts, etree_level + l); ctol > 0) {
-          bool done = false;
+        // (by the blocks' sizes, before the panels go)
+        L.flops(level_flops, small_flops);
+        bool done = !on_device;
 #if defined(STRUMPACK_USE_CUDA) && defined(STRUMPACK_USE_BITCOMP)
+        if (on_device) {
+          // F12 and F21 compressed, F11 to the host (cut to its blocks),
+          // with the device solve's copy compressed too when it is kept
           std::vector<gpu::DeviceMemory<char>>* keep = nullptr;
 #if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
           if (keep_compressed) keep = &dev_levels_;
 #endif
           done = compress_level_device
-            (L, ctol, dev_factors, dpiv_level, keep, copy_stream);
+            (L, ctol, dev_factors, dpiv_level, keep, copy_stream,
+             pinned, max_pinned);
 #if defined(STRUMPACK_FRONTGPU_DEVICE_SOLVE)
           if (!done && keep) {
             // no room for the kept copy after all: the subtree solves on
@@ -1706,13 +1785,21 @@ namespace strumpack {
                 F->dpiv_ = nullptr;
               }
             done = compress_level_device
-              (L, ctol, dev_factors, dpiv_level, nullptr, copy_stream);
+              (L, ctol, dev_factors, dpiv_level, nullptr, copy_stream,
+               pinned, max_pinned);
           }
 #endif
-#endif
-          if (done) host_F11_only(L);
-          else compress_level(L, ctol);
         }
+#endif
+        if (!done) {
+          // the whole level to the host after all, compressed there
+          L.f[0]->host_factors_.reset(new scalar_t[L.factor_size]);
+          staged_to_host(L.f[0]->host_factors_.get(), dev_factors,
+                         L.factor_size, pinned, max_pinned, copy_stream);
+        }
+        if (!on_device || !done)
+          L.set_factor_pointers(L.f[0]->host_factors_.get());
+        if (ctol > 0 && !(on_device && done)) compress_level(L, ctol);
 
         std::vector<int> getrf_infos(L.f.size());
         gpu::copy_device_to_host
@@ -1726,8 +1813,6 @@ namespace strumpack {
         std::cerr << "Out of memory" << std::endl;
         abort();
       }
-      long long level_flops, small_flops;
-      L.flops(level_flops, small_flops);
       STRUMPACK_FULL_RANK_FLOPS(level_flops);
       STRUMPACK_FLOPS(small_flops);
       // if (opts.verbose()) {
@@ -1772,31 +1857,8 @@ namespace strumpack {
       // (a synchronous copy into the new block faulted its pages in on one
       // thread: 1.8 of those 9.4 s)
       host_Schur_.reset(new scalar_t[dupd*dupd]);
-      if (!max_pinned)  // (no front staged anything: no halves)
-        gpu::copy_device_to_host
-          (host_Schur_.get(), reinterpret_cast<scalar_t*>(old_work), dupd*dupd);
-      const std::size_t n = max_pinned ? dupd*dupd : 0,
-        pieces = max_pinned ? (n + max_pinned - 1) / max_pinned : 0;
-      auto src = reinterpret_cast<const scalar_t*>(old_work);
-      auto dst = host_Schur_.get();
-      scalar_t* pin[2] = {pinned, pinned + max_pinned};
-      gpu::Event got[2];
-      auto start = [&](std::size_t k) {
-        const std::size_t at = k * max_pinned;
-        gpu::copy_device_to_host_async<scalar_t>
-          (pin[k % 2], src + at, std::min(max_pinned, n - at), copy_stream);
-        got[k % 2].record(copy_stream);
-      };
-      if (pieces) start(0);
-      for (std::size_t k=0; k<pieces; k++) {
-        if (k+1 < pieces) start(k+1);
-        got[k % 2].synchronize();
-        const std::size_t at = k * max_pinned,
-          m = std::min(max_pinned, n - at);
-        const scalar_t* p = pin[k % 2];
-#pragma omp parallel for schedule(static)
-        for (std::size_t i=0; i<m; i++) dst[at+i] = p[i];
-      }
+      staged_to_host(host_Schur_.get(), reinterpret_cast<const scalar_t*>(old_work),
+                     dupd*dupd, pinned, max_pinned, copy_stream);
       F22_ = DenseMW_t(dupd, dupd, host_Schur_.get(), dupd);
     }
     return err_code;

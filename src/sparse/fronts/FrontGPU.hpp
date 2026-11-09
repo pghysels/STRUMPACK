@@ -165,15 +165,20 @@ namespace strumpack {
     // F11 blocks once the panels are compressed
     static void host_F11_only(LInfo_t& L);
 #if defined(STRUMPACK_USE_CUDA) && defined(STRUMPACK_USE_BITCOMP)
-    // compress_level on the device: the level's panels, at dlev as the host
-    // copy lays them out, by Bitcomp's batched codec, only the compressed
-    // bytes copied back (into cF12_ and cF21_); with keep (the device
-    // solve's) also kept there, with F11 and the pivots (dpiv), one store
-    // a group of the level.  False, with no store added, when it cannot
-    // (device memory): the caller then drops keep or uses compress_level.
+    // compress_level on the device, for a level factored at dlev (F11,
+    // F12, F21 a front in a row) and not yet on the host: the panels by
+    // Bitcomp's batched codec, only the compressed bytes copied back
+    // (into cF12_ and cF21_), and F11 cut to its blocks, through the
+    // pinned halves (m entries each), as host_F11_only leaves it; with
+    // keep (the device solve's) also kept there, with F11 and the pivots
+    // (dpiv), one store a group of the level.  False, with no store added
+    // and the level at dlev as it was, when it cannot (device memory):
+    // the caller then drops keep, or copies the level over and uses
+    // compress_level.
     static bool compress_level_device
     (LInfo_t& L, double tol, const scalar_t* dlev, const int* dpiv,
-     std::vector<gpu::DeviceMemory<char>>* keep, gpu::Stream& stream);
+     std::vector<gpu::DeviceMemory<char>>* keep, gpu::Stream& stream,
+     scalar_t* pinned, std::size_t m);
 #endif
     long long node_factor_nonzeros() const override;
     // (the CB: on the host, or left on the device for an H2 parent and
