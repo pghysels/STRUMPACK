@@ -220,19 +220,9 @@ namespace strumpack {
       std::cerr << "# ERROR: PTScotch failed to retrieve the reordering."
                 << std::endl;
 
-    auto P = mpi_nprocs(comm);
-    {
-      std::unique_ptr<int[]> rcnts(new int[2*P]);
-      auto displs = rcnts.get() + P;
-      for (int p=0; p<P; p++) {
-        rcnts[p] = A.dist(p+1) - A.dist(p);
-        // need to copy because displs needs to be 'int'
-        displs[p] = A.dist(p);
-      }
-      MPI_Allgatherv
-        (local_order.data(), local_rows, mpi_type<integer_t>(),
-         perm.data(), rcnts.get(), displs, mpi_type<integer_t>(), comm);
-    }
+    // the new indices of this rank's rows only: the whole permutation is
+    // not gathered on every rank
+    perm = std::move(local_order);
     SeparatorTree<integer_t> sep_tree;
     if (build_tree) {
       // get info about the distributed levels of nested-dissection

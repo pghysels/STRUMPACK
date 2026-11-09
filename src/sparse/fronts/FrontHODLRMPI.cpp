@@ -1210,7 +1210,7 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontHODLRMPI<scalar_t,integer_t>::partition
   (const Opts_t& opts, const SpMat_t& A,
-   integer_t* sorder, bool is_root, int task_depth) {
+   SepEntries<integer_t> sorder, bool is_root, int task_depth) {
     if (Comm().is_null()) return;
     if (Comm().is_root()) {
       auto g = A.extract_graph

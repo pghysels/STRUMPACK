@@ -39,6 +39,7 @@
 #include "misc/TaskTimer.hpp"
 #include "dense/DenseMatrix.hpp"
 #include "sparse/CompressedSparseMatrix.hpp"
+#include "sparse/IndexWindow.hpp"
 #include "BLR/BLRMatrix.hpp"
 #if defined(_OPENMP)
 #include "omp.h"
@@ -394,9 +395,10 @@ namespace strumpack {
                               FrontGraph& g) const;
 
     virtual void
-    partition_fronts(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+    partition_fronts(const Opts_t& opts, const SpMat_t& A,
+                     IndexWindow<integer_t>& sorder,
                      bool is_root=true, int task_depth=0);
-    void permute_CB(const integer_t* perm, int task_depth=0);
+    void permute_CB(const IndexWindow<integer_t>& perm, int task_depth=0);
 
     int levels() const {
       int ll = 0, lr = 0;
@@ -574,7 +576,7 @@ namespace strumpack {
     }
 
     virtual void partition(const Opts_t& opts, const SpMat_t& A,
-                           integer_t* sorder,
+                           SepEntries<integer_t> sorder,
                            bool is_root=true, int task_depth=0);
 
     virtual ReturnCode node_inertia(integer_t& neg,

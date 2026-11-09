@@ -632,7 +632,7 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontBLR<scalar_t,integer_t>::partition
   (const Opts_t& opts, const SpMat_t& A,
-   integer_t* sorder, bool is_root, int task_depth) {
+   SepEntries<integer_t> sorder, bool is_root, int task_depth) {
     if (dim_sep()) {
       auto g = A.extract_graph
         (opts.separator_ordering_level(), sep_begin_, sep_end_);

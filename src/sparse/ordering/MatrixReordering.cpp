@@ -38,6 +38,7 @@
 #include "sparse/fronts/Front.hpp"
 #include "sparse/SeparatorTree.hpp"
 #include "sparse/CSRMatrix.hpp"
+#include "sparse/IndexWindow.hpp"
 #if defined(STRUMPACK_USE_MPI)
 #include "misc/MPIWrapper.hpp"
 #include "sparse/CSRMatrixMPI.hpp"
@@ -159,19 +160,21 @@ namespace strumpack {
   MatrixReordering<scalar_t,integer_t>::separator_reordering
   (const Opts_t& opts, CSR_t& A, F_t* F) {
     auto N = A.size();
-    std::vector<integer_t> sorder(N);
+    IndexWindow<integer_t> sorder
+      (std::vector<std::pair<integer_t,integer_t>>{{integer_t(0), N}}, 0);
 #pragma omp parallel
 #pragma omp single
-    F->partition_fronts(opts, A, sorder.data());
-    for (integer_t i=0; i<N; i++) iperm_[sorder[i]] = i;
-    A.permute(iperm_, sorder);
+    F->partition_fronts(opts, A, sorder);
+    const auto& so = sorder.values();
+    for (integer_t i=0; i<N; i++) iperm_[so[i]] = i;
+    A.permute(iperm_, so);
     // product of perm_ and sep_order
-    for (integer_t i=0; i<N; i++) iperm_[i] = sorder[perm_[i]];
+    for (integer_t i=0; i<N; i++) iperm_[i] = so[perm_[i]];
     for (integer_t i=0; i<N; i++) perm_[iperm_[i]] = i;
     std::swap(perm_, iperm_);
 #pragma omp parallel
 #pragma omp single
-    F->permute_CB(sorder.data());
+    F->permute_CB(sorder);
   }
 
   template<typename scalar_t,typename integer_t> void

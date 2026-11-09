@@ -31,9 +31,11 @@
 
 #include <memory>
 #include <vector>
+#include <functional>
 
 #include "MatrixReordering.hpp"
 #include "sparse/CSRMatrixMPI.hpp"
+#include "sparse/IndexWindow.hpp"
 
 namespace strumpack {
 
@@ -75,6 +77,11 @@ namespace strumpack {
    *              0   2 3   4
    *             / \
    *            0   1
+   *
+   * The permutation is not kept whole on any rank (the n entries of
+   * perm and iperm in MatrixReordering stay empty): each rank has perm
+   * for its rows of the input matrix (local_perm, perm_lookup) and
+   * iperm for the new indices of the fronts it works on (local_iperm).
    */
   template<typename scalar_t,typename integer_t>
   class MatrixReorderingMPI : public MatrixReordering<scalar_t,integer_t> {
@@ -93,7 +100,50 @@ namespace strumpack {
     int set_permutation(const Opts_t& opts, const CSRMPI_t& A,
                         const int* p, int base);
 
-    void separator_reordering(const Opts_t& opts, CSM_t& A, F_t* F);
+    /**
+     * The new index (perm) of each of this rank's rows of the input
+     * matrix, rows dist()[rank] to dist()[rank+1].
+     */
+    const std::vector<integer_t>& local_perm() const { return perm_loc_; }
+
+    /** the rows of the input matrix on each rank, as reordered */
+    const std::vector<integer_t>& dist() const { return dist_; }
+
+    /**
+     * perm of A's rows on this rank and of the other rows they have
+     * nonzeros in, fetched from the ranks holding those.  A has the
+     * rows this was reordered with.  Collective.
+     */
+    RowPermLookup<integer_t> perm_lookup(const CSRMPI_t& A) const;
+
+    /**
+     * iperm, the row of the input matrix with a new index, for the new
+     * indices of the fronts this rank works on (the ranges given to
+     * set_local_iperm).
+     */
+    const IndexWindow<integer_t>& local_iperm() const { return iperm_loc_; }
+
+    /**
+     * Make local_iperm on the ranges given, from the ranks holding the
+     * rows: holders(i) are the ranks [first, second) whose ranges hold
+     * new index i.  Collective.
+     */
+    void set_local_iperm
+    (const std::vector<std::pair<integer_t,integer_t>>& ranges,
+     const std::function<std::pair<int,int>(integer_t)>& holders);
+
+    /**
+     * Reorder the separators of the fronts of F this rank works on
+     * (partition_fronts), compose that into perm and local_iperm, and
+     * renumber the fronts' update indices (permute_CB).  owner(i) is a
+     * rank whose local_iperm holds new index i.  Collective.
+     */
+    void separator_reordering(const Opts_t& opts, CSM_t& A, F_t* F,
+                              const std::function<int(integer_t)>& owner);
+
+    // the whole-matrix perm and iperm of MatrixReordering are not kept
+    const std::vector<integer_t>& perm() const = delete;
+    const std::vector<integer_t>& iperm() const = delete;
 
     void clear_tree_data() override;
 
@@ -143,13 +193,24 @@ namespace strumpack {
      */
     integer_t dsep_leaf_;
 
+    /** the input matrix's rows on each rank, perm of this rank's rows */
+    std::vector<integer_t> dist_, perm_loc_;
+    /** iperm on the new indices of this rank's fronts */
+    IndexWindow<integer_t> iperm_loc_;
+
     void get_local_graphs(const CSRMPI_t& Ampi);
     void build_local_tree(const CSRMPI_t& Ampi);
+    /** this rank's part of the root's whole perm (only the root's is read) */
+    void scatter_perm(const std::vector<integer_t>& perm);
+    /**
+     * perm_loc_[r] = g(perm_loc_[r]), with g(i) evaluated on the rank
+     * owner(i).  Collective.
+     */
+    void relabel(const std::function<int(integer_t)>& owner,
+                 const std::function<integer_t(integer_t)>& g);
     void nested_dissection_print(const SPOptions<scalar_t>& opts,
                                  integer_t nnz) const;
 
-    using MatrixReordering<scalar_t,integer_t>::perm_;
-    using MatrixReordering<scalar_t,integer_t>::iperm_;
     using MatrixReordering<scalar_t,integer_t>::tree_;
   };
 

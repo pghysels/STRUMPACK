@@ -108,7 +108,7 @@ namespace strumpack {
     std::string type() const override { return "FrontBLRMPI"; }
 
     void partition(const Opts_t& opts, const SpMat_t& A,
-                   integer_t* sorder, bool is_root, int task_depth) override;
+                   SepEntries<integer_t> sorder, bool is_root, int task_depth) override;
 
     const BLR::ProcessorGrid2D& grid2d() const { return pgrid_; }
 

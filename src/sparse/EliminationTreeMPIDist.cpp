@@ -28,6 +28,7 @@
  */
 #include <stack>
 #include <tuple>
+#include <stdexcept>
 
 #include "EliminationTreeMPIDist.hpp"
 #include "Redistribute.hpp"
@@ -96,6 +97,8 @@ namespace strumpack {
     find_row_front(A);
     find_row_owner(A);
     Aprop_.setup(A, nd_, *this, opts.compression() != CompressionType::NONE);
+    nd_.set_local_iperm
+      (work_ranges(), [this](integer_t i) { return holders(i); });
     MPIComm::control_stop("block_row_A_to_prop_A");
   }
 
@@ -108,7 +111,9 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   EliminationTreeMPIDist<scalar_t,integer_t>::separator_reordering
   (const Opts_t& opts, const CSRMPI_t& A) {
-    nd_.separator_reordering(opts, Aprop_, this->root());
+    nd_.separator_reordering
+      (opts, Aprop_, this->root(),
+       [this](integer_t i) { return holders(i).first; });
     // the permutation vector has changed, so reconstruct the
     // distributed sparse matrix
     // TODO avoid this, instead just locally permute Aprop_
@@ -206,10 +211,15 @@ namespace strumpack {
     std::size_t lo = A.begin_row(), hi = A.end_row();
     std::size_t n_loc = hi - lo;
     const std::size_t B = DistM_t::default_MB;
+    if (A.begin_row() != nd_.dist()[rank_] || A.end_row() != nd_.dist()[rank_+1])
+      throw std::logic_error
+        ("EliminationTreeMPIDist: a matrix with other rows on this rank "
+         "than the one reordered");
+    const auto& perm = nd_.local_perm();
     row_owner_.assign(n_loc, -1);
 #pragma omp parallel for
     for (std::size_t r=0; r<n_loc; r++) {
-      std::size_t pr = nd_.perm()[r+lo];
+      std::size_t pr = perm[r];
       auto rf = row_pfront(pr);
       if (rf < 0)
         row_owner_[r] = -rf-1;
@@ -274,6 +284,11 @@ namespace strumpack {
     integer_t B = DistM_t::default_MB;
     integer_t lo = dist[rank_];
     integer_t m = dist[rank_+1] - lo, n = x.cols();
+    if (lo != nd_.dist()[rank_] || dist[rank_+1] != nd_.dist()[rank_+1])
+      throw std::logic_error
+        ("EliminationTreeMPIDist: a solve with other rows on this rank "
+         "than the matrix reordered");
+    const auto& lperm = nd_.local_perm();
 
     std::unique_ptr<int[]> iwork(new int[4*P_]);
     auto ibuf = iwork.get();
@@ -290,7 +305,7 @@ namespace strumpack {
         scnts[row_owner_[r]]++;
     else {
       for (integer_t r=0; r<m; r++) {
-        int pf = row_pfront(nd_.perm()[r+lo]);
+        int pf = row_pfront(lperm[r]);
         if (pf < 0) scnts[row_owner_[r]] += n;
         else {
           auto& f = all_pfronts_[pf];
@@ -305,13 +320,13 @@ namespace strumpack {
     for (int p=1; p<P_; p++)
       pp[p] = sdispls[p] = sdispls[p-1] + scnts[p-1];
     if (n == 1) {
-      const auto perm = nd_.perm().data() + lo;
+      const auto perm = lperm.data();
       for (integer_t r=0; r<m; r++)
         sbuf[pp[row_owner_[r]]++] = {perm[r], 0, x(r,0)};
     } else {
       for (integer_t r=0; r<m; r++) {
         auto destr = row_owner_[r];
-        auto permr = nd_.perm()[r+lo];
+        auto permr = lperm[r];
         int pf = row_pfront(permr);
         if (pf < 0)
           for (integer_t c=0; c<n; c++)
@@ -364,18 +379,21 @@ namespace strumpack {
     sdispls = ibuf + 3*P_;
     for (int p=0; p<P_; p++)
       pp[p] = sdispls[p];
+    const auto& ip = nd_.local_iperm();
+    const integer_t* ipl = ip.span(local_range_.first, local_range_.second);
     for (integer_t r=local_range_.first; r<local_range_.second; r++) {
+      auto permgr = ipl[r - local_range_.first];
       auto dest = std::upper_bound
-        (dist.begin(), dist.end(), nd_.iperm()[r])-dist.begin()-1;
-      auto permgr = nd_.iperm()[r];
+        (dist.begin(), dist.end(), permgr)-dist.begin()-1;
       for (integer_t c=0; c<n; c++)
         rbuf[pp[dest]++] = {permgr, c, Xloc(r,c)};
     }
     for (std::size_t i=0; i<local_pfronts_.size(); i++) {
       if (xdist[i].lcols() == 0) continue;
-      auto slo = local_pfronts_[i].sep_begin;
+      const integer_t* ips = ip.span
+        (local_pfronts_[i].sep_begin, local_pfronts_[i].sep_end);
       for (int r=0; r<xdist[i].lrows(); r++) {
-        auto permgr = nd_.iperm()[xdist[i].rowl2g(r) + slo];
+        auto permgr = ips[xdist[i].rowl2g(r)];
         auto dest = std::upper_bound
           (dist.begin(), dist.end(), permgr)-dist.begin()-1;
         for (int c=0; c<xdist[i].lcols(); c++)

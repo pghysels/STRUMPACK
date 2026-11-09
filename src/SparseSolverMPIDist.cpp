@@ -193,7 +193,8 @@ namespace strumpack {
     std::vector<integer_t> rows;
     if (tree_mpi_dist_ && tree_mpi_dist_->root())
       tree_mpi_dist_->root()->coordinate_indices(opts_, rows);
-    const auto& ip = nd_mpi_->iperm();
+    // (the rows of this rank's fronts, all held in local_iperm)
+    const auto& ip = nd_mpi_->local_iperm();
     for (auto& r : rows) r = ip[r];
     std::sort(rows.begin(), rows.end());
     rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
@@ -244,6 +245,11 @@ namespace strumpack {
                   << std::endl;
     }
     return true;
+  }
+
+  template<typename scalar_t,typename integer_t> integer_t
+  SparseSolverMPIDist<scalar_t,integer_t>::input_row(integer_t i) const {
+    return nd_mpi_->local_iperm()[i];
   }
 
   template<typename scalar_t,typename integer_t> void

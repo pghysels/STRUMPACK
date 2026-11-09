@@ -363,6 +363,7 @@ namespace strumpack {
     std::vector<double> xyz_local_;
     std::vector<integer_t> xyz_dist_;
     bool gather_coordinates() override;
+    integer_t input_row(integer_t i) const override;
     std::unique_ptr<MatrixReorderingMPI<scalar_t,integer_t>> nd_mpi_;
     std::unique_ptr<EliminationTreeMPIDist<scalar_t,integer_t>> tree_mpi_dist_;
   };

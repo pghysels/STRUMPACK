@@ -114,6 +114,23 @@ namespace strumpack {
                       - pf_begin_.begin() - 1];
     }
 
+    /**
+     * The new indices this rank works on: its subtree's and its
+     * parallel fronts' separators.
+     */
+    std::vector<std::pair<integer_t,integer_t>> work_ranges() const {
+      std::vector<std::pair<integer_t,integer_t>> r;
+      if (local_range_.first < local_range_.second) r.push_back(local_range_);
+      for (auto& f : local_pfronts_) r.emplace_back(f.sep_begin, f.sep_end);
+      return r;
+    }
+    /** the ranks [first, second) whose work_ranges hold new index i */
+    std::pair<int,int> holders(integer_t i) const {
+      auto f = row_pfront(i);
+      if (f < 0) return {-f-1, -f};
+      return {all_pfronts_[f].P0, all_pfronts_[f].P0 + all_pfronts_[f].P};
+    }
+
     struct ParallelFront {
       ParallelFront() {}
       ParallelFront

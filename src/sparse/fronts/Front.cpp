@@ -588,25 +588,27 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> void
   Front<scalar_t,integer_t>::partition_fronts
-  (const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+  (const Opts_t& opts, const SpMat_t& A, IndexWindow<integer_t>& sorder,
    bool is_root, int task_depth) {
     auto lch = lchild_.get();
     auto rch = rchild_.get();
     if (lch)
-#pragma omp task default(shared) firstprivate(sorder,task_depth,lch)    \
+#pragma omp task default(shared) firstprivate(task_depth,lch)           \
   if(task_depth < params::task_recursion_cutoff_level)
       lch->partition_fronts(opts, A, sorder, false, task_depth+1);
     if (rch)
-#pragma omp task default(shared) firstprivate(sorder,task_depth,rch)    \
+#pragma omp task default(shared) firstprivate(task_depth,rch)           \
   if(task_depth < params::task_recursion_cutoff_level)
       rch->partition_fronts(opts, A, sorder, false, task_depth+1);
 #pragma omp taskwait
-    partition(opts, A, sorder, is_root, task_depth);
+    partition(opts, A, SepEntries<integer_t>
+              {sorder.span(sep_begin_, sep_end_), sep_begin_},
+              is_root, task_depth);
   }
 
   template<typename scalar_t,typename integer_t> void
   Front<scalar_t,integer_t>::partition
-  (const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+  (const Opts_t& opts, const SpMat_t& A, SepEntries<integer_t> sorder,
    bool is_root, int task_depth) {
     // default is to do nothing, see FrontHSS for an actual
     // implementation
@@ -615,15 +617,15 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> void
   Front<scalar_t,integer_t>::permute_CB
-  (const integer_t* perm, int task_depth) {
+  (const IndexWindow<integer_t>& perm, int task_depth) {
     auto lch = lchild_.get();
     auto rch = rchild_.get();
     if (lch)
-#pragma omp task default(shared) firstprivate(perm,task_depth,lch)      \
+#pragma omp task default(shared) firstprivate(task_depth,lch)           \
   if(task_depth < params::task_recursion_cutoff_level)
       lch->permute_CB(perm, task_depth+1);
     if (rch)
-#pragma omp task default(shared) firstprivate(perm,task_depth,rch)      \
+#pragma omp task default(shared) firstprivate(task_depth,rch)           \
   if(task_depth < params::task_recursion_cutoff_level)
       rch->permute_CB(perm, task_depth+1);
     for (integer_t i=0; i<dim_upd(); i++)

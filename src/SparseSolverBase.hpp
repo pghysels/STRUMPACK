@@ -520,6 +520,10 @@ namespace strumpack {
     virtual bool gather_coordinates();
     void install_coordinates(bool geometric, int nx, int ny, int nz,
                              int components);
+    // The row of the input matrix with index i of the reordered one
+    // (iperm), for an i of a front this rank works on: the sequential
+    // solver keeps all of iperm, SparseSolverMPIDist those indices.
+    virtual integer_t input_row(integer_t i) const;
 
 #if defined(STRUMPACK_USE_PAPI)
     float rtime_ = 0., ptime_ = 0.;

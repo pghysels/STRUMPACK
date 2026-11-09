@@ -509,6 +509,11 @@ namespace strumpack {
     return coordinates_set();
   }
 
+  template<typename scalar_t,typename integer_t> integer_t
+  SparseSolverBase<scalar_t,integer_t>::input_row(integer_t i) const {
+    return reordering()->iperm()[i];
+  }
+
   template<typename scalar_t,typename integer_t> bool
   SparseSolverBase<scalar_t,integer_t>::gather_coordinates() {
     return xyz_rows_.empty() &&
@@ -530,9 +535,10 @@ namespace strumpack {
   // position.  A callback the application set on the options itself is
   // kept.  Runs after every reordering, and the callbacks look the
   // permutation up when called: a new reordering replaces the object, so a
-  // pointer kept from an earlier one would dangle.  iperm maps a reordered
-  // index to its row in the input matrix (the matching permutes columns
-  // only), and separator_reordering has been composed into it by now.
+  // pointer kept from an earlier one would dangle.  input_row (iperm) maps
+  // a reordered index to its row in the input matrix (the matching
+  // permutes columns only), and separator_reordering has been composed
+  // into it by now.
   template<typename scalar_t,typename integer_t> void
   SparseSolverBase<scalar_t,integer_t>::install_coordinates
   (bool geometric, int nx, int ny, int nz, int components) {
@@ -546,10 +552,9 @@ namespace strumpack {
         // in the fetched rows, which hold every row a front asks for)
         opts_.set_coordinates
           ([this](std::size_t n, const std::size_t* idx, double* xyz) {
-            const auto* ip = reordering()->iperm().data();
             const int d = xyz_dim_;
             for (std::size_t k=0; k<n; k++) {
-              const integer_t row = ip[idx[k]];
+              const integer_t row = input_row(idx[k]);
               std::size_t pos = row;
               if (!xyz_rows_.empty()) {
                 auto it = std::lower_bound
@@ -587,9 +592,8 @@ namespace strumpack {
     opts_.set_coordinates
       ([this, gx, gy, gc]
        (std::size_t n, const std::size_t* idx, double* xyz) {
-        const auto* ip = reordering()->iperm().data();
         for (std::size_t k=0; k<n; k++) {
-          const std::size_t g = std::size_t(ip[idx[k]]) / gc;
+          const std::size_t g = std::size_t(input_row(idx[k])) / gc;
           xyz[3*k  ] = double(g % gx);
           xyz[3*k+1] = double((g / gx) % gy);
           xyz[3*k+2] = double(g / (std::size_t(gx) * gy));

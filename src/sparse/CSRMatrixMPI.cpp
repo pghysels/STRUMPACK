@@ -398,13 +398,13 @@ namespace strumpack {
    */
   template<typename scalar_t,typename integer_t> CSRGraph<integer_t>
   CSRMatrixMPI<scalar_t,integer_t>::get_sub_graph
-  (const std::vector<integer_t>& perm,
+  (const RowPermLookup<integer_t>& perm,
    const std::vector<std::pair<integer_t,integer_t>>& graph_ranges) const {
     auto rank = comm_.rank();
     auto P = comm_.size();
     std::vector<int> scnts(P, 0), dest(lrows_, -1);
     for (integer_t row=0; row<lrows_; row++) {
-      auto perm_row = perm[row+brow_];
+      auto perm_row = perm(row+brow_);
       for (int p=0; p<P; p++)
         if (graph_ranges[p].first <= perm_row &&
             perm_row < graph_ranges[p].second) {
@@ -420,12 +420,12 @@ namespace strumpack {
       auto d = dest[row];
       if (d == -1) continue;
       // send the number of the permuted row (vertex)
-      sbuf[d].push_back(perm[row+brow_]);
+      sbuf[d].push_back(perm(row+brow_));
       // send the number of edges for this vertex
       sbuf[d].push_back(ptr_[row+1] - ptr_[row]);
       for (auto j=ptr_[row]; j<ptr_[row+1]; j++)
         // send the actual edges
-        sbuf[d].push_back(perm[ind_[j]]);
+        sbuf[d].push_back(perm(ind_[j]));
     }
     auto rbuf = comm_.all_to_all_v(sbuf);
     auto n_vert = graph_ranges[rank].second - graph_ranges[rank].first;

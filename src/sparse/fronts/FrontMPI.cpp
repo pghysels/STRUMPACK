@@ -489,13 +489,15 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> void
   FrontMPI<scalar_t,integer_t>::partition_fronts
-  (const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+  (const Opts_t& opts, const SpMat_t& A, IndexWindow<integer_t>& sorder,
    bool is_root, int task_depth) {
     if (visit(lchild_))
       lchild_->partition_fronts(opts, A, sorder, false, task_depth+1);
     if (visit(rchild_))
       rchild_->partition_fronts(opts, A, sorder, false, task_depth+1);
-    this->partition(opts, A, sorder, is_root, task_depth);
+    this->partition(opts, A, SepEntries<integer_t>
+                    {sorder.span(this->sep_begin_, this->sep_end_),
+                     this->sep_begin_}, is_root, task_depth);
   }
 
   template<typename scalar_t,typename integer_t> void

@@ -10,6 +10,7 @@ target_sources(strumpack
   ${CMAKE_CURRENT_LIST_DIR}/CSRMatrix.cpp
   ${CMAKE_CURRENT_LIST_DIR}/EliminationTree.hpp
   ${CMAKE_CURRENT_LIST_DIR}/EliminationTree.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/IndexWindow.hpp
   ${CMAKE_CURRENT_LIST_DIR}/SeparatorTree.hpp
   ${CMAKE_CURRENT_LIST_DIR}/SeparatorTree.cpp)
 
@@ -18,6 +19,7 @@ install(FILES
   CSRMatrix.hpp
   CSRGraph.hpp
   EliminationTree.hpp
+  IndexWindow.hpp
   DESTINATION include/sparse)
 
 

@@ -189,7 +189,8 @@ namespace strumpack {
     }
     virtual bool isMPI() const override { return true; }
 
-    void partition_fronts(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+    void partition_fronts(const Opts_t& opts, const SpMat_t& A,
+                          IndexWindow<integer_t>& sorder,
                           bool is_root=true, int task_depth=0) override;
 
   protected:

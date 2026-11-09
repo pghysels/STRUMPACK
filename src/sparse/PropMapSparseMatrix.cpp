@@ -60,18 +60,19 @@ namespace strumpack {
     std::vector<std::tuple<int,int,int>> dest(Ampi.local_nnz());
     std::vector<std::size_t> scnts(P);
     integer_t lrows = Ampi.local_rows();
-    const auto& perm = nd.perm();
+    // perm of Ampi's rows and of the rows they have nonzeros in
+    const auto perm = nd.perm_lookup(Ampi);
     auto Aptr = Ampi.ptr();
     auto Aind = Ampi.ind();
     auto Aval = Ampi.val();
 #pragma omp parallel for
     for (integer_t r=0; r<lrows; r++) {
-      auto r_perm = perm[r + Ampi.begin_row()];
+      auto r_perm = perm(r + Ampi.begin_row());
       auto hij = Aptr[r+1] - Aptr[0];
       for (integer_t j=Aptr[r]-Aptr[0]; j<hij; j++) {
         if (std::abs(Aval[j]) > eps) {
           auto indj = Aind[j];
-          auto c_perm = perm[indj];
+          auto c_perm = perm(indj);
           dest[j] = et.get_sparse_mapped_destination
             (Ampi, r, indj, r_perm, c_perm, duplicate_fronts);
           auto& d = dest[j];
@@ -90,12 +91,12 @@ namespace strumpack {
     for (int p=0; p<P; p++)
       sbuf[p].reserve(scnts[p]);
     for (integer_t r=0; r<lrows; r++) {
-      auto r_perm = perm[r + Ampi.begin_row()];
+      auto r_perm = perm(r + Ampi.begin_row());
       auto hij = Aptr[r+1] - Aptr[0];
       for (integer_t j=Aptr[r]-Aptr[0]; j<hij; j++) {
         auto a = Aval[j];
         if (std::abs(a) > eps) {
-          Triplet t = {r_perm, perm[Aind[j]], a};
+          Triplet t = {r_perm, perm(Aind[j]), a};
           auto& d = dest[j];
           auto hip = std::get<0>(d) + std::get<1>(d);
           for (int p=std::get<0>(d); p<hip; p+=std::get<2>(d))
