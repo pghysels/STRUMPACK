@@ -170,7 +170,22 @@ namespace strumpack {
         if (n) gpu_check(cudaMemcpyAsync(base + off, src, n, cudaMemcpyHostToDevice, cb_stream()));
       }
     };
-    inline std::size_t align8(std::size_t b) { return (b + 7) / 8 * 8; }
+    // Sub-region offsets inside a DeviceBatch must meet the alignment of
+    // EVERY type read at them, and `at<T>` does no adjusting: it hands back
+    // base + off.  cudaMallocAsync aligns `base` to 256, so only the offsets
+    // matter -- and `scalar_t` can be std::complex<double>, 16 bytes, which
+    // the kernels load and store as one 16-byte vector.  Rounding the regions
+    // to 8 therefore built a legal offset for int/double/item/task and an
+    // ILLEGAL one for scalar_t whenever the preceding regions summed to
+    // 8 mod 16, which faults as "misaligned address".  Two sites take a
+    // scalar_t* at such an offset (the `dout` of cb_gather and of cb_sketch).
+    // Real-valued runs never saw it because 8 is enough for a double; it
+    // surfaced on NSTX-U order 3, the first complex problem with enough
+    // fronts for the sum to land wrong (job 61060171, all four arms).
+    // 16 covers every scalar_t, and the few padding bytes a region are
+    // irrelevant next to the data.  The totals passed to DeviceBatch are
+    // built from these same values, so offsets and allocation stay in step.
+    inline std::size_t align16(std::size_t b) { return (b + 15) / 16 * 16; }
 
     // stream-ordered device memory, released on its stream (a cudaFree
     // would wait for the whole device, other threads' work included)
@@ -581,8 +596,8 @@ namespace strumpack {
         const std::size_t sbytes = std::min(total, std::max(kCompressStaging, widest));
         // the batches' device arrays: inputs, outputs, sizes, compressed
         // sizes, steps, and the packing's spans
-        const std::size_t a8 = align8(nch*sizeof(void*)), s8 = align8(nch*sizeof(std::size_t)),
-          r8 = align8(nch*sizeof(real_t));
+        const std::size_t a8 = align16(nch*sizeof(void*)), s8 = align16(nch*sizeof(std::size_t)),
+          r8 = align16(nch*sizeof(real_t));
         StreamBuf meta(2*a8 + 2*s8 + r8 + nch*sizeof(gpu::CopySpan), stream);
         auto din = reinterpret_cast<const void**>(meta.p);
         auto dout = reinterpret_cast<void**>(meta.p + a8);
@@ -851,9 +866,9 @@ namespace strumpack {
         off += std::size_t(m) * n;
       }
       if (!items.empty()) {
-        const std::size_t b_idx = align8(idx.size()*sizeof(int)),
-          b_items = align8(items.size()*sizeof(gpu::CBGatherItem)),
-          b_tasks = align8(tasks.size()*sizeof(gpu::CBGatherTask));
+        const std::size_t b_idx = align16(idx.size()*sizeof(int)),
+          b_items = align16(items.size()*sizeof(gpu::CBGatherItem)),
+          b_tasks = align16(tasks.size()*sizeof(gpu::CBGatherTask));
         DeviceBatch dev(b_idx + b_items + b_tasks + nval*sizeof(scalar_t));
         if (!dev.base) return b0;
         const int* didx = dev.at<int>(0);
@@ -964,10 +979,10 @@ namespace strumpack {
         for (int y=0; y<ny; y+=w)
           tasks.push_back({int(q), y, std::min(ny, y+w)});
     }
-    const std::size_t b_int = align8(ints.size()*sizeof(int)),
-      b_val = align8(vals.size()*sizeof(double)),
-      b_items = align8(np*sizeof(gpu::CBSketchItem)),
-      b_tasks = align8(tasks.size()*sizeof(gpu::CBSketchTask)),
+    const std::size_t b_int = align16(ints.size()*sizeof(int)),
+      b_val = align16(vals.size()*sizeof(double)),
+      b_items = align16(np*sizeof(gpu::CBSketchItem)),
+      b_tasks = align16(tasks.size()*sizeof(gpu::CBSketchTask)),
       b_out = targets ? 0 : o[np]*sizeof(scalar_t);
     DeviceBatch dev(b_int + b_val + b_items + b_tasks + b_out);
     if (!dev.base) return false;
@@ -1044,9 +1059,9 @@ namespace strumpack {
       for (int j=0; j<n; j+=w) tasks.push_back({it, j, std::min(n, j+w)});
     }
     if (items.empty()) return true;
-    const std::size_t b_idx = align8(idx.size()*sizeof(int)),
-      b_items = align8(items.size()*sizeof(gpu::CBGatherItem)),
-      b_tasks = align8(tasks.size()*sizeof(gpu::CBGatherTask));
+    const std::size_t b_idx = align16(idx.size()*sizeof(int)),
+      b_items = align16(items.size()*sizeof(gpu::CBGatherItem)),
+      b_tasks = align16(tasks.size()*sizeof(gpu::CBGatherTask));
     DeviceBatch dev(b_idx + b_items + b_tasks);
     if (!dev.base) return false;
     const int* didx = dev.at<int>(0);

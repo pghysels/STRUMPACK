@@ -144,6 +144,13 @@ namespace strumpack {
     // the whole front; partial once dim_upd() > 0
     std::unique_ptr<bpack::BPACKMatrix<scalar_t>> H_;
 
+    // A cb_whole joiner (dim_sep==0) compressed on the HOST rather than the
+    // GPU: it eliminates nothing and is never used in the solve, so it only
+    // has to serve its contribution block to its parent, and the host path
+    // does that.  When set, the device-CB fast paths decline so the GPU
+    // parent falls back to the host extraction/sketch path.
+    bool cb_host_ = false;
+
     using F_t::lchild_;
     using F_t::rchild_;
     using FrontHODLR<scalar_t,integer_t>::commself_;

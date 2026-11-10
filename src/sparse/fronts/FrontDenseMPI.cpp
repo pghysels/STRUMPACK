@@ -26,6 +26,8 @@
  *             Division).
  *
  */
+#include <atomic>
+#include <iostream>
 #include <fstream>
 #include <cassert>
 #include <stdexcept>
@@ -119,6 +121,30 @@ namespace strumpack {
            grid()->npactives());
       }
       if (!visit(ch)) continue;
+      /*
+       * Why would a DENSE front ever be the parent of a COMPRESSED one?
+       * It should not be able to happen on the usual reasoning -- a front is
+       * compressed when dim_sep passes the threshold, and separators grow
+       * towards the root -- but a separator tree can hold nodes that
+       * eliminate (almost) nothing.  EliminationTree::setup_tree says so
+       * outright: "dummy nodes added at the end of the separator tree have
+       * dim_sep==0".  A node like that can never pass `dsep >= min_sep`, so
+       * it is dense by construction, and it sits above whatever it merges --
+       * which on NSTX-U order 3 is a compressed front with dim_upd ~ 34866.
+       * Its Schur complement is then expanded densely by get_dense_CB, on
+       * the CHILD's grid (often only 2 ranks), and that is where the host
+       * memory went: three arms of job 61067496 OOM-killed at 96-103 GB a
+       * rank.  Print the sizes, capped, so this is settled by data.
+       */
+      static std::atomic<int> said{0};
+      if (ch->type().find("Dense") == std::string::npos &&
+          ch->dim_upd() > 4096 && said.fetch_add(1) < 6)
+        std::cout << "[dense-parent] dense front dsep= " << this->dim_sep()
+                  << " dupd= " << this->dim_upd() << " has a " << ch->type()
+                  << " child dsep= " << ch->dim_sep()
+                  << " dupd= " << ch->dim_upd()
+                  << ": the child's Schur complement is expanded densely"
+                  << std::endl;
       ch->extend_add_copy_to_buffers(sbuf, this);
     }
     std::vector<scalar_t,NoInit<scalar_t>> rbuf;

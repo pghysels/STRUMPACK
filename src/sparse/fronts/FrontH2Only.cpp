@@ -2,6 +2,7 @@
  * STRUMPACK -- STRUctured Matrices PACKage.
  * See the license in the other files of this directory.
  */
+#include <iostream>
 #include "FrontH2Only.hpp"
 #include "BPACK/BPACKWrapper.hpp"
 #if defined(STRUMPACK_USE_CUDA)
@@ -9,6 +10,9 @@
 #endif
 
 #include <array>
+
+#include <cstdio>
+#include <sstream>
 
 namespace strumpack {
 
@@ -35,7 +39,11 @@ namespace strumpack {
     // a FrontGPU child leaves it, on the device (extract_sketch, and the
     // entries through extract_CB_sub_matrix_blocks): 0.6 GB a subtree root
     // came to the host, and the host sketched it.
-    if (opts.H2_options().use_gpu() && this->dim_blk())
+    // A cb_whole joiner reads its children's contribution blocks on the host
+    // (it compresses on the host, see below), so it does not pin them on the
+    // device -- which also keeps those child CBs out of the GPU peak.
+    const bool cb_whole_front = this->dim_upd() && !this->dim_sep();
+    if (opts.H2_options().use_gpu() && this->dim_blk() && !cb_whole_front)
       for (auto* ch : {lchild_.get(), rchild_.get()})
         if (ch) ch->keep_CB_on_device(true);
     if (lchild_) {
@@ -55,6 +63,22 @@ namespace strumpack {
     const int dsep = this->dim_sep(), dupd = this->dim_upd();
     const int n = dsep + dupd;
 
+    // TEMPORARY (crash hunt, job 61077808): the compressed-parent closure
+    // compresses fronts the size gate declined, and one of them segfaults
+    // inside z_c_bpack_getstats.  The library carries no usable DWARF, so
+    // gdb cannot name the step; these breadcrumbs do.  Only fronts the gate
+    // would have declined print, and to stderr, which is unbuffered -- the
+    // last line out is the step that died.  REMOVE once the bug is fixed.
+    const bool crumb = dsep < opts.compression_min_sep_size(etree_level);
+    auto step = [&](const char* what) {
+      if (crumb)
+        std::fprintf(stderr, "[crumb] dsep= %d dupd= %d level= %d"
+                     " sep_begin= %lld sep_end= %lld : %s\n", dsep, dupd,
+                     etree_level, (long long)this->sep_begin(),
+                     (long long)this->sep_end(), what);
+    };
+    step("entering");
+
     auto h2opts = opts.H2_options();
     // as FrontHODLR does, the tolerance tightens with the level
     h2opts.set_rel_tol(h2opts.rel_tol() / (etree_level + 1));
@@ -62,7 +86,70 @@ namespace strumpack {
     // Only the separator is eliminated; the update set is retained and its
     // Schur complement served to the parent.  A front with nothing to
     // retain (the root) is an ordinary H2 factorization.
-    if (dupd) h2opts.set_H2_partial(dsep);
+    // n11 == 0: this front eliminates NOTHING, so its contribution block is
+    // its whole matrix.  Compress it WITHOUT factoring (a factored H2 can no longer
+    // serve its own entries), and serve the CB straight out of it.
+    // H2_partial stays unset so ButterflyPACK builds an ordinary H2 over the
+    // whole front; cb_whole records that the H2 *is* the CB, which
+    // h2_partial_ == 0 could not say -- it also means "fully factored", and
+    // that ambiguity is what made these fronts hand their parent ZEROS.
+    const bool cb_whole = dupd && !dsep;
+    if (dupd && dsep) h2opts.set_H2_partial(dsep);
+    // A cb_whole front only has to serve its entries and its products, and
+    // that is what compression-only (ButterflyPACK's precon 2) is for -- the
+    // four-block front's F22 already uses it.  It is NOT the same as merely
+    // skipping factor(): for an H2 the entries are read, and the compression
+    // actually done, inside c_bpack_factor, and that pass is also the only
+    // one that fills the rank statistics.  Skipping it left
+    // stats%rankmax_of_level_global unallocated, and get_stat("Rank_max")
+    // takes maxval of it with no allocated() guard, so the front segfaulted
+    // in z_c_bpack_getstats right after printing its own breadcrumb (jobs
+    // 61077808, 61080117/8).  compress() runs the precon-2 pass itself and
+    // keeps the element callbacks alive, which a factored H2 does not.
+    if (cb_whole) h2opts.set_compression_only(true);
+    // Compress a cb_whole joiner on the HOST, not the GPU.  These join nodes
+    // (on NSTX-U order 3 they are the roots of disconnected ParMETIS
+    // subdomains stitched into the tree) are every byte of the compressed-H2
+    // memory, and their device compression -- the working set plus the kept
+    // H2 plus the partial-CB setup -- is what exhausted the 40 GB GPU heap at
+    // level 6.  They eliminate nothing and the solve never touches them, so a
+    // host H2 serves exactly as well; host memory is ample (256 GB a node).
+    // This moves the peak off the GPU without changing any serving protocol:
+    // cb_host_ makes the device-CB fast paths decline so the GPU parent reads
+    // the CB through the host fallback it already has.  (A run that is CPU to
+    // begin with keeps compressing these on the host as before; cb_host_ then
+    // stays false because its device-CB methods are never called.)
+    if (cb_whole && h2opts.use_gpu()) {
+      h2opts.set_use_gpu(false);
+      cb_host_ = true;
+    }
+    if (cb_whole) {
+      // TEMPORARY (2026-11-10): is a dim_sep==0 node a pass-through?  Its CB
+      // is the extend-add of its children's, so if exactly ONE child has any
+      // rows and its update set is IDENTICAL to this front's, then this
+      // front's CB *is* that child's and compressing a dupd x dupd H2 here is
+      // pure waste -- on NSTX order 3 that is 34866^2, and it is what
+      // exhausted the GPU heap in job 61081848.  If instead two children must
+      // be merged, the compression is necessary.  Measure, do not guess.
+      std::ostringstream pr;
+      pr << "[cb_whole-probe] dsep= 0 dupd= " << dupd
+         << " level= " << etree_level << " children:";
+      int nonempty = 0; bool identical = false;
+      for (auto* ch : {lchild_.get(), rchild_.get()}) {
+        if (!ch) { pr << " (none)"; continue; }
+        pr << " {" << ch->type() << " dsep= " << ch->dim_sep()
+           << " dupd= " << ch->dim_upd() << "}";
+        if (ch->dim_blk() > 0) {
+          nonempty++;
+          if (ch->upd() == this->upd()) identical = true;
+        }
+      }
+      pr << "  nonempty_children= " << nonempty
+         << "  one_child_upd_identical= " << (nonempty == 1 && identical)
+         << (nonempty == 1 && identical ? "  => PASS-THROUGH (could forward)"
+                                        : "  => must merge/compress");
+      std::cout << pr.str() << std::endl;
+    }
 
     const bool synth = use_synthetic_points(opts);
     if (!synth && !opts.coordinates())
@@ -91,6 +178,7 @@ namespace strumpack {
     }
     H_.reset(new bpack::BPACKMatrix<scalar_t>
              (commself_, n, points.data(), d, h2opts));
+    if (cb_whole) H_->set_cb_whole();
 
     // The front's entries, over its own index space: the sparse matrix's
     // separator part and both children's contribution blocks, which is what
@@ -122,9 +210,17 @@ namespace strumpack {
     // of the device path's host time.  On the CPU the H2 children's own
     // sketches cost more than that host sketching saves (Poisson 200^3, 16
     // ranks, sequential fronts: GPU 279 -> 212 rank-s, CPU 301 -> 323).
+    // (the [cb_whole] trace used to sit in this branch only, so a GPU run
+    // printed nothing and looked as though no such front was ever reached)
+    if (cb_whole) std::cout << "[cb_whole] front dsep= " << dsep
+      << " dupd= " << dupd << " level= " << etree_level
+      << ": compressing (not factored; H2 serves as the CB)"
+      << std::endl;
     if (!h2opts.use_gpu()) {
+      step("compress (host)");
       H_->compress(Aelem_seq);
-      H_->factor();
+      step("compressed");
+      if (!cb_whole) { step("factor"); H_->factor(); }   // nothing to elim.
     } else {
       using DistMW_t = DistributedMatrixWrapper<scalar_t>;
       auto local = [](std::vector<DistMW_t>& B) {
@@ -181,10 +277,15 @@ namespace strumpack {
         t_entries += t.elapsed() - t0;
         return done;
       };
+      step("compress (device)");
       H_->compress(Aelem, Asketch, Asketch_device, Aelem_device);
-      H_->factor();
+      step("compressed");
+      if (!cb_whole) { step("factor"); H_->factor(); }   // nothing to elim.
     }
+    if (cb_whole) std::cout << "[cb_whole] front dupd= " << dupd
+      << " level= " << etree_level << ": compressed OK" << std::endl;
 
+    step("get_stat(Mem_Peak)");
 #if defined(STRUMPACK_COUNT_FLOPS)
     auto peak_mem = H_->get_stat("Mem_Peak");
     STRUMPACK_ADD_MEMORY(peak_mem*1.e6);
@@ -192,6 +293,7 @@ namespace strumpack {
     STRUMPACK_ADD_MEMORY((H_->get_stat("Mem_Fill") +
                           H_->get_stat("Mem_Factor")) * 1.e6);
 #endif
+    step("get_stat done");
     if (opts.print_compressed_front_stats()) {
       // as FrontH2OnlyMPI prints, with the share of the entry and sketch
       // callbacks
@@ -211,23 +313,27 @@ namespace strumpack {
     }
 
     // on the GPU, the first solve's setup now, in the factorization
-    if (H_) H_->prepare_solve();
+    step("prepare_solve");
+    if (H_ && !cb_whole) H_->prepare_solve();
+    step("release children");
     if (lchild_) lchild_->release_work_memory();
     if (rchild_) rchild_->release_work_memory();
+    step("done");
     return err_code;
   }
 
   template<typename scalar_t,typename integer_t> void
   FrontH2Only<scalar_t,integer_t>::CB_mult
   (Trans op, const DenseM_t& R, DenseM_t& S) const {
-    if (!H_ || !H_->partial()) { S.zero(); return; }
+    if (!H_ || !H_->cb_available()) { S.zero(); return; }
     // The Schur complement's own product, over all of the update set.  It is
     // symmetric in shape but not in value, so a transpose would need its own
     // call; nothing asks for one yet.
     if (op != Trans::N)
       throw std::invalid_argument
         ("FrontH2Only: the Schur complement is applied untransposed only");
-    H_->partial_schur_mult(R, S);
+    if (H_->cb_whole()) H_->mult(Trans::N, R, S);
+    else H_->partial_schur_mult(R, S);
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -235,7 +341,7 @@ namespace strumpack {
   (const std::vector<std::vector<std::size_t>>& I,
    const std::vector<std::vector<std::size_t>>& J,
    std::vector<DenseM_t>& B) const {
-    if (!H_ || !H_->partial()) {
+    if (!H_ || !H_->cb_available()) {
       for (auto& Bk : B) Bk.zero();
       return;
     }
@@ -250,8 +356,12 @@ namespace strumpack {
   FrontH2Only<scalar_t,integer_t>::CB_extract
   (const std::vector<std::size_t>& I, const std::vector<std::size_t>& J,
    DenseM_t& B) const {
-    if (!H_ || !H_->partial()) { B.zero(); return; }
-    H_->partial_schur_extract(I, J, B);
+    if (!H_ || !H_->cb_available()) { B.zero(); return; }
+    // partial_schur_extract is 0-based into the N22 x N22 Schur complement;
+    // extract_elements is 0-based into the matrix too (it adds the Fortran 1
+    // itself), and for a cb_whole front those index spaces coincide
+    if (H_->cb_whole()) H_->extract_elements(I, J, B);
+    else H_->partial_schur_extract(I, J, B);
   }
 
   template<typename scalar_t,typename integer_t> bool
@@ -260,7 +370,7 @@ namespace strumpack {
    const std::vector<std::vector<std::size_t>>& J,
    const std::vector<bpack::SketchOmega>& W, bool transposed,
    std::vector<CBSketch<scalar_t>>& sketches) const {
-    if (!H_ || !H_->partial()) return true;  // (no contribution block)
+    if (!H_ || !H_->cb_available()) return true;  // (no contribution block)
     std::vector<std::vector<std::size_t>> lW, lO, oO;
     std::vector<bpack::SketchOmega> lw;
     std::vector<std::size_t> of;
@@ -285,7 +395,10 @@ namespace strumpack {
   (const std::vector<std::vector<std::size_t>>& I,
    const std::vector<std::vector<std::size_t>>& J,
    const std::vector<CBBlockTarget>& B, void* stream) const {
-    if (!H_ || !H_->partial() || !this->dim_upd()) return true;
+    // Compressed on the host (a cb_whole joiner): decline so the parent reads
+    // the CB through the host extraction path.
+    if (cb_host_) return false;
+    if (!H_ || !H_->cb_available() || !this->dim_upd()) return true;
     // (as FrontHODLR::extract_CB_sub_matrix_blocks: each block's rows and
     // columns in the update set, and their places in the parent's block)
     const std::size_t nB = I.size();
@@ -384,7 +497,10 @@ namespace strumpack {
    const std::vector<std::vector<std::size_t>>& J,
    const std::vector<bpack::SketchOmega>& W, bool transposed,
    const std::vector<bpack::SketchTarget>& Y, void* stream) const {
-    if (!H_ || !H_->partial()) return true;  // (no contribution block)
+    // Compressed on the host (a cb_whole joiner): decline so the parent
+    // sketches the CB through the host CB_sketches path.
+    if (cb_host_) return false;
+    if (!H_ || !H_->cb_available()) return true;  // (no contribution block)
     std::vector<std::vector<std::size_t>> lW, lO, oO;
     std::vector<bpack::SketchOmega> lw;
     std::vector<std::size_t> of;
@@ -739,7 +855,8 @@ namespace strumpack {
     // the whole Schur complement by entries, in the update set's own order
     std::vector<std::size_t> I(dupd);
     for (std::size_t i=0; i<dupd; i++) I[i] = i;
-    H_->partial_schur_extract(I, I, CB);
+    if (H_->cb_whole()) H_->extract_elements(I, I, CB);
+    else H_->partial_schur_extract(I, I, CB);
     return CB;
   }
 
@@ -812,6 +929,21 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> void
   FrontH2Only<scalar_t,integer_t>::release_work_memory() {
+    if (H_ && H_->cb_whole()) {
+      /*
+       * A cb_whole front eliminates nothing, so the solve never touches it:
+       * forward_multifrontal_solve returns on !dim_sep() after assembling
+       * bupd, and the backward sweep is gated on dim_sep() too.  Its parent
+       * has consumed the contribution block by the time release_work_memory
+       * runs (the parent calls it at the end of its own factorization, after
+       * compressing).  So the WHOLE H2 goes here, not just a Schur
+       * complement -- otherwise every padding node would hold a compressed
+       * dim_upd x dim_upd for the rest of the run, which is the memory this
+       * change exists to reclaim.
+       */
+      H_.reset();
+      return;
+    }
     if (H_ && H_->partial()) H_->partial_schur_release();
   }
 

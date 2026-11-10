@@ -99,6 +99,7 @@ namespace strumpack {
          {"hodlr_disable_less_adapt",    no_argument, 0, 17},
          {"hodlr_BF_entry_n15",          required_argument, 0, 18},
          {"hodlr_use_gpu",               required_argument, 0, 19},
+         {"hodlr_compress_factors",      required_argument, 0, 20},
          {"hodlr_verbose",               no_argument, 0, 'v'},
          {"hodlr_quiet",                 no_argument, 0, 'q'},
          {"help",                        no_argument, 0, 'h'},
@@ -294,6 +295,12 @@ namespace strumpack {
                 << use_gpu() << ")" << std::endl
                 << "#          0 CPU, 1 GPU, 2 GPU with tensor-core GEMMs;"
                 << " all blocks of the HODLR fronts" << std::endl
+                << "#   --hodlr_compress_factors [0|1|2] (default "
+                << H2_compress_factors() << ")" << std::endl
+                << "#          lossy (nvCOMP bitcomp) factors: 0 none,"
+                << " 1 the HODLR fronts' and the dense fronts'," << std::endl
+                << "#          2 the dense fronts' only (needs a build"
+                << " with Bitcomp)" << std::endl
                 << "#   --hodlr_verbose or -v (default "
                 << this->verbose() << ")" << std::endl
                 << "#   --hodlr_quiet or -q (default "

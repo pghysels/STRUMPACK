@@ -299,8 +299,17 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> double
   FrontDense<scalar_t,integer_t>::bitcomp_tol
   (const Opts_t& opts, int etree_level) {
-    if (opts.compression() != CompressionType::H2) return 0.;
-    const int c = opts.H2_options().H2_compress_factors();
+    // Bitcomp compresses the DENSE fronts, the ones sitting below the
+    // compressed ones, so which hierarchical format compresses the large
+    // fronts does not matter: both families offer it, as
+    // --h2_compress_factors and --hodlr_compress_factors, and each reads
+    // its own BPACKOptions -- so the tolerance below must follow that
+    // family's rel_tol, not always the H2 one.
+    const auto comp = opts.compression();
+    const bool h2 = comp == CompressionType::H2;
+    if (!h2 && comp != CompressionType::HODLR) return 0.;
+    const auto& bopts = h2 ? opts.H2_options() : opts.HODLR_options();
+    const int c = bopts.H2_compress_factors();
     if (c != 1 && c != 2) return 0.;
     if (!BitcompPanel<scalar_t>::available()) {
       static std::once_flag warned;
@@ -312,13 +321,14 @@ namespace strumpack {
         if (init) MPI_Comm_rank(MPI_COMM_WORLD, &rank);
 #endif
         if (!rank)
-          std::cerr << "# WARNING: --h2_compress_factors " << c
+          std::cerr << "# WARNING: --" << (h2 ? "h2" : "hodlr")
+                    << "_compress_factors " << c
                     << ": STRUMPACK was built without Bitcomp, the dense"
                     << " fronts stay uncompressed" << std::endl;
       });
       return 0.;
     }
-    return 0.2 * opts.H2_options().rel_tol() / (etree_level + 1);
+    return 0.2 * bopts.rel_tol() / (etree_level + 1);
   }
 
   template<typename scalar_t,typename integer_t> long long

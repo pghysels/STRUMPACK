@@ -179,7 +179,8 @@ namespace strumpack {
                    std::vector<std::vector<integer_t>>& local_upd,
                    std::vector<float>& local_subtree_work,
                    std::vector<integer_t>& dsep_upd, float& dsep_work,
-                   std::vector<integer_t>& dleaf_upd, float& dleaf_work);
+                   std::vector<integer_t>& dleaf_upd, float& dleaf_work,
+                   char& dleaf_comp, char& dsep_comp);
 
     float symb_fact_loc(const Opts_t& opts, integer_t sep,
                         std::vector<std::vector<integer_t>>& upd,
@@ -195,13 +196,14 @@ namespace strumpack {
              std::vector<integer_t>& dleaf_upd,
              std::vector<float>& dist_subtree_work,
              integer_t dsep, int P0, int P, int P0_sib, int P_sib,
-             const MPIComm& fcomm, int level);
+             const MPIComm& fcomm, int level,
+             const std::vector<char>& dcomp);
 
     std::unique_ptr<F_t>
     prop_map_sub_graphs(const Opts_t& opts,
                         const RedistSubTree<integer_t>& tree,
                         int P0, int P, int P0_sib, int P_sib,
-                        const MPIComm& fcomm, int level);
+                        const MPIComm& fcomm, int level, bool force_root);
 
     void comm_dist_sep(integer_t dsep,
                        const std::vector<integer_t>& dupd_send,

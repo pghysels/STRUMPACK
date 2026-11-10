@@ -736,10 +736,41 @@ namespace strumpack {
       int partial() const { return h2_partial_; }
 
       /**
+       * Declare that this H2 IS its front's contribution block in full: the
+       * front eliminates nothing (dim_sep()==0), so there is no F11 to
+       * factor and no Schur complement to form -- the matrix itself is what
+       * the parent wants.  Such a front must NOT be factored, since a
+       * factored H2 can no longer serve its own entries.
+       *
+       * This exists because H2_partial == 0 is otherwise ambiguous: it means
+       * both "a full factorization" and "an F11 of size zero", and
+       * BPACKMatrix used to read h2_partial_ itself as the is-this-partial
+       * flag.  A dim_sep()==0 front then looked like a full factorization,
+       * every CB path took its early-out, and the parent silently received
+       * ZEROS.  The flag separates the two readings.
+       */
+      void set_cb_whole() { cb_whole_ = true; }
+
+      /**
+       * Whether this H2 can serve a contribution block at all -- either the
+       * F22 of a partial factorization, or the whole matrix of a front that
+       * eliminates nothing.  Test THIS, never partial(), before asking for
+       * CB entries or a CB product.
+       */
+      bool cb_available() const { return h2_partial_ > 0 || cb_whole_; }
+
+      /**
+       * \see set_cb_whole
+       */
+      bool cb_whole() const { return cb_whole_; }
+
+      /**
        * The F22 points a partial factorization keeps, which is the order of
-       * the Schur complement it serves.
+       * the Schur complement it serves.  For a cb_whole() matrix that is all
+       * of its rows: nothing was eliminated, so nothing was dropped.
        */
       int partial_schur_rows() const {
+        if (cb_whole_) return rows_;
         return h2_partial_ > 0 ? rows_ - h2_partial_ : 0;
       }
 
@@ -817,6 +848,9 @@ namespace strumpack {
       bool h2_compression_only_ = false;
       bool gpu_ = false;           // applied on the GPU: gpu_call_lock
       int h2_partial_ = 0;         // H2_partial: the leading F11 points
+      // this H2 is its front's whole contribution block: nothing eliminated,
+      // not factored, served as-is.  \see set_cb_whole
+      bool cb_whole_ = false;
       // the spatial dimension of the points an H2 was built from, which sets
       // how its tree splits (2^h2_dim_ children a level)
       int h2_dim_ = 0;

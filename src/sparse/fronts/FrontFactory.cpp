@@ -26,6 +26,7 @@
  *             Division).
  *
  */
+#include <atomic>
 #include <iostream>
 #include <algorithm>
 
@@ -67,23 +68,47 @@ namespace strumpack {
   std::unique_ptr<Front<scalar_t,integer_t>> create_frontal_matrix
   (const SPOptions<scalar_t>& opts, integer_t s, integer_t sbegin,
    integer_t send, std::vector<integer_t>& upd,
-   int level, FrontCounter& fc, bool root) {
+   int level, FrontCounter& fc, bool root, bool force_compress) {
     auto dsep = send - sbegin;
     auto dupd = upd.size();
+    /*
+     * force_compress carries the invariant "a compressed front's parent is
+     * compressed too" (EliminationTree.cpp::compressed_closure).  It applies
+     * to a dim_sep==0 front as well: that front eliminates nothing, so it is
+     * compressed but NOT factored and its H2 serves as its contribution
+     * block in full (BPACKMatrix::set_cb_whole) -- which is the whole point,
+     * since the padding nodes in a separator tree are exactly the dense
+     * parents the invariant exists to remove.
+     *
+     * Report the fronts this actually changes, capped.  A forced front is by
+     * definition one the size gate declined, so it is where anything new can
+     * go wrong, and knowing its dsep/dupd is the difference between a fix
+     * and a guess.
+     */
+    if (force_compress && opts.compression() != CompressionType::NONE &&
+        !is_compressed(int(dsep), int(dupd), opts)) {
+      static std::atomic<int> said{0};
+      if (said.fetch_add(1) < 12)
+        std::cout << "[forced] compressing a front the size gate declined:"
+                  << " dsep= " << dsep << " dupd= " << dupd
+                  << " level= " << level
+                  << (dsep == 0 ? "  (cb_whole: eliminates nothing)" : "")
+                  << std::endl;
+    }
     std::unique_ptr<Front<scalar_t,integer_t>> front;
     switch (opts.compression()) {
     case CompressionType::NONE: {
       // see below
     } break;
     case CompressionType::HSS: {
-      if (is_HSS(dsep, dupd, opts)) {
+      if (force_compress || is_HSS(dsep, dupd, opts)) {
         front = std::make_unique<FrontHSS<scalar_t,integer_t>>
           (s, sbegin, send, upd);
         if (root) fc.HSS++;
       }
     } break;
     case CompressionType::BLR: {
-      if (is_BLR(dsep, dupd, opts)) {
+      if (force_compress || is_BLR(dsep, dupd, opts)) {
         front = std::make_unique<FrontBLR<scalar_t,integer_t>>
           (s, sbegin, send, upd);
         if (root) fc.BLR++;
@@ -92,7 +117,7 @@ namespace strumpack {
     case CompressionType::H2:
     case CompressionType::HODLR: {
 #if defined(STRUMPACK_USE_BPACK)
-      if (is_HODLR(dsep, dupd, opts)) {
+      if (force_compress || is_HODLR(dsep, dupd, opts)) {
         // --sp_compression h2 carries two schemes: --h2_only 1 holds the
         // whole front as one partially factored H2 (no butterfly blocks),
         // anything else keeps the H2 F11 with butterfly F12/F21 and a
@@ -110,7 +135,7 @@ namespace strumpack {
     } break;
     case CompressionType::BLR_HODLR: {
 #if defined(STRUMPACK_USE_BPACK)
-      if (is_HODLR(dsep, dupd, opts, 0)) {
+      if (force_compress || is_HODLR(dsep, dupd, opts, 0)) {
         front = std::make_unique<FrontHODLR<scalar_t,integer_t>>
           (s, sbegin, send, upd);
         if (root) fc.HODLR++;
@@ -124,7 +149,7 @@ namespace strumpack {
     } break;
     case CompressionType::ZFP_BLR_HODLR: {
 #if defined(STRUMPACK_USE_BPACK)
-      if (is_HODLR(dsep, dupd, opts, 0)) {
+      if (force_compress || is_HODLR(dsep, dupd, opts, 0)) {
         front = std::make_unique<FrontHODLR<scalar_t,integer_t>>
           (s, sbegin, send, upd);
         if (root) fc.HODLR++;
@@ -146,7 +171,7 @@ namespace strumpack {
     case CompressionType::LOSSLESS:
     case CompressionType::LOSSY: {
 #if defined(STRUMPACK_USE_ZFP)
-      if (is_lossy(dsep, dupd, opts)) {
+      if (force_compress || is_lossy(dsep, dupd, opts)) {
         front = std::make_unique<FrontLossy<scalar_t,integer_t>>
           (s, sbegin, send, upd);
         if (root) fc.lossy++;
@@ -195,50 +220,50 @@ namespace strumpack {
   // explicit template instantiations
   template std::unique_ptr<Front<float,int>>
   create_frontal_matrix(const SPOptions<float>& opts, int s, int sbegin, int send,
-                        std::vector<int>& upd, int level, FrontCounter& fc, bool root);
+                        std::vector<int>& upd, int level, FrontCounter& fc, bool root, bool force_compress);
   template std::unique_ptr<Front<double,int>>
   create_frontal_matrix(const SPOptions<double>& opts, int s, int sbegin, int send,
-                        std::vector<int>& upd, int level, FrontCounter& fc, bool root);
+                        std::vector<int>& upd, int level, FrontCounter& fc, bool root, bool force_compress);
   template std::unique_ptr<Front<std::complex<float>,int>>
   create_frontal_matrix(const SPOptions<std::complex<float>>& opts, int s, int sbegin, int send,
-                        std::vector<int>& upd, int level, FrontCounter& fc, bool root);
+                        std::vector<int>& upd, int level, FrontCounter& fc, bool root, bool force_compress);
   template std::unique_ptr<Front<std::complex<double>,int>>
   create_frontal_matrix(const SPOptions<std::complex<double>>& opts, int s, int sbegin, int send,
-                        std::vector<int>& upd, int level, FrontCounter& fc, bool root);
+                        std::vector<int>& upd, int level, FrontCounter& fc, bool root, bool force_compress);
 
   template std::unique_ptr<Front<float,long int>>
   create_frontal_matrix(const SPOptions<float>& opts, long int s, long int sbegin,
                         long int send, std::vector<long int>& upd,
-                        int level, FrontCounter& fc, bool root);
+                        int level, FrontCounter& fc, bool root, bool force_compress);
   template std::unique_ptr<Front<double,long int>>
   create_frontal_matrix(const SPOptions<double>& opts, long int s, long int sbegin,
                         long int send, std::vector<long int>& upd,
-                        int level, FrontCounter& fc, bool root);
+                        int level, FrontCounter& fc, bool root, bool force_compress);
   template std::unique_ptr<Front<std::complex<float>,long int>>
   create_frontal_matrix(const SPOptions<std::complex<float>>& opts, long int s,
                         long int sbegin, long int send, std::vector<long int>& upd,
-                        int level, FrontCounter& fc, bool root);
+                        int level, FrontCounter& fc, bool root, bool force_compress);
   template std::unique_ptr<Front<std::complex<double>,long int>>
   create_frontal_matrix(const SPOptions<std::complex<double>>& opts, long int s,
                         long int sbegin, long int send, std::vector<long int>& upd,
-                        int level, FrontCounter& fc, bool root);
+                        int level, FrontCounter& fc, bool root, bool force_compress);
 
   template std::unique_ptr<Front<float,long long int>>
   create_frontal_matrix(const SPOptions<float>& opts, long long int s, long long int sbegin,
                         long long int send, std::vector<long long int>& upd,
-                        int level, FrontCounter& fc, bool root);
+                        int level, FrontCounter& fc, bool root, bool force_compress);
   template std::unique_ptr<Front<double,long long int>>
   create_frontal_matrix(const SPOptions<double>& opts, long long int s, long long int sbegin,
                         long long int send, std::vector<long long int>& upd,
-                        int level, FrontCounter& fc, bool root);
+                        int level, FrontCounter& fc, bool root, bool force_compress);
   template std::unique_ptr<Front<std::complex<float>,long long int>>
   create_frontal_matrix(const SPOptions<std::complex<float>>& opts, long long int s,
                         long long int sbegin, long long int send, std::vector<long long int>& upd,
-                        int level, FrontCounter& fc, bool root);
+                        int level, FrontCounter& fc, bool root, bool force_compress);
   template std::unique_ptr<Front<std::complex<double>,long long int>>
   create_frontal_matrix(const SPOptions<std::complex<double>>& opts, long long int s,
                         long long int sbegin, long long int send, std::vector<long long int>& upd,
-                        int level, FrontCounter& fc, bool root);
+                        int level, FrontCounter& fc, bool root, bool force_compress);
 
 
 #if defined(STRUMPACK_USE_MPI)
@@ -246,20 +271,45 @@ namespace strumpack {
   std::unique_ptr<FrontMPI<scalar_t,integer_t>> create_frontal_matrix
   (const SPOptions<scalar_t>& opts, integer_t s,
    integer_t sbegin, integer_t send, std::vector<integer_t>& upd,
-   int level, FrontCounter& fc, const MPIComm& comm, int P, bool root) {
+   int level, FrontCounter& fc, const MPIComm& comm, int P, bool root,
+   bool force_compress) {
     auto dsep = send - sbegin;
     auto dupd = upd.size();
+    /*
+     * force_compress carries the invariant "a compressed front's parent is
+     * compressed too" (EliminationTree.cpp::compressed_closure).  It applies
+     * to a dim_sep==0 front as well: that front eliminates nothing, so it is
+     * compressed but NOT factored and its H2 serves as its contribution
+     * block in full (BPACKMatrix::set_cb_whole) -- which is the whole point,
+     * since the padding nodes in a separator tree are exactly the dense
+     * parents the invariant exists to remove.
+     *
+     * Report the fronts this actually changes, capped.  A forced front is by
+     * definition one the size gate declined, so it is where anything new can
+     * go wrong, and knowing its dsep/dupd is the difference between a fix
+     * and a guess.
+     */
+    if (force_compress && opts.compression() != CompressionType::NONE &&
+        !is_compressed(int(dsep), int(dupd), opts)) {
+      static std::atomic<int> said{0};
+      if (said.fetch_add(1) < 12)
+        std::cout << "[forced] compressing a front the size gate declined:"
+                  << " dsep= " << dsep << " dupd= " << dupd
+                  << " level= " << level
+                  << (dsep == 0 ? "  (cb_whole: eliminates nothing)" : "")
+                  << std::endl;
+    }
     std::unique_ptr<FrontMPI<scalar_t,integer_t>> front;
     switch (opts.compression()) {
     case CompressionType::HSS: {
-      if (is_HSS(dsep, dupd, opts)) {
+      if (force_compress || is_HSS(dsep, dupd, opts)) {
         front = std::make_unique<FrontHSSMPI<scalar_t,integer_t>>
           (s, sbegin, send, upd, comm, P);
         if (root) fc.HSS++;
       }
     } break;
     case CompressionType::BLR: {
-      if (is_BLR(dsep, dupd, opts)) {
+      if (force_compress || is_BLR(dsep, dupd, opts)) {
         front = std::make_unique<FrontBLRMPI<scalar_t,integer_t>>
           (s, sbegin, send, upd, comm, P, opts.BLR_options().leaf_size());
         if (root) fc.BLR++;
@@ -268,7 +318,7 @@ namespace strumpack {
     case CompressionType::H2:
     case CompressionType::HODLR: {
 #if defined(STRUMPACK_USE_BPACK)
-      if (is_HODLR(dsep, dupd, opts)) {
+      if (force_compress || is_HODLR(dsep, dupd, opts)) {
         // the two schemes --sp_compression h2 carries, as in the
         // sequential factory above
         if (opts.compression() == CompressionType::H2 &&
@@ -290,7 +340,7 @@ namespace strumpack {
     } break;
     case CompressionType::BLR_HODLR: {
 #if defined(STRUMPACK_USE_BPACK)
-      if (is_HODLR(dsep, dupd, opts, 0)) {
+      if (force_compress || is_HODLR(dsep, dupd, opts, 0)) {
         front = std::make_unique<FrontHODLRMPI<scalar_t,integer_t>>
           (s, sbegin, send, upd, comm, P);
         if (root) fc.HODLR++;
@@ -304,7 +354,7 @@ namespace strumpack {
     } break;
     case CompressionType::ZFP_BLR_HODLR: {
 #if defined(STRUMPACK_USE_BPACK)
-      if (is_HODLR(dsep, dupd, opts, 0)) {
+      if (force_compress || is_HODLR(dsep, dupd, opts, 0)) {
         front = std::make_unique<FrontHODLRMPI<scalar_t,integer_t>>
           (s, sbegin, send, upd, comm, P);
         if (root) fc.HODLR++;
@@ -332,53 +382,53 @@ namespace strumpack {
   template std::unique_ptr<FrontMPI<float,int>>
   create_frontal_matrix(const SPOptions<float>& opts, int s, int sbegin, int send,
                         std::vector<int>& upd, int level, FrontCounter& fc,
-                        const MPIComm& comm, int P, bool root);
+                        const MPIComm& comm, int P, bool root, bool force_compress);
   template std::unique_ptr<FrontMPI<double,int>>
   create_frontal_matrix(const SPOptions<double>& opts, int s, int sbegin, int send,
                         std::vector<int>& upd, int level, FrontCounter& fc,
-                        const MPIComm& comm, int P, bool root);
+                        const MPIComm& comm, int P, bool root, bool force_compress);
   template std::unique_ptr<FrontMPI<std::complex<float>,int>>
   create_frontal_matrix(const SPOptions<std::complex<float>>& opts, int s, int sbegin, int send,
                         std::vector<int>& upd, int level, FrontCounter& fc,
-                        const MPIComm& comm, int P, bool root);
+                        const MPIComm& comm, int P, bool root, bool force_compress);
   template std::unique_ptr<FrontMPI<std::complex<double>,int>>
   create_frontal_matrix(const SPOptions<std::complex<double>>& opts, int s, int sbegin, int send,
                         std::vector<int>& upd, int level, FrontCounter& fc,
-                        const MPIComm& comm, int P, bool root);
+                        const MPIComm& comm, int P, bool root, bool force_compress);
 
   template std::unique_ptr<FrontMPI<float,long int>>
   create_frontal_matrix(const SPOptions<float>& opts, long int s, long int sbegin,
                         long int send, std::vector<long int>& upd, int level,
-                        FrontCounter& fc, const MPIComm& comm, int P, bool root);
+                        FrontCounter& fc, const MPIComm& comm, int P, bool root, bool force_compress);
   template std::unique_ptr<FrontMPI<double,long int>>
   create_frontal_matrix(const SPOptions<double>& opts, long int s, long int sbegin,
                         long int send, std::vector<long int>& upd, int level,
-                        FrontCounter& fc, const MPIComm& comm, int P, bool root);
+                        FrontCounter& fc, const MPIComm& comm, int P, bool root, bool force_compress);
   template std::unique_ptr<FrontMPI<std::complex<float>,long int>>
   create_frontal_matrix(const SPOptions<std::complex<float>>& opts, long int s,
                         long int sbegin, long int send, std::vector<long int>& upd,
-                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root);
+                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root, bool force_compress);
   template std::unique_ptr<FrontMPI<std::complex<double>,long int>>
   create_frontal_matrix(const SPOptions<std::complex<double>>& opts, long int s,
                         long int sbegin, long int send, std::vector<long int>& upd,
-                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root);
+                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root, bool force_compress);
 
   template std::unique_ptr<FrontMPI<float,long long int>>
   create_frontal_matrix(const SPOptions<float>& opts, long long int s, long long int sbegin,
                         long long int send, std::vector<long long int>& upd,
-                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root);
+                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root, bool force_compress);
   template std::unique_ptr<FrontMPI<double,long long int>>
   create_frontal_matrix(const SPOptions<double>& opts, long long int s, long long int sbegin,
                         long long int send, std::vector<long long int>& upd,
-                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root);
+                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root, bool force_compress);
   template std::unique_ptr<FrontMPI<std::complex<float>,long long int>>
   create_frontal_matrix(const SPOptions<std::complex<float>>& opts, long long int s,
                         long long int sbegin, long long int send, std::vector<long long int>& upd,
-                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root);
+                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root, bool force_compress);
   template std::unique_ptr<FrontMPI<std::complex<double>,long long int>>
   create_frontal_matrix(const SPOptions<std::complex<double>>& opts, long long int s,
                         long long int sbegin, long long int send, std::vector<long long int>& upd,
-                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root);
+                        int level, FrontCounter& fc, const MPIComm& comm, int P, bool root, bool force_compress);
 
 #endif
 

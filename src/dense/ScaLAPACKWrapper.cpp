@@ -29,6 +29,10 @@
 
 #include "ScaLAPACKWrapper.hpp"
 #include "StrumpackFortranCInterface.h"
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdio>
 
 #define BLACSCTXTSIZE 9
 #define BLACSdtype    0
@@ -1091,11 +1095,69 @@ namespace strumpack {
         (&trans, &m, &n, a, &ia, &ja, desca, c, &ic, &jc, descc);
     }
 
+
+    /*
+     * ScaLAPACK's REDIST (p?gemr2d) cannot move more than 2 GiB of a single
+     * submatrix, and it does not say so: REDIST/SRC/p?gemr2.c sizes its
+     * buffer with
+     *     setmemory(&ptr, blocksize)
+     *       -> mr2d_malloc(blocksize * sizeof(elem))
+     * where the byte product is computed in 64 bits but handed through the
+     * prototype-less declaration `extern void *mr2d_malloc();` into
+     * `mr2d_malloc(Int n)` with `#define Int int` (REDIST/SRC/redist.h), so
+     * it is TRUNCATED to 32 bits.  A count in [2,4) GiB truncates NEGATIVE,
+     * malloc fails, and ScaLAPACK prints "xxmr2d:out of memory" and calls
+     * exit(2) -- a clean-looking message that reads like memory pressure but
+     * fires on a node with hundreds of GB free.  That is what killed every
+     * arm of the NSTX-U order-3 run (job 61063332) at the top of the
+     * elimination tree, where the sketches get wide.  Worse, a count in
+     * [4,6) GiB truncates to a small POSITIVE number: a silent
+     * under-allocation, so staying clear of the limit also protects against
+     * a corruption we have simply not hit yet.
+     *
+     * A redistribution is a pure copy -- no arithmetic -- so splitting it
+     * into column ranges is bitwise identical to one call, and p?gemr2d
+     * already takes the submatrix offsets (ja, jb) that make the split free.
+     * Chunking here, in the one wrapper every call site goes through, keeps
+     * gather/all_gather/scatter/copy under the limit without each of them
+     * having to know about it.  The cap is half the limit: the per-rank
+     * buffer is bounded by the whole submatrix, but the redist code sizes it
+     * from block intersections, so leave room rather than sit at the edge.
+     */
+    static int gemr2d_col_chunk(int m, int n, std::size_t elem_size) {
+      const std::size_t cap = std::size_t(1) << 30;   // 1 GiB
+      if (m <= 0 || n <= 0) return n;
+      const std::size_t col_bytes =
+        std::max(std::size_t(m) * elem_size, std::size_t(1));
+      if (col_bytes * std::size_t(n) <= cap) return n;
+      // at least one column, or a tall enough matrix would loop forever
+      const int nb = int(std::max(std::size_t(1),
+                                  std::min(cap / col_bytes, std::size_t(n))));
+      // Say so the first few times: a redistribution this big is the one
+      // thing that used to end the run, and knowing WHICH one is over the
+      // limit is what turned "xxmr2d:out of memory" from a memory-pressure
+      // red herring into a one-line fix.  Capped, so it cannot become noise.
+      static std::atomic<int> said{0};
+      if (said.fetch_add(1) < 4)
+        std::fprintf(stderr, "[pgemr2d] %d x %d of %zu B = %.2f GB > 1 GB: "
+                     "redistributing in %d column chunks of %d "
+                     "(ScaLAPACK REDIST truncates its buffer size to int)\n",
+                     m, n, elem_size,
+                     double(col_bytes) * double(n) / 1e9,
+                     (n + nb - 1) / nb, nb);
+      return nb;
+    }
+
     void pgemr2d
-    (int m, int n, const float* a, int ia, int ja, const int *desca,
+    (int m, int n,
+     const float* a, int ia, int ja, const int *desca,
      float* b, int ib, int jb, const int *descb, int ctxt) {
-      STRUMPACK_FC_GLOBAL(psgemr2d,PSGEMR2D)
-        (&m, &n, a, &ia, &ja, desca, b, &ib, &jb, descb, &ctxt);
+      const int nb = gemr2d_col_chunk(m, n, sizeof(float));
+      for (int c=0; c<n; c+=nb) {
+        int nc = std::min(nb, n-c), jac = ja+c, jbc = jb+c;
+        STRUMPACK_FC_GLOBAL(psgemr2d,PSGEMR2D)
+          (&m, &nc, a, &ia, &jac, desca, b, &ib, &jbc, descb, &ctxt);
+      }
     }
     void pgemr2d
     (int m, int n, const double* a, int ia, int ja, const int *desca,
@@ -1105,22 +1167,34 @@ namespace strumpack {
       assert(desca[BLACSctxt]==-1 || n+ja-1 <= desca[BLACSn]);
       assert(descb[BLACSctxt]==-1 || n+jb-1 <= descb[BLACSn]);
       assert(ia >= 0 && ja >= 0 && ib >= 0 && jb >= 0);
-      STRUMPACK_FC_GLOBAL(pdgemr2d,PDGEMR2D)
-        (&m, &n, a, &ia, &ja, desca, b, &ib, &jb, descb, &ctxt);
+      const int nb = gemr2d_col_chunk(m, n, sizeof(double));
+      for (int c=0; c<n; c+=nb) {
+        int nc = std::min(nb, n-c), jac = ja+c, jbc = jb+c;
+        STRUMPACK_FC_GLOBAL(pdgemr2d,PDGEMR2D)
+          (&m, &nc, a, &ia, &jac, desca, b, &ib, &jbc, descb, &ctxt);
+      }
     }
     void pgemr2d
     (int m, int n,
      const std::complex<float>* a, int ia, int ja, const int *desca,
      std::complex<float>* b, int ib, int jb, const int *descb, int ctxt) {
-      STRUMPACK_FC_GLOBAL(pcgemr2d,PCGEMR2D)
-        (&m, &n, a, &ia, &ja, desca, b, &ib, &jb, descb, &ctxt);
+      const int nb = gemr2d_col_chunk(m, n, sizeof(std::complex<float>));
+      for (int c=0; c<n; c+=nb) {
+        int nc = std::min(nb, n-c), jac = ja+c, jbc = jb+c;
+        STRUMPACK_FC_GLOBAL(pcgemr2d,PCGEMR2D)
+          (&m, &nc, a, &ia, &jac, desca, b, &ib, &jbc, descb, &ctxt);
+      }
     }
     void pgemr2d
     (int m, int n,
      const std::complex<double>* a, int ia, int ja, const int *desca,
      std::complex<double>* b, int ib, int jb, const int *descb, int ctxt) {
-      STRUMPACK_FC_GLOBAL(pzgemr2d,PZGEMR2D)
-        (&m, &n, a, &ia, &ja, desca, b, &ib, &jb, descb, &ctxt);
+      const int nb = gemr2d_col_chunk(m, n, sizeof(std::complex<double>));
+      for (int c=0; c<n; c+=nb) {
+        int nc = std::min(nb, n-c), jac = ja+c, jbc = jb+c;
+        STRUMPACK_FC_GLOBAL(pzgemr2d,PZGEMR2D)
+          (&m, &nc, a, &ia, &jac, desca, b, &ib, &jbc, descb, &ctxt);
+      }
     }
 
     void ptranc

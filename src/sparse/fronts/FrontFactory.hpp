@@ -177,7 +177,8 @@ namespace strumpack {
   std::unique_ptr<Front<scalar_t,integer_t>> create_frontal_matrix
   (const SPOptions<scalar_t>& opts, integer_t s, integer_t sbegin,
    integer_t send, std::vector<integer_t>& upd,
-   int level, FrontCounter& fc, bool root=true);
+   int level, FrontCounter& fc, bool root=true,
+   bool force_compress=false);
 
 
 #if defined(STRUMPACK_USE_MPI)
@@ -185,7 +186,8 @@ namespace strumpack {
   std::unique_ptr<FrontMPI<scalar_t,integer_t>> create_frontal_matrix
   (const SPOptions<scalar_t>& opts, integer_t s,
    integer_t sbegin, integer_t send, std::vector<integer_t>& upd,
-   int level, FrontCounter& fc, const MPIComm& comm, int P, bool root);
+   int level, FrontCounter& fc, const MPIComm& comm, int P, bool root,
+   bool force_compress=false);
 #endif
 
 } // end namespace strumpack

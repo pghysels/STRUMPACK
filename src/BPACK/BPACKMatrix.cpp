@@ -850,6 +850,7 @@ namespace strumpack {
       h2_compression_only_ = h.h2_compression_only_;
       gpu_ = h.gpu_;
       h2_partial_ = h.h2_partial_;
+      cb_whole_ = h.cb_whole_;
       h2_dim_ = h.h2_dim_;
       std::swap(h2_elem_, h.h2_elem_);
       std::swap(h2_send_, h.h2_send_);
@@ -1178,6 +1179,10 @@ namespace strumpack {
     template<typename scalar_t> void
     BPACKMatrix<scalar_t>::prepare_solve() const {
       if (!gpu_ || c_->is_null()) return;
+      // a cb_whole matrix is never solved through -- its front eliminates
+      // nothing -- and it is deliberately NOT factored, so neither branch
+      // below would be legal on it
+      if (cb_whole_) return;
       DenseM_t B(lrows_, 1), X(lrows_, 1);
       B.zero();
       if (h2_partial_) {

@@ -36,6 +36,55 @@
 
 namespace strumpack {
 
+  /*
+   * THE INVARIANT: a compressed front's parent is compressed too.
+   *
+   * It does not hold on its own, which is not obvious -- a front is
+   * compressed when its SEPARATOR passes a size threshold, and separators
+   * grow towards the root, so one expects the compressed fronts to form the
+   * top of the tree.  But a separator tree also carries nodes that eliminate
+   * (almost) nothing, among them the dim_sep==0 padding that setup_tree
+   * fixes up below.  Such a node can never pass the threshold, so it is laid
+   * down as a DENSE front sitting above whatever it merges -- and a dense
+   * parent makes its compressed child expand its entire Schur complement
+   * densely (FrontHODLRMPI::extend_add_copy_to_buffers -> get_dense_CB), on
+   * the child's own grid.  That is dim_upd^2 where the whole point of
+   * compressing was not to have it: on NSTX-U order 3 (21.5M complex
+   * unknowns, dim_upd 34866) it is 19.5 GB a copy, and it OOM-killed three
+   * arms of job 61067496 at 96-103 GB a rank.
+   *
+   * So: compress a node if IT passes the gate or ANY descendant does.  This
+   * only ever ADDS compression -- every front compressed before is still
+   * compressed -- and it makes the compressed set closed under taking
+   * parents, which is the invariant.  The closure is computed here, once,
+   * because the tree is built parent-first and a node cannot ask its
+   * children what they turned out to be.
+   */
+  template<typename scalar_t,typename integer_t> std::vector<char>
+  compressed_closure(const SPOptions<scalar_t>& opts,
+                     const SeparatorTree<integer_t>& tree,
+                     const std::vector<std::vector<integer_t>>& upd) {
+    const integer_t n = tree.separators();
+    std::vector<char> c(n, 0);
+    if (opts.compression() == CompressionType::NONE) return c;
+    for (integer_t i=0; i<n; i++)
+      c[i] = is_compressed(int(tree.sizes[i+1] - tree.sizes[i]),
+                           int(upd[i].size()), opts) ? 1 : 0;
+    // Upward sweep.  Driven by the parent array rather than by node order,
+    // so it does not depend on how the separators happen to be numbered;
+    // it converges in at most the tree's depth, and n is the bound.
+    for (integer_t it=0; it<n; it++) {
+      bool changed = false;
+      for (integer_t i=0; i<n; i++)
+        if (c[i] && !tree.is_root(i)) {
+          auto pa = tree.parent[i];
+          if (pa >= 0 && pa < n && !c[pa]) { c[pa] = 1; changed = true; }
+        }
+      if (!changed) break;
+    }
+    return c;
+  }
+
   template<typename scalar_t,typename integer_t>
   EliminationTree<scalar_t,integer_t>::EliminationTree
   (const SPOptions<scalar_t>& opts, const SpMat_t& A,
@@ -44,7 +93,8 @@ namespace strumpack {
 #pragma omp parallel default(shared)
 #pragma omp single
     symbolic_factorization(A, sep_tree, sep_tree.root(), upd);
-    root_ = setup_tree(opts, A, sep_tree, upd, sep_tree.root(), 0);
+    auto force = compressed_closure(opts, sep_tree, upd);
+    root_ = setup_tree(opts, A, sep_tree, upd, sep_tree.root(), 0, force);
   }
 
   template<typename scalar_t,typename integer_t>
@@ -128,7 +178,7 @@ namespace strumpack {
   (const SPOptions<scalar_t>& opts, const SpMat_t& A,
    SeparatorTree<integer_t>& sep_tree,
    std::vector<std::vector<integer_t>>& upd,
-   integer_t sep, int level) {
+   integer_t sep, int level, const std::vector<char>& force) {
     auto sep_begin = sep_tree.sizes[sep];
     auto sep_end = sep_tree.sizes[sep+1];
     auto dim_sep = sep_end - sep_begin;
@@ -138,13 +188,16 @@ namespace strumpack {
     if (dim_sep == 0 && sep_tree.lch[sep] != -1)
       sep_begin = sep_end = sep_tree.sizes[sep_tree.rch[sep]+1];
     auto front = create_frontal_matrix<scalar_t,integer_t>
-      (opts, sep, sep_begin, sep_end, upd[sep], level, nr_fronts_);
+      (opts, sep, sep_begin, sep_end, upd[sep], level, nr_fronts_, true,
+       sep < integer_t(force.size()) ? force[sep] != 0 : false);
     if (sep_tree.lch[sep] != -1)
       front->set_lchild
-        (setup_tree(opts, A, sep_tree, upd, sep_tree.lch[sep], level+1));
+        (setup_tree(opts, A, sep_tree, upd, sep_tree.lch[sep], level+1,
+                    force));
     if (sep_tree.rch[sep] != -1)
       front->set_rchild
-        (setup_tree(opts, A, sep_tree, upd, sep_tree.rch[sep], level+1));
+        (setup_tree(opts, A, sep_tree, upd, sep_tree.rch[sep], level+1,
+                    force));
     return front;
   }
 
