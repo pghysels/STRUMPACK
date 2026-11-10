@@ -135,9 +135,31 @@ namespace strumpack {
        * the CHILD's grid (often only 2 ranks), and that is where the host
        * memory went: three arms of job 61067496 OOM-killed at 96-103 GB a
        * rank.  Print the sizes, capped, so this is settled by data.
+       *
+       * Test the child's type POSITIVELY against the compressed formats.
+       * The earlier test was `type().find("Dense") == npos`, i.e. "not
+       * dense", which flags every dense front whose class name does not
+       * happen to contain "Dense" -- FrontGPU above all, but also
+       * FrontMAGMA and FrontMPI.  FrontGPU IS a dense front: it is built in
+       * the dense branch of create_frontal_matrix and counted fc.dense++,
+       * precisely so that an H2 or HODLR parent can read a dense child's
+       * contribution block by entries and by products.  That false positive
+       * reported 30 "violations" an arm in job 61098140 (all 120 printed
+       * lines across the four arms named a FrontGPU child, none named a
+       * compressed one) while the invariant was in fact intact, and it only
+       * appeared past 64 ranks because the finer partition turns these
+       * children from FrontDenseMPI, which does contain "Dense", into
+       * sequential FrontGPU, which does not.
        */
+      auto compressed_child = [](const std::string& t) {
+        return t.find("H2") != std::string::npos ||
+               t.find("HODLR") != std::string::npos ||
+               t.find("HSS") != std::string::npos ||
+               t.find("BLR") != std::string::npos ||
+               t.find("Lossy") != std::string::npos;
+      };
       static std::atomic<int> said{0};
-      if (ch->type().find("Dense") == std::string::npos &&
+      if (compressed_child(ch->type()) &&
           ch->dim_upd() > 4096 && said.fetch_add(1) < 6)
         std::cout << "[dense-parent] dense front dsep= " << this->dim_sep()
                   << " dupd= " << this->dim_upd() << " has a " << ch->type()
