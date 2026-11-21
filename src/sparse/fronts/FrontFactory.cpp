@@ -148,8 +148,20 @@ namespace strumpack {
       }
     } break;
     case CompressionType::ZFP_BLR_HODLR: {
+      /* A hybrid picks per front by size, so force_compress belongs on the
+       * LAST branch, not the first.  On the first it decides every front the
+       * closure marks, and the closure marks nearly all of them: it seeds
+       * from is_compressed, which ORs in is_lossy, whose threshold defaults
+       * to 8 separator points.  The scheme then collapsed to HODLR
+       * everywhere -- 60,156 HODLR fronts, 0 BLR, 0 ZFP on 100^3, and SIGFPE
+       * on every rank from the tiny ones.  Here the size gates choose, and a
+       * forced front no gate claims becomes lossy, which still honours the
+       * invariant that a compressed front's parent is compressed and is the
+       * cheapest way to honour it.  (The upstream tree carries no
+       * force_compress on this branch at all.)
+       */
 #if defined(STRUMPACK_USE_BPACK)
-      if (force_compress || is_HODLR(dsep, dupd, opts, 0)) {
+      if (is_HODLR(dsep, dupd, opts, 0)) {
         front = std::make_unique<FrontHODLR<scalar_t,integer_t>>
           (s, sbegin, send, upd);
         if (root) fc.HODLR++;
@@ -161,7 +173,7 @@ namespace strumpack {
         if (root) fc.BLR++;
       }
 #if defined(STRUMPACK_USE_ZFP)
-      if (!front && is_lossy(dsep, dupd, opts, 2)) {
+      if (!front && (force_compress || is_lossy(dsep, dupd, opts, 2))) {
         front = std::make_unique<FrontLossy<scalar_t,integer_t>>
           (s, sbegin, send, upd);
         if (root) fc.lossy++;
@@ -353,8 +365,14 @@ namespace strumpack {
       }
     } break;
     case CompressionType::ZFP_BLR_HODLR: {
+      /* Same as the sequential hybrid above: the size gates choose, and
+       * force_compress does not pin every marked front to HODLR.  There is
+       * no lossy branch here because a distributed lossy front is a
+       * FrontDenseMPI that compresses its own factors, which is what a
+       * forced front falls through to below.
+       */
 #if defined(STRUMPACK_USE_BPACK)
-      if (force_compress || is_HODLR(dsep, dupd, opts, 0)) {
+      if (is_HODLR(dsep, dupd, opts, 0)) {
         front = std::make_unique<FrontHODLRMPI<scalar_t,integer_t>>
           (s, sbegin, send, upd, comm, P);
         if (root) fc.HODLR++;
