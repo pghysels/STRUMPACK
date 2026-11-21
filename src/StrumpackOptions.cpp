@@ -189,6 +189,8 @@ namespace strumpack {
        {"sp_synthetic_coords",          required_argument, 0, 53},
        {"sp_synthetic_coords_dim",      required_argument, 0, 54},
        {"sp_synthetic_coords_alpha",    required_argument, 0, 55},
+       {"sp_enable_equil",              no_argument, 0, 56},
+       {"sp_disable_equil",             no_argument, 0, 57},
        {"sp_verbose",                   no_argument, 0, 'v'},
        {"sp_quiet",                     no_argument, 0, 'q'},
        {"help",                         no_argument, 0, 'h'},
@@ -450,6 +452,8 @@ namespace strumpack {
         iss >> synthetic_coord_alpha_;
         set_synthetic_coordinate_alpha(synthetic_coord_alpha_);
       } break;
+      case 56: enable_equilibration(); break;
+      case 57: disable_equilibration(); break;
       case 'h': { describe_options(); } break;
       case 'v': set_verbose(true); break;
       case 'q': set_verbose(false); break;
@@ -573,6 +577,9 @@ namespace strumpack {
     std::cout << "#   --sp_disable_indirect_sampling" << std::endl;
     std::cout << "#   --sp_enable_replace_tiny_pivots" << std::endl;
     std::cout << "#   --sp_disable_replace_tiny_pivots" << std::endl;
+    std::cout << "#   --sp_enable_equil (default "
+              << (use_equilibration() ? "on" : "off") << ")" << std::endl;
+    std::cout << "#   --sp_disable_equil" << std::endl;
     std::cout << "#   --sp_write_root_front" << std::endl;
     std::cout << "#   --sp_print_compressed_front_stats" << std::endl;
     std::cout << "#   --sp_synthetic_coords (default "

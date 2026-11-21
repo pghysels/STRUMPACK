@@ -336,7 +336,7 @@ namespace strumpack {
     }
 
     // TODO(Jie): disable equilibration for sym temperately
-    if (!is_symmetric(opts_)){
+    if (!is_symmetric(opts_) && opts_.use_equilibration()){
       equil_ = matrix()->equilibration();
       matrix()->equilibrate(equil_);
     }

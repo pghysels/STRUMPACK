@@ -725,6 +725,25 @@ namespace strumpack {
     void disable_replace_tiny_pivots() { replace_tiny_pivots_ = false; }
 
     /**
+     * Enable matrix equilibration (row and column scaling) before the
+     * factorization. Enabled by default.
+     *
+     * \see disable_equilibration(), use_equilibration()
+     */
+    void enable_equilibration() { equilibration_ = true; }
+
+    /**
+     * Disable matrix equilibration. In the distributed solver the
+     * column scaling vector is held at the full matrix dimension on
+     * every rank (8 bytes per unknown per rank, 13.8 GB at 1200^3), so
+     * very large problems may not fit with it on; a matrix that needs
+     * no scaling loses nothing by turning it off.
+     *
+     * \see enable_equilibration()
+     */
+    void disable_equilibration() { equilibration_ = false; }
+
+    /**
      * Set the minimum pivot value. If the option replace_tiny_pivots
      * is enabled (using enable_replace_tiny_pivots()), the all pivots
      * smaller than this threshold value will be replaced by this
@@ -1243,6 +1262,13 @@ namespace strumpack {
     bool replace_tiny_pivots() const { return replace_tiny_pivots_; }
 
     /**
+     * Check whether matrix equilibration is enabled.
+     *
+     * \see enable_equilibration()
+     */
+    bool use_equilibration() const { return equilibration_; }
+
+    /**
      * Get the minimum pivot value. If the option replace_tiny_pivots
      * is enabled (using enable_replace_tiny_pivots()), the all pivots
      * smaller than this threshold value will be replaced by this
@@ -1436,6 +1462,7 @@ namespace strumpack {
     MatchingJob matching_job_ = MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING;
     bool log_assembly_tree_ = false;
     bool replace_tiny_pivots_ = false;
+    bool equilibration_ = true;
     real_t pivot_ = std::sqrt(blas::lamch<real_t>('E'));
     bool write_root_front_ = false;
     bool print_comp_front_stats_ = false;
