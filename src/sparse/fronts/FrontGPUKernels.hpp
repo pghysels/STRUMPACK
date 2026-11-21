@@ -58,6 +58,12 @@ namespace strumpack {
              typename real_t = typename RealType<T>::value_type>
     void replace_pivots(int, T*, real_t, gpu::Stream* = nullptr);
 
+    /* How many pivots the device kernels floored, summed over both the LU and
+     * the symmetric translation unit.  Defined by the CUDA backend only; the
+     * one caller guards on STRUMPACK_USE_CUDA, so HIP and SYCL are unaffected. */
+    long long replaced_pivots();
+    void reset_replaced_pivots();
+
     template<typename T,
              typename real_t = typename RealType<T>::value_type>
     void replace_pivots_vbatched(Handle& handle, int* dn, int max_n,

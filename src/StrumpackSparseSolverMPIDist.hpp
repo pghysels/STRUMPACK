@@ -336,6 +336,9 @@ namespace strumpack {
     double max_peak_memory() const override {
       return comm_.reduce(double(params::peak_memory), MPI_MAX);
     }
+    long long reduce_replaced_pivots(long long n) const override {
+      return comm_.reduce(n, MPI_SUM);
+    }
     double min_peak_memory() const override {
       return comm_.reduce(double(params::peak_memory), MPI_MIN);
     }

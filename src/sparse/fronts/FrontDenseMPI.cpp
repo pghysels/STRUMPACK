@@ -33,6 +33,7 @@
 #include <stdexcept>
 
 #include "FrontDenseMPI.hpp"
+#include "misc/PivotReplacement.hpp"
 #include "FrontDense.hpp"
 #include "FrontBLRMPI.hpp"
 #include "ExtendAdd.hpp"
@@ -227,6 +228,7 @@ namespace strumpack {
 #endif
     if (opts.replace_tiny_pivots()) {
       auto thresh = opts.pivot_threshold();
+      long long nrep = 0;
       int prow = F11_.prow(), pcol = F11_.pcol();
       for (int i=0; i<F11_.rows(); i++) {
         int pr = F11_.rowg2p_fixed(i);
@@ -234,9 +236,13 @@ namespace strumpack {
         int pc = F11_.colg2p_fixed(i);
         if (pc != pcol) continue;
         auto& Fii = F11_.global_fixed(i,i);
-        if (std::abs(Fii) < thresh)
-          Fii = (std::real(Fii) < 0) ? -thresh : thresh;
+        auto a = std::abs(Fii);
+        if (a < thresh) {
+          Fii = pivot_at_threshold(Fii, a, thresh);
+          nrep++;
+        }
       }
+      add_replaced_pivots(nrep);
     }
     long long flops = LU_flops(F11_);
     if (this->dim_upd()) {

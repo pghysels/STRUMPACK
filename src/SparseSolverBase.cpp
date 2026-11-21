@@ -28,6 +28,7 @@
 #include <algorithm>
 
 #include "SparseSolverBase.hpp"
+#include "misc/PivotReplacement.hpp"
 
 #if defined(STRUMPACK_USE_PAPI)
 #include <papi.h>
@@ -40,6 +41,15 @@
 #include "sparse/EliminationTree.hpp"
 #include "iterative/IterativeSolvers.hpp"
 #include "dense/GPUWrapper.hpp"
+
+#if defined(STRUMPACK_USE_CUDA)
+namespace strumpack {
+  namespace gpu {
+    long long replaced_pivots();      // FrontCUDA.cu
+    void reset_replaced_pivots();     // FrontCUDA.cu
+  }
+}
+#endif
 
 namespace strumpack {
 
@@ -714,6 +724,12 @@ namespace strumpack {
     }
     perf_counters_start();
     flop_breakdown_reset();
+    if (opts_.replace_tiny_pivots()) {
+      reset_replaced_pivots();
+#if defined(STRUMPACK_USE_CUDA)
+      if (opts_.use_gpu()) gpu::reset_replaced_pivots();
+#endif
+    }
     ReturnCode err_code;
     TaskTimer t1("Sparse-factorization", [&]() {
       err_code = tree()->multifrontal_factorization(*matrix(), opts_);
@@ -722,6 +738,17 @@ namespace strumpack {
     if (opts_.verbose()) {
       auto fnnz = factor_nonzeros();
       auto max_rank = maximum_rank();
+      /* Collective, like factor_nonzeros() and maximum_rank() above: verbose
+       * is required to be identical on every rank, or the reordering already
+       * deadlocks well before here. */
+      long long nrep = 0;
+      if (opts_.replace_tiny_pivots()) {
+        nrep = replaced_pivots();
+#if defined(STRUMPACK_USE_CUDA)
+        if (opts_.use_gpu()) nrep += gpu::replaced_pivots();
+#endif
+        nrep = reduce_replaced_pivots(nrep);
+      }
 #if defined(STRUMPACK_COUNT_FLOPS)
       auto peak_max = max_peak_memory();
       auto peak_min = min_peak_memory();
@@ -732,6 +759,10 @@ namespace strumpack {
                   << number_format_with_commas(fnnz) << std::endl;
         std::cout << "#   - factor memory = "
                   << float(fnnz) * sizeof(scalar_t) / 1.e6 << " MB" << std::endl;
+        if (opts_.replace_tiny_pivots())
+          std::cout << "#   - pivots replaced = "
+                    << number_format_with_commas(nrep) << " (floored at "
+                    << opts_.pivot_threshold() << ", phase kept)" << std::endl;
 #if defined(STRUMPACK_COUNT_FLOPS)
         std::cout << "#   - factor flops = " << double(ftot_) << " min = "
                   << double(fmin_) << " max = " << double(fmax_)

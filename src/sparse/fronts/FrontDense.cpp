@@ -31,6 +31,7 @@
 #include <array>
 
 #include "FrontDense.hpp"
+#include "misc/PivotReplacement.hpp"
 #if defined(STRUMPACK_USE_MPI)
 #include "ExtendAdd.hpp"
 #include "FrontMPI.hpp"
@@ -266,9 +267,15 @@ namespace strumpack {
         err_code = ReturnCode::ZERO_PIVOT;
       if (opts.replace_tiny_pivots()) {
         auto thresh = opts.pivot_threshold();
-        for (std::size_t i=0; i<F11_.rows(); i++)
-          if (std::abs(F11_(i,i)) < thresh)
-            F11_(i,i) = (std::real(F11_(i,i)) < 0) ? -thresh : thresh;
+        long long nrep = 0;
+        for (std::size_t i=0; i<F11_.rows(); i++) {
+          auto a = std::abs(F11_(i,i));
+          if (a < thresh) {
+            F11_(i,i) = pivot_at_threshold(F11_(i,i), a, thresh);
+            nrep++;
+          }
+        }
+        add_replaced_pivots(nrep);
       }
       if (dim_upd()) {
         F12_.laswp(piv_, true);

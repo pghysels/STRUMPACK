@@ -76,6 +76,29 @@ namespace strumpack {
     __device__ float absolute_value(thrust::complex<float>& a) { return thrust::abs(a); }
     __device__ double absolute_value(thrust::complex<double>& a) { return thrust::abs(a); }
 
+    /**
+     * Floor a pivot's magnitude at thresh while KEEPING ITS PHASE: of all z
+     * with |z| = thresh this is the one nearest p, so it is the smallest
+     * modification that achieves the floor.  Real scalars reduce to the old
+     * +-thresh by sign, bit for bit.  Landing a COMPLEX pivot on the real
+     * axis -- what this did before -- throws away the imaginary part, which
+     * on a time-harmonic problem is the loss/radiation physics, and rotates
+     * a purely imaginary pivot by 90 degrees.  p == 0 has no phase and
+     * dividing by it would yield NaN, so it falls back to a real thresh.
+     */
+    template<typename T, typename real_t> __device__ inline T
+    pivot_at_threshold(const T& p, real_t absp, real_t thresh) {
+      return (absp == real_t(0)) ? T(thresh) : p * (thresh / absp);
+    }
+
+    /* How many pivots the device kernels actually floored.  TU-local, so the
+     * other .cu keeps its own without a duplicate symbol; read back once per
+     * factorization, never per front.  */
+    static __device__ unsigned long long d_replaced_pivots = 0;
+    __device__ inline void count_replaced_pivot() {
+      atomicAdd(&d_replaced_pivots, 1ULL);
+    }
+
 
     /**
      * Put elements of the sparse matrix in the F11, F12 and F21 parts
@@ -303,8 +326,11 @@ namespace strumpack {
         int i = threadIdx.x, j = threadIdx.y;
         if (i == j && i < A.n1) {
           std::size_t k = i + i*A.n1;
-          if (absolute_value(A.F11[k]) < thresh)
-            A.F11[k] = (real_part(A.F11[k]) < 0) ? -thresh : thresh;
+          auto a = absolute_value(A.F11[k]);
+          if (a < thresh) {
+            A.F11[k] = pivot_at_threshold(A.F11[k], a, thresh);
+            count_replaced_pivot();
+          }
         }
       }
     }
@@ -314,8 +340,11 @@ namespace strumpack {
       int i = blockIdx.x * blockDim.x + threadIdx.x;
       if (i < n) {
         std::size_t k = i + i*n;
-        if (absolute_value(A[k]) < thresh)
-          A[k] = (real_part(A[k]) < 0) ? -thresh : thresh;
+        auto a = absolute_value(A[k]);
+        if (a < thresh) {
+          A[k] = pivot_at_threshold(A[k], a, thresh);
+          count_replaced_pivot();
+        }
       }
     }
 
@@ -343,8 +372,11 @@ namespace strumpack {
       auto A = dA[f];
       auto ldA = lddA[f];
       std::size_t ii = i + i*ldA;
-      if (absolute_value(A[ii]) < thresh)
-        A[ii] = (real_part(A[ii]) < 0) ? -thresh : thresh;
+      auto a = absolute_value(A[ii]);
+      if (a < thresh) {
+        A[ii] = pivot_at_threshold(A[ii], a, thresh);
+        count_replaced_pivot();
+      }
     }
 
     template<typename T, typename real_t>
@@ -843,6 +875,27 @@ namespace strumpack {
     template void factor_block_batch<double,32,double>(unsigned int, FrontData<double>*, bool, double, int*);
     template void factor_block_batch<std::complex<float>,32,float>(unsigned int, FrontData<std::complex<float>>*, bool, float, int*);
     template void factor_block_batch<std::complex<double>,32,double>(unsigned int, FrontData<std::complex<double>>*, bool, double, int*);
+
+    long long replaced_pivots_spd();        // FrontGPUSPD.cu
+    void reset_replaced_pivots_spd();       // FrontGPUSPD.cu
+
+    long long replaced_pivots_lu() {
+      unsigned long long h = 0;
+      gpu_check(cudaMemcpyFromSymbol(&h, d_replaced_pivots, sizeof(h)));
+      return static_cast<long long>(h);
+    }
+    void reset_replaced_pivots_lu() {
+      unsigned long long z = 0;
+      gpu_check(cudaMemcpyToSymbol(d_replaced_pivots, &z, sizeof(z)));
+    }
+
+    long long replaced_pivots() {
+      return replaced_pivots_lu() + replaced_pivots_spd();
+    }
+    void reset_replaced_pivots() {
+      reset_replaced_pivots_lu();
+      reset_replaced_pivots_spd();
+    }
 
     template void replace_pivots(int, float*, float, gpu::Stream*);
     template void replace_pivots(int, double*, double, gpu::Stream*);

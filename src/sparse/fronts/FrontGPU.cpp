@@ -34,6 +34,7 @@
 #include <mutex>
 
 #include "FrontGPU.hpp"
+#include "misc/PivotReplacement.hpp"
 #include "FrontGPUKernels.hpp"
 #if defined(STRUMPACK_USE_CUDA) && defined(STRUMPACK_USE_BITCOMP)
 #include <limits>
@@ -1320,9 +1321,15 @@ namespace strumpack {
       piv_ = pivot_mem_.data();
       if (opts.replace_tiny_pivots()) {
         auto thresh = opts.pivot_threshold();
-        for (std::size_t i=0; i<dsep; i++)
-          if (std::abs(F11_(i,i)) < thresh)
-            F11_(i,i) = (std::real(F11_(i,i)) < 0) ? -thresh : thresh;
+        long long nrep = 0;
+        for (std::size_t i=0; i<dsep; i++) {
+          auto a = std::abs(F11_(i,i));
+          if (a < thresh) {
+            F11_(i,i) = pivot_at_threshold(F11_(i,i), a, thresh);
+            nrep++;
+          }
+        }
+        add_replaced_pivots(nrep);
       }
       if (dupd) {
         F11_.solve_LU_in_place(F12_, piv_, task_depth);

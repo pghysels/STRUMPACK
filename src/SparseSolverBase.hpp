@@ -464,6 +464,9 @@ namespace strumpack {
     { return double(params::peak_memory); }
     virtual double min_peak_memory() const
     { return double(params::peak_memory); }
+    /* Sum the per-rank count of pivots that replace_tiny_pivots floored.
+     * Collective in the distributed solver, like the two above. */
+    virtual long long reduce_replaced_pivots(long long n) const { return n; }
 
     void papi_initialize();
     long long dense_factor_nonzeros() const;

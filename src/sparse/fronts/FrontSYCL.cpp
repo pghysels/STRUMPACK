@@ -56,6 +56,14 @@ namespace strumpack {
     double absolute_value(double &a) { return std::abs(a); }
     float absolute_value(std::complex<float> &a) { return std::abs(a); }
     double absolute_value(std::complex<double> &a) { return std::abs(a); }
+
+    /* Floor |pivot| at thresh but KEEP ITS PHASE -- the nearest point to p on
+     * |z| = thresh, hence the smallest modification achieving the floor.
+     * Real scalars reduce to +-thresh by sign.  p == 0 has no phase. */
+    template<typename T, typename real_t> inline T
+    pivot_at_threshold(const T& p, real_t absp, real_t thresh) {
+      return (absp == real_t(0)) ? T(thresh) : p * (thresh / absp);
+    }
     // float absolute_value(std::complex<float> &a) { return thrust::abs(a); }
     // double absolute_value(std::complex<double> &a) { return thrust::abs(a); }
 
@@ -311,8 +319,9 @@ namespace strumpack {
         int i = item_ct1.get_local_id(2), j = item_ct1.get_local_id(1);
         if (i == j && i < A.n1) {
           std::size_t k = i + i*A.n1;
-          if (absolute_value(A.F11[k]) < thresh)
-            A.F11[k] = (real_part(A.F11[k]) < 0) ? -thresh : thresh;
+          auto a = absolute_value(A.F11[k]);
+          if (a < thresh)
+            A.F11[k] = pivot_at_threshold(A.F11[k], a, thresh);
         }
       }
     }
@@ -324,8 +333,9 @@ namespace strumpack {
         item_ct1.get_local_id(2);
       if (i < n) {
         std::size_t k = i + i*n;
-        if (absolute_value(A[k]) < thresh)
-          A[k] = (real_part(A[k]) < 0) ? -thresh : thresh;
+        auto a = absolute_value(A[k]);
+        if (a < thresh)
+          A[k] = pivot_at_threshold(A[k], a, thresh);
       }
     }
 
@@ -373,8 +383,9 @@ namespace strumpack {
       auto A = dA[f];
       auto ldA = lddA[f];
       std::size_t ii = i + i*ldA;
-      if (absolute_value(A[ii]) < thresh)
-        A[ii] = (real_part(A[ii]) < 0) ? -thresh : thresh;
+      auto a = absolute_value(A[ii]);
+      if (a < thresh)
+        A[ii] = pivot_at_threshold(A[ii], a, thresh);
     }
 
     template<typename T, typename real_t>
