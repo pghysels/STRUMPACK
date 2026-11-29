@@ -129,11 +129,13 @@ namespace strumpack {
   private:
     DistM_t F11_, F12_, F21_, F22_;
     std::vector<int> piv;
-    // F11_ holds the inverses of L11 (strictly lower part) and U11
-    // instead of the factors (see SPOptions::enable_selective_inversion)
-    bool inverted_ = false;
+    // F11_ holds the inverse of L11 (strictly lower part), of U11,
+    // instead of the factor (see SPOptions::enable_selective_inversion)
+    bool inverted_L_ = false, inverted_U_ = false;
 #if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
-    long long invert_factors(const SPOptions<scalar_t>& opts, double& cond);
+    long long invert_factors(const SPOptions<scalar_t>& opts,
+                             double& condL, double& condU);
+    void print_inversion(std::ostream& os, double condL, double condU) const;
 #endif
 
     // row interchanges (piv) as one permutation, applied to the
