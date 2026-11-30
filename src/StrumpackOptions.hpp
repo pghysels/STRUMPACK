@@ -834,7 +834,10 @@ namespace strumpack {
      * see set_selective_inversion_max_cond(). For inverted fronts,
      * the subnormal and zero counts of the factors (subnormals())
      * count the entries of the inverses. Sequential fronts are not
-     * changed. The option is ignored with SLATE.
+     * changed. A distributed front whose factors are stored compressed
+     * (CompressionType::LOSSY, LOSSLESS and the dense fronts of
+     * ZFP_BLR_HODLR) is not inverted and keeps its triangular solves.
+     * The option is ignored with SLATE.
      *
      * \see disable_selective_inversion()
      */

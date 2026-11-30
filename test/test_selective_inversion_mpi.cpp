@@ -48,6 +48,13 @@
 //    one with 1e300.
 // Whether the default limit inverts some fronts and keeps others
 // depends on the tree, and is only printed.
+// With ZFP or SZ3, a well conditioned matrix (eps = -1, the default
+// lossy accuracy is too coarse for the nearly singular one) is solved
+// with the distributed fronts stored compressed (lossy, lossless,
+// zfp_blr_hodlr, whose fronts are all dense at this size): such a
+// front is not inverted, so the solution with a limit of 1e300 and
+// with the default limit is bitwise identical to the one without
+// inversion.
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -120,7 +127,9 @@ struct CurlCurl {
 template<typename T> T value(double re, double) { return re; }
 template<> std::complex<double> value(double re, double im) { return {re, im}; }
 
-template<typename T> int run(const CurlCurl& cc, double eps, const char* name) {
+template<typename T> int run
+(const CurlCurl& cc, double eps, const char* name,
+ CompressionType comp=CompressionType::NONE) {
   int rank, P;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &P);
@@ -186,6 +195,7 @@ template<typename T> int run(const CurlCurl& cc, double eps, const char* name) {
   sp.options().set_matching(MatchingJob::NONE);
   sp.options().set_Krylov_solver(KrylovSolver::DIRECT);
   sp.options().set_reordering_method(ReorderingStrategy::METIS);
+  sp.options().set_compression(comp);
   sp.set_distributed_csr_matrix
     (nloc, ptr.data(), ind.data(), val.data(), dist.data(), false);
   int nfail = 0, nfact = 0;
@@ -220,6 +230,22 @@ template<typename T> int run(const CurlCurl& cc, double eps, const char* name) {
     return identical(a.x1, b.x1) && identical(a.x2, b.x2);
   };
   const double inf = 1e300;
+  if (comp != CompressionType::NONE) {
+    auto off = factor_solve(-1), all = factor_solve(inf),
+      def = factor_solve(1e3);
+    if (!rank)
+      cout << "# " << name << ", " << get_name(comp) << " storage, " << P
+           << " processes, relative residual (1 and " << nrhs
+           << " right-hand sides): no inversion " << off.r1 << " "
+           << off.r2 << ", limit 1e300 " << all.r1 << " " << all.r2 << endl;
+    check(std::isfinite(off.r1) && std::isfinite(off.r2),
+          "residual with compressed storage");
+    check(same_as(all, off), "limit 1e300 differs from no inversion "
+          "with compressed storage");
+    check(same_as(def, off), "default limit differs from no inversion "
+          "with compressed storage");
+    return nfail;
+  }
   auto off = factor_solve(-1), def = factor_solve(1e3),
     all = factor_solve(inf), lim0 = factor_solve(0.),
     all2 = factor_solve(inf), dis = factor_solve(-1),
@@ -259,6 +285,14 @@ int main(int argc, char* argv[]) {
   CurlCurl cc(12, eps);
   int nfail = run<double>(cc, eps, "double") +
     run<std::complex<double>>(cc, eps, "complex<double>");
+#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
+  const double epsw = -1.;
+  CurlCurl cw(12, epsw);
+  for (auto comp : {CompressionType::LOSSY, CompressionType::LOSSLESS,
+                    CompressionType::ZFP_BLR_HODLR})
+    nfail += run<double>(cw, epsw, "double", comp) +
+      run<std::complex<double>>(cw, epsw, "complex<double>", comp);
+#endif
   MPI_Allreduce(MPI_IN_PLACE, &nfail, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
   if (!rank && !nfail) cout << "# passed" << endl;
   MPI_Finalize();

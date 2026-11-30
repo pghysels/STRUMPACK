@@ -151,6 +151,22 @@ namespace strumpack {
     extend_add();
   }
 
+  // The factors of the front are stored compressed (see compress) and
+  // decompressed in every solve. Such a front is not inverted
+  // (selective inversion): the error of a lossy compressed inverse is
+  // amplified by the condition number of the factor in every solve,
+  // and the solve time is dominated by the decompression.
+  template<typename scalar_t> static bool
+  compressed_storage(const SPOptions<scalar_t>& opts) {
+#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
+    return opts.compression() == CompressionType::LOSSY ||
+      opts.compression() == CompressionType::LOSSLESS ||
+      opts.compression() == CompressionType::ZFP_BLR_HODLR;
+#else
+    return false;
+#endif
+  }
+
 #if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
   // t = [|L| sL; |U| sU], with L the strictly lower part of A plus the
   // unit diagonal and U the upper triangle of A, sL, sU and t replicated
@@ -279,7 +295,8 @@ namespace strumpack {
     }
 #if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
     double si_cond = 0.;
-    if (opts.selective_inversion() && err_code == ReturnCode::SUCCESS)
+    if (opts.selective_inversion() && !compressed_storage(opts) &&
+        err_code == ReturnCode::SUCCESS)
       flops += invert_factors(opts, si_cond);
 #endif
     if (Comm().is_root() && opts.verbose()) {
@@ -300,9 +317,13 @@ namespace strumpack {
       if (opts.selective_inversion())
         std::cout << ", no selective inversion with SLATE";
 #else
-      if (opts.selective_inversion())
-        std::cout << ", inversion cond=" << si_cond
-                  << (inverted_ ? " (inverted)" : " (not inverted)");
+      if (opts.selective_inversion()) {
+        if (compressed_storage(opts))
+          std::cout << ", no selective inversion of a compressed front";
+        else
+          std::cout << ", inversion cond=" << si_cond
+                    << (inverted_ ? " (inverted)" : " (not inverted)");
+      }
 #endif
       std::cout << std::endl;
     }
@@ -366,9 +387,7 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontDenseMPI<scalar_t,integer_t>::compress
   (const SPOptions<scalar_t>& opts) {
-    if (opts.compression() == CompressionType::LOSSY ||
-        opts.compression() == CompressionType::LOSSLESS ||
-        opts.compression() == CompressionType::ZFP_BLR_HODLR) {
+    if (compressed_storage(opts)) {
       auto prec = opts.lossy_precision();
       auto acc = opts.lossy_accuracy();
       F11c_ = LossyMatrix<scalar_t>(F11_.dense_wrapper(), prec, acc);
