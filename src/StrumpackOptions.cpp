@@ -599,7 +599,7 @@ namespace strumpack {
               << std::boolalpha << !selective_inversion_ << ")" << std::endl;
     std::cout << "#   --sp_selective_inversion_max_cond (default "
               << si_max_cond_ << ")" << std::endl
-              << "#          invert only the fronts whose triangular factors have"
+              << "#          invert only the triangular factors T with"
               << " a condition number || |T^-1| |T| || below this" << std::endl;
     std::cout << "#   --sp_lossy_precision [1-64] (default "
               << lossy_precision() << ")" << std::endl

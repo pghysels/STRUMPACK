@@ -55,6 +55,22 @@
 // front is not inverted, so the solution with a limit of 1e300 and
 // with the default limit is bitwise identical to the one without
 // inversion.
+// L11 and U11 of a front are inverted separately. To put them on
+// different sides of a limit, the ordering is given (nested dissection
+// of an m^3 grid, so the fronts do not depend on the number of
+// processes) and the matrix is I - 0.7 S - 0.01 W, with S the entries
+// of the 7-point stencil above the diagonal in the elimination order
+// and W those below it. There is no pivoting, L11 of every front is
+// close to the identity, and U11 of the larger fronts is ill
+// conditioned (paths of entries 0.7 in a separator plane): in the
+// root front the condition numbers are about 2 and 3e4 (real) and 1.3
+// and 1e3 (complex). With a limit of 100, L11 is inverted and U11 of
+// the larger fronts is not. For the transposed matrix, U11 is inverted
+// and L11 is not. In both cases the solution differs from the one
+// without inversion (a factor is inverted) and from the one with a
+// limit of 1e300 (a factor is not), and its residual is within a
+// factor 10 of the one without inversion: a solve that takes one
+// factor for the other, or an inverse for a factor, fails this.
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -66,11 +82,15 @@ using namespace std;
 #include "StrumpackSparseSolverMPIDist.hpp"
 using namespace strumpack;
 
-// the curl-curl matrix in CSR (real part, the diagonal includes -eps)
-struct CurlCurl {
+// a matrix in CSR (real part)
+struct CSR {
   int n = 0;
   std::vector<int> ptr, ind;
   std::vector<double> val;
+};
+
+// the curl-curl matrix (the diagonal includes -eps)
+struct CurlCurl : CSR {
   CurlCurl(int m, double eps) {
     auto nid = [&](int i, int j, int k) {
       return i + (m+1) * (j + (m+1) * k);
@@ -124,12 +144,64 @@ struct CurlCurl {
   }
 };
 
+// I - up S - lo W on an m^3 grid: S (W) are the entries of the 7-point
+// stencil above (below) the diagonal in the nested dissection ordering
+// perm (perm[i] is the position of grid point i)
+struct Triangular : CSR {
+  std::vector<int> perm;
+  Triangular(int m, double lo, double up) {
+    n = m * m * m;
+    perm.resize(n);
+    int pos = 0;
+    nd(m, 0, 0, 0, m, m, m, pos);
+    ptr.assign(1, 0);
+    for (int k=0, i=0; k<m; k++)
+      for (int j=0; j<m; j++)
+        for (int x=0; x<m; x++, i++) {
+          auto add = [&](int xx, int jj, int kk) {
+            if (xx < 0 || xx >= m || jj < 0 || jj >= m || kk < 0 || kk >= m)
+              return;
+            int c = xx + m * (jj + m * kk);
+            ind.push_back(c);
+            val.push_back(c == i ? 1. : (perm[c] > perm[i] ? -up : -lo));
+          };
+          add(x, j, k-1); add(x, j-1, k); add(x-1, j, k); add(x, j, k);
+          add(x+1, j, k); add(x, j+1, k); add(x, j, k+1);
+          ptr.push_back(ind.size());
+        }
+  }
+  // the box [x0,x1) x [y0,y1) x [z0,z1): both halves, then the middle
+  // plane of its longest side
+  void nd(int m, int x0, int y0, int z0, int x1, int y1, int z1, int& pos) {
+    int lo[3] = {x0, y0, z0}, hi[3] = {x1, y1, z1}, d = 0;
+    for (int e=1; e<3; e++)
+      if (hi[e] - lo[e] > hi[d] - lo[d]) d = e;
+    if (hi[d] <= lo[d]) return;
+    int mid = (lo[d] + hi[d]) / 2, l[3] = {x1, y1, z1}, r[3] = {x0, y0, z0};
+    if (hi[d] - lo[d] > 2) {
+      l[d] = mid;
+      r[d] = mid + 1;
+      nd(m, x0, y0, z0, l[0], l[1], l[2], pos);
+      nd(m, r[0], r[1], r[2], x1, y1, z1, pos);
+      lo[d] = mid;
+      hi[d] = mid + 1;
+    }
+    for (int k=lo[2]; k<hi[2]; k++)
+      for (int j=lo[1]; j<hi[1]; j++)
+        for (int i=lo[0]; i<hi[0]; i++)
+          perm[i + m * (j + m * k)] = pos++;
+  }
+};
+
 template<typename T> T value(double re, double) { return re; }
 template<> std::complex<double> value(double re, double im) { return {re, im}; }
 
+// perm: the ordering, instead of METIS; alone: "L11" or "U11", the
+// factor that a limit of 100 inverts alone
 template<typename T> int run
-(const CurlCurl& cc, double eps, const char* name,
- CompressionType comp=CompressionType::NONE) {
+(const CSR& cc, double eps, const char* name,
+ CompressionType comp=CompressionType::NONE, const int* perm=nullptr,
+ const char* alone=nullptr) {
   int rank, P;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &P);
@@ -198,6 +270,7 @@ template<typename T> int run
   sp.options().set_compression(comp);
   sp.set_distributed_csr_matrix
     (nloc, ptr.data(), ind.data(), val.data(), dist.data(), false);
+  if (perm && sp.reorder(perm) != ReturnCode::SUCCESS) return 1;
   int nfail = 0, nfact = 0;
   // limit < 0: selective inversion disabled
   auto factor_solve = [&](double limit) {
@@ -246,6 +319,24 @@ template<typename T> int run
           "with compressed storage");
     return nfail;
   }
+  if (alone) {
+    auto off = factor_solve(-1), mix = factor_solve(100.),
+      all = factor_solve(inf);
+    if (!rank)
+      cout << "# " << name << ", " << alone << " inverted alone, " << P
+           << " processes, relative residual (1 and " << nrhs
+           << " right-hand sides): no inversion " << off.r1 << " "
+           << off.r2 << ", limit 100 " << mix.r1 << " " << mix.r2 << endl;
+    check(mix.r1 <= 10. * off.r1 + 1e-15 && mix.r2 <= 10. * off.r2 + 1e-15,
+          "one factor inverted less accurate");
+    if (P > 1) {
+      check(!identical(mix.x1, off.x1) && !identical(mix.x2, off.x2),
+            "limit 100 did not invert a factor");
+      check(!identical(mix.x1, all.x1) && !identical(mix.x2, all.x2),
+            "limit 100 inverted every factor");
+    }
+    return nfail;
+  }
   auto off = factor_solve(-1), def = factor_solve(1e3),
     all = factor_solve(inf), lim0 = factor_solve(0.),
     all2 = factor_solve(inf), dis = factor_solve(-1),
@@ -285,6 +376,15 @@ int main(int argc, char* argv[]) {
   CurlCurl cc(12, eps);
   int nfail = run<double>(cc, eps, "double") +
     run<std::complex<double>>(cc, eps, "complex<double>");
+  // U11 ill conditioned, then L11 (the transposed matrix)
+  Triangular tu(12, 0.01, 0.7), tl(12, 0.7, 0.01);
+  const auto none = CompressionType::NONE;
+  nfail += run<double>(tu, -0.5, "double", none, tu.perm.data(), "L11") +
+    run<std::complex<double>>
+    (tu, -0.5, "complex<double>", none, tu.perm.data(), "L11") +
+    run<double>(tl, -0.5, "double", none, tl.perm.data(), "U11") +
+    run<std::complex<double>>
+    (tl, -0.5, "complex<double>", none, tl.perm.data(), "U11");
 #if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
   const double epsw = -1.;
   CurlCurl cw(12, epsw);
