@@ -209,14 +209,18 @@ namespace strumpack {
       lnnz_ = ptr_[lrows_] - ptr_[0];
       ind_.resize(lnnz_);
       val_.resize(lnnz_);
-      // 64-bit counts and displacements: the int displacements of
-      // MPI_Scatterv overflow with 2^31 or more nonzeros
-      std::vector<std::int64_t> nnz_cnts(P), nnz_displs(P);
-      if (rank == 0)
+      // 64-bit counts and displacements of the nonzeros, set on the root:
+      // the int displacements of MPI_Scatterv overflow with 2^31 or more
+      // nonzeros
+      std::vector<std::int64_t> nnz_cnts, nnz_displs;
+      if (rank == 0) {
+        nnz_cnts.resize(P);
+        nnz_displs.resize(P);
         for (int p=0; p<P; p++) {
           nnz_cnts[p] = A->ptr(dist_[p+1]) - A->ptr(dist_[p]);
           nnz_displs[p] = A->ptr(dist_[p]);
         }
+      }
       comm_.scatter_v(rank ? nullptr : A->ind(), nnz_cnts.data(),
                       nnz_displs.data(), ind_.data(), lnnz_, 0);
       comm_.scatter_v(rank ? nullptr : A->val(), nnz_cnts.data(),
@@ -621,6 +625,11 @@ namespace strumpack {
   CSRMatrixMPI<scalar_t,integer_t>::gather() const {
     auto rank = comm_.rank();
     auto P = comm_.size();
+    std::unique_ptr<CSRMatrix<scalar_t,integer_t>> Aseq;
+    // 64-bit counts and displacements of the nonzeros, set on the root:
+    // the int displacements of MPI_Gatherv overflow with 2^31 or more
+    // nonzeros
+    std::vector<std::int64_t> nnz_cnts, nnz_displs;
     if (rank == 0) {
       std::unique_ptr<int[]> iwork(new int[2*P]);
       auto rcnts = iwork.get();
@@ -629,8 +638,7 @@ namespace strumpack {
         rcnts[p] = dist_[p+1]-dist_[p];
         displs[p] = dist_[p];
       }
-      std::unique_ptr<CSRMatrix<scalar_t,integer_t>> Aseq
-        (new CSRMatrix<scalar_t,integer_t>(n_, nnz_));
+      Aseq.reset(new CSRMatrix<scalar_t,integer_t>(n_, nnz_));
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), Aseq->ptr()+1, rcnts, displs,
@@ -643,35 +651,31 @@ namespace strumpack {
             Aseq->ptr(r+1) += p_start;
         }
       }
-      // 64-bit counts and displacements: the int displacements of
-      // MPI_Gatherv overflow with 2^31 or more nonzeros
-      std::vector<std::int64_t> nnz_cnts(P), nnz_displs(P);
+      nnz_cnts.resize(P);
+      nnz_displs.resize(P);
       for (int p=0; p<P; p++) {
         nnz_cnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
         nnz_displs[p] = Aseq->ptr(dist_[p]);
       }
-      comm_.gather_v(this->ind(), lnnz_, Aseq->ind(),
-                     nnz_cnts.data(), nnz_displs.data(), 0);
-      comm_.gather_v(this->val(), lnnz_, Aseq->val(),
-                     nnz_cnts.data(), nnz_displs.data(), 0);
-      return Aseq;
-    } else {
+    } else
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), nullptr, nullptr, nullptr,
          mpi_type<integer_t>(), 0, comm());
-      comm_.gather_v<integer_t>
-        (this->ind(), lnnz_, nullptr, nullptr, nullptr, 0);
-      comm_.gather_v<scalar_t>
-        (this->val(), lnnz_, nullptr, nullptr, nullptr, 0);
-      return std::unique_ptr<CSRMatrix<scalar_t,integer_t>>();
-    }
+    comm_.gather_v(this->ind(), lnnz_, rank ? nullptr : Aseq->ind(),
+                   nnz_cnts.data(), nnz_displs.data(), 0);
+    comm_.gather_v(this->val(), lnnz_, rank ? nullptr : Aseq->val(),
+                   nnz_cnts.data(), nnz_displs.data(), 0);
+    return Aseq;
   }
 
   template<typename scalar_t,typename integer_t>
   std::unique_ptr<CSRGraph<integer_t>>
   CSRMatrixMPI<scalar_t,integer_t>::gather_graph() const {
     auto rank = comm_.rank();
+    std::unique_ptr<CSRGraph<integer_t>> Aseq;
+    // 64-bit counts and displacements of the nonzeros, as in gather()
+    std::vector<std::int64_t> nnz_cnts, nnz_displs;
     if (!rank) {
       auto P = comm_.size();
       std::unique_ptr<int[]> iwork(new int[2*P]);
@@ -681,8 +685,7 @@ namespace strumpack {
         rcnts[p] = dist_[p+1]-dist_[p];
         displs[p] = dist_[p];
       }
-      std::unique_ptr<CSRGraph<integer_t>> Aseq
-        (new CSRGraph<integer_t>(n_, nnz_));
+      Aseq.reset(new CSRGraph<integer_t>(n_, nnz_));
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), Aseq->ptr()+1, rcnts, displs,
@@ -695,24 +698,20 @@ namespace strumpack {
             Aseq->ptr(r+1) += p_start;
         }
       }
-      // 64-bit counts and displacements, as in gather()
-      std::vector<std::int64_t> nnz_cnts(P), nnz_displs(P);
+      nnz_cnts.resize(P);
+      nnz_displs.resize(P);
       for (int p=0; p<P; p++) {
         nnz_cnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
         nnz_displs[p] = Aseq->ptr(dist_[p]);
       }
-      comm_.gather_v(this->ind(), lnnz_, Aseq->ind(),
-                     nnz_cnts.data(), nnz_displs.data(), 0);
-      return Aseq;
-    } else {
+    } else
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), nullptr, nullptr, nullptr,
          mpi_type<integer_t>(), 0, comm());
-      comm_.gather_v<integer_t>
-        (this->ind(), lnnz_, nullptr, nullptr, nullptr, 0);
-      return std::unique_ptr<CSRGraph<integer_t>>();
-    }
+    comm_.gather_v(this->ind(), lnnz_, rank ? nullptr : Aseq->ind(),
+                   nnz_cnts.data(), nnz_displs.data(), 0);
+    return Aseq;
   }
 
   template<typename scalar_t,typename integer_t>
