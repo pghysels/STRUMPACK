@@ -35,6 +35,8 @@
 
 #include <list>
 #include <vector>
+#include <algorithm>
+#include <cstdint>
 #include <complex>
 #include <cassert>
 #include <numeric>
@@ -356,6 +358,62 @@ namespace strumpack {
          mpi_type<T>(), root, comm_);
     }
 
+    /**
+     * Like MPI_Gatherv, but with 64-bit counts and displacements, which
+     * are only used on the root. Implemented with send and recv, with
+     * tag 0: the root receives the parts in process order, as the
+     * MPI_Gatherv of Open MPI does.
+     */
+    template<typename T>
+    void gather_v(const T* sbuf, std::int64_t scnt, T* rbuf,
+                  const std::int64_t* rcnts, const std::int64_t* displs,
+                  int root) const {
+      if (rank() != root) {
+        send(sbuf, scnt, root, 0);
+        return;
+      }
+      std::copy(sbuf, sbuf+scnt, rbuf+displs[root]);
+      for (int p=0; p<size(); p++)
+        if (p != root)
+          recv(rbuf+displs[p], rcnts[p], p, 0);
+    }
+
+    /**
+     * Like MPI_Scatterv, but with 64-bit counts and displacements, which
+     * are only used on the root. Implemented with MPI_Isend and recv,
+     * with tag 0: the root posts all its sends before it waits for
+     * them, so that the processes receive their parts concurrently.
+     */
+    template<typename T>
+    void scatter_v(const T* sbuf, const std::int64_t* scnts,
+                   const std::int64_t* displs, T* rbuf, std::int64_t rcnt,
+                   int root) const {
+      if (rank() != root) {
+        recv(rbuf, rcnt, root, 0);
+        return;
+      }
+      // one request per piece, with the pieces of send and recv
+      const std::size_t m = max_message_size<T>();
+      std::size_t nreq = 0;
+      for (int p=0; p<size(); p++)
+        if (p != root)
+          nreq += std::max<std::size_t>(1, (std::size_t(scnts[p])+m-1) / m);
+      std::vector<MPI_Request> reqs(nreq);
+      std::size_t r = 0;
+      for (int p=0; p<size(); p++) {
+        if (p == root) continue;
+        const std::size_t n = scnts[p];
+        std::size_t i = 0;
+        do {
+          // const_cast is necessary for ancient openmpi version used on Travis
+          MPI_Isend(const_cast<T*>(sbuf+displs[p]+i), std::min(m, n-i),
+                    mpi_type<T>(), p, 0, comm_, &reqs[r++]);
+          i += m;
+        } while (i < n);
+      }
+      std::copy(sbuf+displs[root], sbuf+displs[root]+scnts[root], rbuf);
+      wait_all(reqs);
+    }
 
     /**
      * Non-blocking send of a vector to a destination process, with a
@@ -406,10 +464,31 @@ namespace strumpack {
       MPI_Isend(const_cast<T*>(sbuf), ssize, mpi_type<T>(),
                 dest, tag, comm_, req);
     }
+
+    /**
+     * Largest number of elements of type T in one message of send,
+     * recv and scatter_v: the count of an MPI message is an int. Larger
+     * buffers go in pieces of at most 1 GiB, and must be received with
+     * recv, with the same size.
+     */
+    template<typename T> static std::size_t max_message_size() {
+      return std::max(std::size_t(1), (std::size_t(1) << 30) / sizeof(T));
+    }
+
+    /**
+     * Blocking send of ssize elements to a destination process, with a
+     * certain tag, in pieces of at most max_message_size<T>() elements.
+     */
     template<typename T>
     void send(const T* sbuf, std::size_t ssize, int dest, int tag) const {
-      // const_cast is necessary for ancient openmpi version used on Travis
-      MPI_Send(const_cast<T*>(sbuf), ssize, mpi_type<T>(), dest, tag, comm_);
+      const auto m = max_message_size<T>();
+      std::size_t i = 0;
+      do {
+        // const_cast is necessary for ancient openmpi version used on Travis
+        MPI_Send(const_cast<T*>(sbuf+i), std::min(m, ssize-i),
+                 mpi_type<T>(), dest, tag, comm_);
+        i += m;
+      } while (i < ssize);
     }
 
     template<typename T>
@@ -489,12 +568,21 @@ namespace strumpack {
                 src, tag, comm_, req);
     }
 
+    /**
+     * Blocking receive of rsize elements from process src, with tag, in
+     * pieces of at most max_message_size<T>() elements, as send sends
+     * them.
+     */
     template<typename T>
     void recv(const T* rbuf, std::size_t rsize, int src, int tag) const {
-      // const_cast is necessary for ancient openmpi version used on Travis
-      MPI_Status stat;
-      MPI_Recv(const_cast<T*>(rbuf), rsize, mpi_type<T>(),
-               src, tag, comm_, &stat);
+      const auto m = max_message_size<T>();
+      std::size_t i = 0;
+      do {
+        // const_cast is necessary for ancient openmpi version used on Travis
+        MPI_Recv(const_cast<T*>(rbuf+i), std::min(m, rsize-i),
+                 mpi_type<T>(), src, tag, comm_, MPI_STATUS_IGNORE);
+        i += m;
+      } while (i < rsize);
     }
 
     /**
