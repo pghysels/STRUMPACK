@@ -35,6 +35,7 @@
 
 #include <list>
 #include <vector>
+#include <algorithm>
 #include <complex>
 #include <cassert>
 #include <numeric>
@@ -406,10 +407,50 @@ namespace strumpack {
       MPI_Isend(const_cast<T*>(sbuf), ssize, mpi_type<T>(),
                 dest, tag, comm_, req);
     }
+
+    /**
+     * Largest number of elements of type T in one message of send,
+     * recv, and isend with a vector of requests: the count of an MPI
+     * message is an int. Larger buffers go in pieces of at most 1 GiB,
+     * and must be received with recv, with the same size.
+     */
+    template<typename T> static std::size_t max_message_size() {
+      return std::max(std::size_t(1), (std::size_t(1) << 30) / sizeof(T));
+    }
+
+    /**
+     * Non-blocking send of ssize elements to a destination process,
+     * with a certain tag, in pieces of at most max_message_size<T>()
+     * elements. Adds one request per piece to reqs.
+     */
+    template<typename T>
+    void isend(const T* sbuf, std::size_t ssize, int dest, int tag,
+               std::vector<MPI_Request>& reqs) const {
+      const auto m = max_message_size<T>();
+      std::size_t i = 0;
+      do {
+        reqs.emplace_back();
+        // const_cast is necessary for ancient openmpi version used on Travis
+        MPI_Isend(const_cast<T*>(sbuf+i), std::min(m, ssize-i),
+                  mpi_type<T>(), dest, tag, comm_, &reqs.back());
+        i += m;
+      } while (i < ssize);
+    }
+
+    /**
+     * Blocking send of ssize elements to a destination process, with a
+     * certain tag, in pieces of at most max_message_size<T>() elements.
+     */
     template<typename T>
     void send(const T* sbuf, std::size_t ssize, int dest, int tag) const {
-      // const_cast is necessary for ancient openmpi version used on Travis
-      MPI_Send(const_cast<T*>(sbuf), ssize, mpi_type<T>(), dest, tag, comm_);
+      const auto m = max_message_size<T>();
+      std::size_t i = 0;
+      do {
+        // const_cast is necessary for ancient openmpi version used on Travis
+        MPI_Send(const_cast<T*>(sbuf+i), std::min(m, ssize-i),
+                 mpi_type<T>(), dest, tag, comm_);
+        i += m;
+      } while (i < ssize);
     }
 
     template<typename T>
@@ -489,12 +530,21 @@ namespace strumpack {
                 src, tag, comm_, req);
     }
 
+    /**
+     * Blocking receive of rsize elements from process src, with tag, in
+     * pieces of at most max_message_size<T>() elements, as send and
+     * isend with a vector of requests send them.
+     */
     template<typename T>
     void recv(const T* rbuf, std::size_t rsize, int src, int tag) const {
-      // const_cast is necessary for ancient openmpi version used on Travis
-      MPI_Status stat;
-      MPI_Recv(const_cast<T*>(rbuf), rsize, mpi_type<T>(),
-               src, tag, comm_, &stat);
+      const auto m = max_message_size<T>();
+      std::size_t i = 0;
+      do {
+        // const_cast is necessary for ancient openmpi version used on Travis
+        MPI_Recv(const_cast<T*>(rbuf+i), std::min(m, rsize-i),
+                 mpi_type<T>(), src, tag, comm_, MPI_STATUS_IGNORE);
+        i += m;
+      } while (i < rsize);
     }
 
     /**
