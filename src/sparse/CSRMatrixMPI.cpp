@@ -42,6 +42,39 @@
 
 namespace strumpack {
 
+  namespace {
+    // The root gathers and scatters the nonzeros of the matrix with
+    // point-to-point messages of at most 1 GiB at 64-bit offsets: the int
+    // displacements of MPI_Gatherv and MPI_Scatterv overflow once the matrix
+    // has 2^31 or more nonzeros, and so can the int count of one message.
+    template<typename T> std::size_t max_message_size() {
+      return std::max(std::size_t(1), (std::size_t(1) << 30) / sizeof(T));
+    }
+    template<typename T> void
+    send_in_pieces(const MPIComm& c, const T* buf, std::size_t n, int dest) {
+      const auto m = max_message_size<T>();
+      for (std::size_t i=0; i<n; i+=m)
+        c.send(buf+i, std::min(m, n-i), dest, 0);
+    }
+    template<typename T> void
+    recv_in_pieces(const MPIComm& c, T* buf, std::size_t n, int src) {
+      const auto m = max_message_size<T>();
+      for (std::size_t i=0; i<n; i+=m)
+        c.recv(buf+i, std::min(m, n-i), src, 0);
+    }
+    // In the scatter, the root posts all its sends before it waits for them,
+    // so that the processes receive their parts concurrently.
+    template<typename T> void
+    isend_in_pieces(const MPIComm& c, const T* buf, std::size_t n, int dest,
+                    std::vector<MPI_Request>& req) {
+      const auto m = max_message_size<T>();
+      for (std::size_t i=0; i<n; i+=m) {
+        req.emplace_back();
+        c.isend(buf+i, std::min(m, n-i), dest, 0, &req.back());
+      }
+    }
+  }
+
   template<typename scalar_t,typename integer_t>
   CSRMatrixMPI<scalar_t,integer_t>::CSRMatrixMPI()
     : CSM_t(), comm_(), brow_(0), lrows_(0), lnnz_(0) {}
@@ -195,16 +228,7 @@ namespace strumpack {
       std::unique_ptr<int[]> iwork(new int[2*P]);
       auto scnts = iwork.get();
       auto sdisp = scnts + P;
-      if (rank == 0)
-        for (int p=0; p<P; p++)
-          scnts[p] = A->ptr(dist_[p+1]) - A->ptr(dist_[p]);
-      int loc_nnz;
-      MPI_Scatter(scnts, 1, mpi_type<int>(), &loc_nnz,
-                  1, mpi_type<int>(), 0, comm());
-      lnnz_ = loc_nnz;
       ptr_.resize(lrows_+1);
-      ind_.resize(lnnz_);
-      val_.resize(lnnz_);
       if (rank == 0)
         for (int p=0; p<P; p++) {
           scnts[p] = dist_[p+1] - dist_[p] + 1;
@@ -214,19 +238,24 @@ namespace strumpack {
         (rank ? nullptr : const_cast<integer_t*>(A->ptr()), scnts, sdisp,
          mpi_type<integer_t>(), ptr_.data(), lrows_+1,
          mpi_type<integer_t>(), 0, comm());
-      if (rank == 0)
-        for (int p=0; p<P; p++) {
-          scnts[p] = A->ptr(dist_[p+1]) - A->ptr(dist_[p]);
-          sdisp[p] = A->ptr(dist_[p]);
+      lnnz_ = ptr_[lrows_] - ptr_[0];
+      ind_.resize(lnnz_);
+      val_.resize(lnnz_);
+      if (rank == 0) {
+        std::vector<MPI_Request> req;
+        for (int p=1; p<P; p++) {
+          auto i0 = A->ptr(dist_[p]), i1 = A->ptr(dist_[p+1]);
+          isend_in_pieces(comm_, A->ind()+i0, i1-i0, p, req);
+          isend_in_pieces(comm_, A->val()+i0, i1-i0, p, req);
         }
-      MPI_Scatterv
-        (rank ? nullptr : const_cast<integer_t*>(A->ind()), scnts, sdisp,
-         mpi_type<integer_t>(), ind_.data(), lnnz_,
-         mpi_type<integer_t>(), 0, comm());
-      MPI_Scatterv
-        (rank ? nullptr : const_cast<scalar_t*>(A->val()), scnts, sdisp,
-         mpi_type<scalar_t>(),  val_.data(), lnnz_,
-         mpi_type<scalar_t>(), 0, comm());
+        auto b = A->ptr(0);
+        std::copy(A->ind()+b, A->ind()+b+lnnz_, ind_.data());
+        std::copy(A->val()+b, A->val()+b+lnnz_, val_.data());
+        wait_all(req);
+      } else {
+        recv_in_pieces(comm_, ind_.data(), lnnz_, 0);
+        recv_in_pieces(comm_, val_.data(), lnnz_, 0);
+      }
     }
     for (integer_t r=lrows_; r>=0; r--)
       ptr_[r] -= ptr_[0];
@@ -649,32 +678,21 @@ namespace strumpack {
             Aseq->ptr(r+1) += p_start;
         }
       }
-      for (int p=0; p<P; p++) {
-        rcnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
-        displs[p] = Aseq->ptr(dist_[p]);
+      std::copy(this->ind(), this->ind()+lnnz_, Aseq->ind());
+      std::copy(this->val(), this->val()+lnnz_, Aseq->val());
+      for (int p=1; p<P; p++) {
+        auto i0 = Aseq->ptr(dist_[p]), i1 = Aseq->ptr(dist_[p+1]);
+        recv_in_pieces(comm_, Aseq->ind()+i0, i1-i0, p);
+        recv_in_pieces(comm_, Aseq->val()+i0, i1-i0, p);
       }
-      MPI_Gatherv
-        (const_cast<integer_t*>(this->ind()), lnnz_,
-         mpi_type<integer_t>(), Aseq->ind(), rcnts, displs,
-         mpi_type<integer_t>(), 0, comm());
-      MPI_Gatherv
-        (const_cast<scalar_t*>(this->val()), lnnz_,
-         mpi_type<scalar_t>(), Aseq->val(), rcnts, displs,
-         mpi_type<scalar_t>(), 0, comm());
       return Aseq;
     } else {
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), nullptr, nullptr, nullptr,
          mpi_type<integer_t>(), 0, comm());
-      MPI_Gatherv
-        (const_cast<integer_t*>(this->ind()), lnnz_,
-         mpi_type<integer_t>(), nullptr, nullptr, nullptr,
-         mpi_type<integer_t>(), 0, comm());
-      MPI_Gatherv
-        (const_cast<scalar_t*>(this->val()), lnnz_,
-         mpi_type<scalar_t>(), nullptr, nullptr, nullptr,
-         mpi_type<scalar_t>(), 0, comm());
+      send_in_pieces(comm_, this->ind(), lnnz_, 0);
+      send_in_pieces(comm_, this->val(), lnnz_, 0);
       return std::unique_ptr<CSRMatrix<scalar_t,integer_t>>();
     }
   }
@@ -706,24 +724,18 @@ namespace strumpack {
             Aseq->ptr(r+1) += p_start;
         }
       }
-      for (int p=0; p<P; p++) {
-        rcnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
-        displs[p] = Aseq->ptr(dist_[p]);
+      std::copy(this->ind(), this->ind()+lnnz_, Aseq->ind());
+      for (int p=1; p<P; p++) {
+        auto i0 = Aseq->ptr(dist_[p]), i1 = Aseq->ptr(dist_[p+1]);
+        recv_in_pieces(comm_, Aseq->ind()+i0, i1-i0, p);
       }
-      MPI_Gatherv
-        (const_cast<integer_t*>(this->ind()), lnnz_,
-         mpi_type<integer_t>(), Aseq->ind(), rcnts, displs,
-         mpi_type<integer_t>(), 0, comm());
       return Aseq;
     } else {
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), nullptr, nullptr, nullptr,
          mpi_type<integer_t>(), 0, comm());
-      MPI_Gatherv
-        (const_cast<integer_t*>(this->ind()), lnnz_,
-         mpi_type<integer_t>(), nullptr, nullptr, nullptr,
-         mpi_type<integer_t>(), 0, comm());
+      send_in_pieces(comm_, this->ind(), lnnz_, 0);
       return std::unique_ptr<CSRGraph<integer_t>>();
     }
   }
