@@ -26,6 +26,7 @@
  *             Division).
  */
 #include <cstddef>
+#include <cstdint>
 #include <sstream>
 #include <fstream>
 #include <vector>
@@ -208,25 +209,18 @@ namespace strumpack {
       lnnz_ = ptr_[lrows_] - ptr_[0];
       ind_.resize(lnnz_);
       val_.resize(lnnz_);
-      // The nonzeros go with point-to-point messages at 64-bit offsets:
-      // the int displacements of MPI_Scatterv overflow with 2^31 or more
-      // nonzeros. The root posts all its sends before it waits for them,
-      // so that the processes receive their parts concurrently.
-      if (rank == 0) {
-        std::vector<MPI_Request> req;
-        for (int p=1; p<P; p++) {
-          auto i0 = A->ptr(dist_[p]), i1 = A->ptr(dist_[p+1]);
-          comm_.isend(A->ind()+i0, i1-i0, p, 0, req);
-          comm_.isend(A->val()+i0, i1-i0, p, 0, req);
+      // 64-bit counts and displacements: the int displacements of
+      // MPI_Scatterv overflow with 2^31 or more nonzeros
+      std::vector<std::int64_t> nnz_cnts(P), nnz_displs(P);
+      if (rank == 0)
+        for (int p=0; p<P; p++) {
+          nnz_cnts[p] = A->ptr(dist_[p+1]) - A->ptr(dist_[p]);
+          nnz_displs[p] = A->ptr(dist_[p]);
         }
-        auto b = A->ptr(0);
-        std::copy(A->ind()+b, A->ind()+b+lnnz_, ind_.data());
-        std::copy(A->val()+b, A->val()+b+lnnz_, val_.data());
-        wait_all(req);
-      } else {
-        comm_.recv(ind_.data(), lnnz_, 0, 0);
-        comm_.recv(val_.data(), lnnz_, 0, 0);
-      }
+      comm_.scatter_v(rank ? nullptr : A->ind(), nnz_cnts.data(),
+                      nnz_displs.data(), ind_.data(), lnnz_, 0);
+      comm_.scatter_v(rank ? nullptr : A->val(), nnz_cnts.data(),
+                      nnz_displs.data(), val_.data(), lnnz_, 0);
     }
     for (integer_t r=lrows_; r>=0; r--)
       ptr_[r] -= ptr_[0];
@@ -649,25 +643,27 @@ namespace strumpack {
             Aseq->ptr(r+1) += p_start;
         }
       }
-      // The nonzeros come with point-to-point messages at 64-bit offsets
-      // (the int displacements of MPI_Gatherv overflow with 2^31 or more
-      // nonzeros), in process order, as the MPI_Gatherv of Open MPI
-      // receives them.
-      std::copy(this->ind(), this->ind()+lnnz_, Aseq->ind());
-      std::copy(this->val(), this->val()+lnnz_, Aseq->val());
-      for (int p=1; p<P; p++) {
-        auto i0 = Aseq->ptr(dist_[p]), i1 = Aseq->ptr(dist_[p+1]);
-        comm_.recv(Aseq->ind()+i0, i1-i0, p, 0);
-        comm_.recv(Aseq->val()+i0, i1-i0, p, 0);
+      // 64-bit counts and displacements: the int displacements of
+      // MPI_Gatherv overflow with 2^31 or more nonzeros
+      std::vector<std::int64_t> nnz_cnts(P), nnz_displs(P);
+      for (int p=0; p<P; p++) {
+        nnz_cnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
+        nnz_displs[p] = Aseq->ptr(dist_[p]);
       }
+      comm_.gather_v(this->ind(), lnnz_, Aseq->ind(),
+                     nnz_cnts.data(), nnz_displs.data(), 0);
+      comm_.gather_v(this->val(), lnnz_, Aseq->val(),
+                     nnz_cnts.data(), nnz_displs.data(), 0);
       return Aseq;
     } else {
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), nullptr, nullptr, nullptr,
          mpi_type<integer_t>(), 0, comm());
-      comm_.send(this->ind(), lnnz_, 0, 0);
-      comm_.send(this->val(), lnnz_, 0, 0);
+      comm_.gather_v<integer_t>
+        (this->ind(), lnnz_, nullptr, nullptr, nullptr, 0);
+      comm_.gather_v<scalar_t>
+        (this->val(), lnnz_, nullptr, nullptr, nullptr, 0);
       return std::unique_ptr<CSRMatrix<scalar_t,integer_t>>();
     }
   }
@@ -699,19 +695,22 @@ namespace strumpack {
             Aseq->ptr(r+1) += p_start;
         }
       }
-      // as in gather()
-      std::copy(this->ind(), this->ind()+lnnz_, Aseq->ind());
-      for (int p=1; p<P; p++) {
-        auto i0 = Aseq->ptr(dist_[p]), i1 = Aseq->ptr(dist_[p+1]);
-        comm_.recv(Aseq->ind()+i0, i1-i0, p, 0);
+      // 64-bit counts and displacements, as in gather()
+      std::vector<std::int64_t> nnz_cnts(P), nnz_displs(P);
+      for (int p=0; p<P; p++) {
+        nnz_cnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
+        nnz_displs[p] = Aseq->ptr(dist_[p]);
       }
+      comm_.gather_v(this->ind(), lnnz_, Aseq->ind(),
+                     nnz_cnts.data(), nnz_displs.data(), 0);
       return Aseq;
     } else {
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), nullptr, nullptr, nullptr,
          mpi_type<integer_t>(), 0, comm());
-      comm_.send(this->ind(), lnnz_, 0, 0);
+      comm_.gather_v<integer_t>
+        (this->ind(), lnnz_, nullptr, nullptr, nullptr, 0);
       return std::unique_ptr<CSRGraph<integer_t>>();
     }
   }
