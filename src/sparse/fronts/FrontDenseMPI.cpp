@@ -192,46 +192,73 @@ namespace strumpack {
     return t;
   }
 
+  // the largest entry of t[b, e), a NaN (inverse with a NaN or Inf)
+  // gives infinity
+  static double max_cond(const double* b, const double* e) {
+    double c = 0.;
+    for (auto v=b; v!=e; v++)
+      if (!(*v <= c))
+        c = std::isnan(*v) ? std::numeric_limits<double>::infinity() : *v;
+    return c;
+  }
+
   template<typename scalar_t,typename integer_t> long long
   FrontDenseMPI<scalar_t,integer_t>::invert_factors
-  (const SPOptions<scalar_t>& opts, double& cond) {
+  (const SPOptions<scalar_t>& opts, double& condL, double& condU) {
     // Multiplying by the computed inverse of a triangular factor T has a
     // backward error of about u || |T^{-1}| |T| ||_inf, compared to u for
-    // the triangular solve. The inverses are kept only if this condition
-    // number is at most opts.selective_inversion_max_cond() for L11 and
-    // for U11, which bounds the loss of backward accuracy of the solve
-    // phase in this front to about that factor. The inverses are
-    // computed in a copy of F11. A limit below 1 (the condition number
-    // is at least 1) skips the inversion.
-    cond = 0.;
-    if (opts.selective_inversion_max_cond() < 1) return 0;
+    // the triangular solve. The inverse of L11 (forward solve) and that
+    // of U11 (backward solve) are each kept only if this condition
+    // number is at most opts.selective_inversion_max_cond(), which
+    // bounds the loss of backward accuracy of that solve phase in this
+    // front to about that factor. The two condition numbers can differ
+    // by many orders of magnitude (U11 of a nearly singular front can
+    // be far above the limit when L11 is not), so one factor is often
+    // kept inverted when the other is not. The inverses are computed in
+    // a copy of F11. A limit below 1 (the condition number is at least
+    // 1) skips the inversion.
+    condL = condU = 0.;
+    const double limit = opts.selective_inversion_max_cond();
+    if (limit < 1) return 0;
     const int n = F11_.rows();
     std::vector<double> e(n, 1.);
     // s = [|L11| e; |U11| e], then t = [|L11^-1| sL; |U11^-1| sU]
     auto s = abs_tri_mv(F11_, e, e);
     DistM_t Finv(F11_);
+    condU = std::numeric_limits<double>::infinity();
     int info = scalapack::ptrtri
       ('U', 'N', n, Finv.data(), Finv.I(), Finv.J(), Finv.desc());
-    cond = std::numeric_limits<double>::infinity();
-    if (!info) {
-      scalapack::ptrtri
-        ('L', 'U', n, Finv.data(), Finv.I(), Finv.J(), Finv.desc());
-      std::vector<double> sL(s.begin(), s.begin() + n),
-        sU(s.begin() + n, s.end());
-      auto t = abs_tri_mv(Finv, sL, sU);
-      // max over t, a NaN (inverse with a NaN or Inf) gives infinity
-      cond = 0.;
-      for (auto v : t)
-        if (!(v <= cond))
-          cond = std::isnan(v) ? std::numeric_limits<double>::infinity() : v;
-    }
+    scalapack::ptrtri
+      ('L', 'U', n, Finv.data(), Finv.I(), Finv.J(), Finv.desc());
+    std::vector<double> sL(s.begin(), s.begin() + n),
+      sU(s.begin() + n, s.end());
+    auto t = abs_tri_mv(Finv, sL, sU);
+    condL = max_cond(t.data(), t.data() + n);
+    if (!info) condU = max_cond(t.data() + n, t.data() + 2 * n);
     // the same choice on all processes of the front
-    inverted_ = grid()->Comm_active().all_reduce
-      (int(cond <= opts.selective_inversion_max_cond()), MPI_MIN);
-    if (inverted_) F11_ = std::move(Finv);
+    std::vector<int> inv = {condL <= limit, condU <= limit};
+    grid()->Comm_active().all_reduce(inv, MPI_MIN);
+    inverted_L_ = inv[0];
+    inverted_U_ = inv[1];
+    if (inverted_L_ && inverted_U_) F11_ = std::move(Finv);
+    else if (inverted_L_ || inverted_U_)
+      for (int c=0; c<F11_.lcols(); c++) {
+        const int gc = F11_.coll2g(c);
+        for (int r=0; r<F11_.lrows(); r++)
+          if ((F11_.rowl2g(r) > gc) ? inverted_L_ : inverted_U_)
+            F11_(r,c) = Finv(r,c);
+      }
     // PxTRTRI: n^3 / 3 for each triangle
     return (is_complex<scalar_t>() ? 4 : 1) * 2 * (long long)n * n * n / 3 /
       F11_.npactives();
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontDenseMPI<scalar_t,integer_t>::print_inversion
+  (std::ostream& os, double condL, double condU) const {
+    os << ", inversion cond L11=" << condL << ", U11=" << condU << " ("
+       << (inverted_L_ ? (inverted_U_ ? "both" : "L11") :
+           (inverted_U_ ? "U11" : "none")) << " inverted)";
   }
 #endif
 
@@ -242,7 +269,7 @@ namespace strumpack {
     laswp_plan_ = LaswpPlan(); // pivots change with every factorization
     trsm_cache_[0].reset();
     trsm_cache_[1].reset();
-    inverted_ = false;
+    inverted_L_ = inverted_U_ = false;
     if (!this->dim_sep() || !grid()->active())
       return err_code;
     TaskTimer pf("FrontDenseMPI_factor");
@@ -294,10 +321,10 @@ namespace strumpack {
         trsm_flops(Side::R, scalar_t(1.), F11_, F21_);
     }
 #if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
-    double si_cond = 0.;
+    double condL = 0., condU = 0.;
     if (opts.selective_inversion() && !compressed_storage(opts) &&
         err_code == ReturnCode::SUCCESS)
-      flops += invert_factors(opts, si_cond);
+      flops += invert_factors(opts, condL, condU);
 #endif
     if (Comm().is_root() && opts.verbose()) {
       auto time = pf.elapsed();
@@ -321,8 +348,7 @@ namespace strumpack {
         if (compressed_storage(opts))
           std::cout << ", no selective inversion of a compressed front";
         else
-          std::cout << ", inversion cond=" << si_cond
-                    << (inverted_ ? " (inverted)" : " (not inverted)");
+          print_inversion(std::cout, condL, condU);
       }
 #endif
       std::cout << std::endl;
@@ -476,7 +502,7 @@ namespace strumpack {
     if (this->dim_sep()) {
       if (!laswp_plan_.ready()) laswp_plan_ = F11.laswp_plan(piv);
       b.laswp(laswp_plan_);
-      if (inverted_) {
+      if (inverted_L_) {
         trmm(Side::L, UpLo::L, Trans::N, Diag::U, scalar_t(1.), F11, b);
         if (this->dim_upd())
           gemm(Trans::N, Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
@@ -550,7 +576,7 @@ namespace strumpack {
 #else
     if (this->dim_sep()) {
       TIMER_TIME(TaskType::SOLVE_UPPER, 0, t_s);
-      if (inverted_) {
+      if (inverted_U_) {
         if (this->dim_upd())
           gemm(Trans::N, Trans::N, scalar_t(-1.), F12, yupd, scalar_t(1.), y);
         trmm(Side::L, UpLo::U, Trans::N, Diag::N, scalar_t(1.), F11, y);
@@ -667,7 +693,7 @@ namespace strumpack {
     laswp_plan_ = LaswpPlan();
     trsm_cache_[0].reset();
     trsm_cache_[1].reset();
-    inverted_ = false;
+    inverted_L_ = inverted_U_ = false;
     F11_ = DistM_t();
     F12_ = DistM_t();
     F21_ = DistM_t();

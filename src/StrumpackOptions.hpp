@@ -829,11 +829,11 @@ namespace strumpack {
      * factorization, and of a temporary copy of F11 while a front is
      * factored: dim_sep^2 / P entries per process of a front, which
      * doubles the memory of the root front (no F12, F21) during its
-     * factorization. The factors keep their size. A front is only
-     * inverted if its triangular factors are well enough conditioned,
-     * see set_selective_inversion_max_cond(). For inverted fronts,
-     * the subnormal and zero counts of the factors (subnormals())
-     * count the entries of the inverses. Sequential fronts are not
+     * factorization. The factors keep their size. A factor is only
+     * inverted if it is well enough conditioned, see
+     * set_selective_inversion_max_cond(). For an inverted factor,
+     * the subnormal and zero counts (subnormals()) count the entries
+     * of its inverse. Sequential fronts are not
      * changed. A distributed front whose factors are stored compressed
      * (CompressionType::LOSSY, LOSSLESS and the dense fronts of
      * ZFP_BLR_HODLR) is not inverted and keeps its triangular solves.
@@ -858,8 +858,11 @@ namespace strumpack {
      * keep the triangular solves. Multiplying by the computed inverse
      * of T can lose backward accuracy up to about this factor compared
      * to a triangular solve with T. L11 and U11 of a front are
-     * inverted together, if both are at most the limit. The condition
-     * numbers are computed in double precision for all scalar types.
+     * decided separately: each one whose condition number is at most
+     * the limit is inverted, so a front keeps the faster forward
+     * solve when only U11 is above the limit, and the faster backward
+     * solve when only L11 is. The condition numbers are computed in
+     * double precision for all scalar types.
      * The default is 1e3. A value below 1 disables the inversion of
      * every front.
      *
