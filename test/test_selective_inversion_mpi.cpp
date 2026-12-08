@@ -71,6 +71,13 @@
 // limit of 1e300 (a factor is not), and its residual is within a
 // factor 10 of the one without inversion: a solve that takes one
 // factor for the other, or an inverse for a factor, fails this.
+// U11 is not inverted at all if a lower bound of its condition number
+// (a pivot that is small compared to its row) is above the limit. In
+// the two matrices above this bound stays below the limit, so U11 is
+// inverted and then rejected. A third matrix, I - 0.7 S - 1e-4 W with
+// entries -1000 instead of -0.7 in the first row of the root front,
+// has a bound of about 2000 in the root front: the same checks hold
+// with U11 skipped in the root front and rejected in the other ones.
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -146,10 +153,12 @@ struct CurlCurl : CSR {
 
 // I - up S - lo W on an m^3 grid: S (W) are the entries of the 7-point
 // stencil above (below) the diagonal in the nested dissection ordering
-// perm (perm[i] is the position of grid point i)
+// perm (perm[i] is the position of grid point i). With big, the
+// entries of S in the first row of the root front (the last plane of
+// the ordering) are -big.
 struct Triangular : CSR {
   std::vector<int> perm;
-  Triangular(int m, double lo, double up) {
+  Triangular(int m, double lo, double up, double big=0.) {
     n = m * m * m;
     perm.resize(n);
     int pos = 0;
@@ -163,7 +172,8 @@ struct Triangular : CSR {
               return;
             int c = xx + m * (jj + m * kk);
             ind.push_back(c);
-            val.push_back(c == i ? 1. : (perm[c] > perm[i] ? -up : -lo));
+            val.push_back(c == i ? 1. : perm[c] < perm[i] ? -lo :
+                          (big && perm[i] == n - m * m) ? -big : -up);
           };
           add(x, j, k-1); add(x, j-1, k); add(x-1, j, k); add(x, j, k);
           add(x+1, j, k); add(x, j+1, k); add(x, j, k+1);
@@ -376,15 +386,20 @@ int main(int argc, char* argv[]) {
   CurlCurl cc(12, eps);
   int nfail = run<double>(cc, eps, "double") +
     run<std::complex<double>>(cc, eps, "complex<double>");
-  // U11 ill conditioned, then L11 (the transposed matrix)
-  Triangular tu(12, 0.01, 0.7), tl(12, 0.7, 0.01);
+  // U11 ill conditioned, L11 (the transposed matrix), U11 with a
+  // small pivot
+  Triangular tu(12, 0.01, 0.7), tl(12, 0.7, 0.01),
+    tp(12, 1e-4, 0.7, 1000.);
   const auto none = CompressionType::NONE;
   nfail += run<double>(tu, -0.5, "double", none, tu.perm.data(), "L11") +
     run<std::complex<double>>
     (tu, -0.5, "complex<double>", none, tu.perm.data(), "L11") +
     run<double>(tl, -0.5, "double", none, tl.perm.data(), "U11") +
     run<std::complex<double>>
-    (tl, -0.5, "complex<double>", none, tl.perm.data(), "U11");
+    (tl, -0.5, "complex<double>", none, tl.perm.data(), "U11") +
+    run<double>(tp, -0.5, "double", none, tp.perm.data(), "L11") +
+    run<std::complex<double>>
+    (tp, -0.5, "complex<double>", none, tp.perm.data(), "L11");
 #if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
   const double epsw = -1.;
   CurlCurl cw(12, epsw);
