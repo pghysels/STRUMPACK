@@ -164,7 +164,7 @@ namespace strumpack {
     if (front) return front;
     // fallback in case support for cublas/zfp/hodlr is missing
     front = std::make_unique<FrontDense<scalar_t,integer_t>>
-      (s, sbegin, send, upd);
+      (s, sbegin, send, upd, is_Cholesky(opts));
     if (root) fc.dense++;
     return front;
   }

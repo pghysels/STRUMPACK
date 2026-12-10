@@ -341,7 +341,9 @@ namespace strumpack {
     }
 
     // TODO(Jie): disable equilibration for sym temperately
-    if (!is_symmetric(opts_)){
+    // A Cholesky factorization needs the matrix to stay symmetric,
+    // which the row or column scaling of the equilibration breaks.
+    if (!is_symmetric(opts_) && !is_Cholesky(opts_)) {
       equil_ = matrix()->equilibration();
       matrix()->equilibrate(equil_);
     }
@@ -690,9 +692,25 @@ namespace strumpack {
       }
     }
     if (rank_out_) tree()->print_rank_statistics(*rank_out_);
+    if (is_Cholesky(opts_)) {
+      std::size_t n, nLU;
+      tree()->Cholesky_fronts(n, nLU);
+      if (nLU && is_root_)
+        std::cerr << "WARNING: " << nLU << " of the " << n
+                  << " fronts to be factored by Cholesky were not"
+                  << " positive definite and were factored by LU"
+                  << std::endl;
+    }
     // if (err_code == ReturnCode::SUCCESS)
     factored_ = true;
     return err_code;
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  SparseSolverBase<scalar_t,integer_t>::Cholesky_fronts
+  (std::size_t& n, std::size_t& nLU) const {
+    n = nLU = 0;
+    if (factored_) tree()->Cholesky_fronts(n, nLU);
   }
 
 

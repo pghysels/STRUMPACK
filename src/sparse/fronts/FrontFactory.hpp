@@ -81,6 +81,29 @@ namespace strumpack {
         return false;
     }
 
+  /**
+   * Whether the dense fronts on the CPU (FrontDense, FrontDenseMPI)
+   * factor their pivot block by Cholesky: for a matrix declared
+   * symmetric (Hermitian) and positive definite, without compression
+   * and without matching, which would make the matrix unsymmetric,
+   * as would the equilibration (SparseSolverBase::reorder skips it).
+   * The fronts are made with this choice when the elimination tree
+   * is set up, in reorder(). A front whose pivot block is not
+   * positive definite is factored by LU. Not in GPU builds, where the
+   * GPU fronts have their own symmetric positive definite path, nor
+   * with SLATE, whose distributed fronts are factored by LU.
+   */
+  template<typename scalar_t> bool is_Cholesky
+  (const SPOptions<scalar_t>& opts) {
+#if defined(STRUMPACK_USE_CUDA) || defined(STRUMPACK_USE_HIP) || defined(STRUMPACK_USE_SYCL) || defined(STRUMPACK_USE_SLATE_SCALAPACK)
+    return false;
+#else
+    return opts.use_symmetric() && opts.use_positive_definite() &&
+      opts.compression() == CompressionType::NONE &&
+      opts.matching() == MatchingJob::NONE;
+#endif
+  }
+
   template<typename scalar_t> bool is_HSS
   (int dsep, int dupd, const SPOptions<scalar_t>& opts) {
     return opts.compression() == CompressionType::HSS &&
