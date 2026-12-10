@@ -174,6 +174,29 @@ if(STRUMPACK_USE_MPI)
       set_property(TEST "user_test_selective_inversion_mpi_${np}" PROPERTY ENVIRONMENT "OMP_NUM_THREADS=1")
     endforeach()
   endif()
+  # the Cholesky fronts are not used with SLATE nor in GPU builds; 1, 2
+  # and 8 processes with one thread, 1 and 2 processes with 2 and 4
+  if(NOT STRUMPACK_USE_SLATE_SCALAPACK AND NOT STRUMPACK_USE_CUDA AND
+      NOT STRUMPACK_USE_HIP AND NOT STRUMPACK_USE_SYCL)
+    add_executable(test_SPD_mpi test_SPD_mpi.cpp)
+    target_link_libraries(test_SPD_mpi strumpack)
+    foreach(np 1 2 8)
+      strumpack_add_test("user_test_SPD_mpi_${np}" ${MPIEXEC}
+        ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
+        ${CMAKE_CURRENT_BINARY_DIR}/test_SPD_mpi)
+      set_property(TEST "user_test_SPD_mpi_${np}" PROPERTY ENVIRONMENT "OMP_NUM_THREADS=1")
+    endforeach()
+    if(STRUMPACK_USE_OPENMP)
+      foreach(np 1 2)
+        foreach(nt 2 4)
+          strumpack_add_test("user_test_SPD_mpi_${np}_omp${nt}" ${MPIEXEC}
+            ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
+            ${CMAKE_CURRENT_BINARY_DIR}/test_SPD_mpi)
+          set_property(TEST "user_test_SPD_mpi_${np}_omp${nt}" PROPERTY ENVIRONMENT "OMP_NUM_THREADS=${nt}")
+        endforeach()
+      endforeach()
+    endif()
+  endif()
   foreach(np 1 3 4)
     strumpack_add_test("user_test_schur_mpi_${np}" ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np}
       ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
