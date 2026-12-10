@@ -287,7 +287,7 @@ namespace strumpack {
     // (NONE, LOSSLESS, LOSSY or not compiled with HODLR)
     if (!front) {
       front = std::make_unique<FrontDenseMPI<scalar_t,integer_t>>
-        (s, sbegin, send, upd, comm, P);
+        (s, sbegin, send, upd, comm, P, is_Cholesky(opts));
       if (root) fc.dense++;
     }
     return front;
