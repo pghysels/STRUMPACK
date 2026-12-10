@@ -337,16 +337,14 @@ namespace strumpack {
   FrontDense<scalar_t,integer_t>::factor_Cholesky(int task_depth) {
     using real_t = typename RealType<scalar_t>::value_type;
     const int dsep = dim_sep(), dupd = dim_upd();
-    // potrf reads and writes only the lower triangle of F11, its
-    // diagonal included, up to the pivot that is not positive. The
-    // front is assembled in full, so if F11 is not positive definite,
-    // its kept diagonal and its upper triangle restore it, and the
-    // front is factored by LU. potrf and herk are single LAPACK and
-    // BLAS calls: unlike the LU factorization, they make no OpenMP
-    // tasks within a front.
+    // The Cholesky factorization reads and writes only the lower
+    // triangle of F11, its diagonal included, up to the pivot that is
+    // not positive. The front is assembled in full, so if F11 is not
+    // positive definite, its kept diagonal and its upper triangle
+    // restore it, and the front is factored by LU.
     std::vector<scalar_t> F11_diag(dsep);
     for (int i=0; i<dsep; i++) F11_diag[i] = F11_(i, i);
-    if (blas::potrf('L', dsep, F11_.data(), F11_.ld())) {
+    if (F11_.Cholesky(task_depth)) {
       for (int i=0; i<dsep; i++) F11_(i, i) = F11_diag[i];
       F11_.fill_hermitian(UpLo::U);
       return false;
@@ -359,7 +357,8 @@ namespace strumpack {
     if (dupd) {
       trsm(Side::R, UpLo::L, Trans::C, Diag::N, scalar_t(1.),
            F11_, F21_, task_depth);
-      herk(UpLo::L, Trans::N, real_t(-1.), F21_, real_t(1.), F22_);
+      herk(UpLo::L, Trans::N, real_t(-1.), F21_, real_t(1.), F22_,
+           task_depth);
       // the parent reads the whole update block
       F22_.fill_hermitian(UpLo::L);
       flops += blas::herk_flops(dupd, dsep, real_t(-1.), real_t(1.)) +

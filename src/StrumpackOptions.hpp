@@ -768,10 +768,8 @@ namespace strumpack {
      * factored by LU. The matrix is then not equilibrated, as a row
      * or column scaling would make it unsymmetric. Like LU, the
      * fronts are assembled from the whole matrix, both triangles.
-     * Within a sequential front, xPOTRF and xHERK are single LAPACK
-     * and BLAS calls, without the OpenMP tasks of the LU
-     * factorization. Builds with CUDA, HIP or SYCL (which have their
-     * own GPU fronts) and builds with SLATE factor all fronts by LU.
+     * Builds with CUDA, HIP or SYCL (which have their own GPU fronts)
+     * and builds with SLATE factor all fronts by LU.
      *
      * \see disable_symmetric(), enable_positive_definite()
      */

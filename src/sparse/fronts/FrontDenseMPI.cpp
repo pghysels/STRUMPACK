@@ -304,23 +304,20 @@ namespace strumpack {
   FrontDenseMPI<scalar_t,integer_t>::factor_Cholesky(long long& flops) {
     using real_t = typename RealType<scalar_t>::value_type;
     const int dsep = this->dim_sep(), dupd = this->dim_upd();
-    // PxPOTRF reads and writes only the lower triangle of F11, its
-    // diagonal included, up to the pivot that is not positive, and its
-    // info is the same on all processes of the grid. The front is
-    // assembled in full, so if F11 is not positive definite, its kept
-    // diagonal and its upper triangle restore it, and the front is
-    // factored by LU.
-    auto local_diag = [&](int i) {
-      return F11_.rowg2p_fixed(i) == F11_.prow() &&
-        F11_.colg2p_fixed(i) == F11_.pcol();
-    };
+    // The Cholesky factorization (PxPOTRF) reads and writes only the
+    // lower triangle of F11, its diagonal included, up to the pivot
+    // that is not positive, and its info is the same on all processes
+    // of the grid. The front is assembled in full, so if F11 is not
+    // positive definite, its kept diagonal and its upper triangle
+    // restore it, and the front is factored by LU.
     std::vector<scalar_t> F11_diag(dsep);
     for (int i=0; i<dsep; i++)
-      if (local_diag(i)) F11_diag[i] = F11_.global_fixed(i, i);
-    if (scalapack::ppotrf
-        ('L', dsep, F11_.data(), F11_.I(), F11_.J(), F11_.desc())) {
+      if (F11_.is_local_fixed(i, i))
+        F11_diag[i] = F11_.global_fixed(i, i);
+    if (F11_.Cholesky()) {
       for (int i=0; i<dsep; i++)
-        if (local_diag(i)) F11_.global_fixed(i, i) = F11_diag[i];
+        if (F11_.is_local_fixed(i, i))
+          F11_.global_fixed(i, i) = F11_diag[i];
       F11_.fill_hermitian(UpLo::U);
       return false;
     }
@@ -330,8 +327,7 @@ namespace strumpack {
         if (F11_.rowl2g(r) < gc) F11_(r, c) = scalar_t(0.);
     }
     F12_ = DistM_t();
-    flops += (is_complex<scalar_t>() ? 4 : 1) * blas::potrf_flops(dsep) /
-      F11_.npactives();
+    flops += Cholesky_flops(F11_);
     if (dupd) {
       trsm(Side::R, UpLo::L, Trans::C, Diag::N, scalar_t(1.), F11_, F21_);
       herk(UpLo::L, Trans::N, real_t(-1.), F21_, real_t(1.), F22_);

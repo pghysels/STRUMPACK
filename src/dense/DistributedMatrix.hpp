@@ -646,8 +646,8 @@ namespace strumpack {
      * Overwrite the strictly upper (ul == UpLo::L) or the strictly
      * lower (ul == UpLo::U) triangle of this square matrix with the
      * conjugate transpose of the triangle ul, which is not changed.
-     * This uses a transposed copy of the whole matrix (PxTRANC), held
-     * only during the call. Collective on the grid.
+     * The triangle is transposed (PxTRANC) in panels of about 256 rows
+     * or columns, held one at a time. Collective on the grid.
      */
     void fill_hermitian(UpLo ul);
 
@@ -715,6 +715,23 @@ namespace strumpack {
 
     std::vector<int> LU();
     int LU(std::vector<int>&);
+
+    /**
+     * Cholesky factorization A = L L^H of this square matrix in place,
+     * with PxPOTRF. Only the lower triangle is referenced and written;
+     * the strict upper triangle is not referenced, also when the
+     * factorization fails. With more than one thread, the matrix is
+     * factored in panels of about 512 columns (PxPOTRF of the diagonal
+     * block, PxTRSM of the panel below it and PxHERK of the trailing
+     * matrix): the trailing updates of PxPOTRF itself are local
+     * updates of NB columns, too narrow for a threaded BLAS.
+     * Collective on the grid.
+     *
+     * \return info of PxPOTRF, the same on all processes: 0, or k > 0
+     * if the leading minor of order k is not positive definite (the
+     * factorization was not completed)
+     */
+    int Cholesky();
 
     DistributedMatrix<scalar_t>
     solve(const DistributedMatrix<scalar_t>& b,
@@ -848,6 +865,13 @@ namespace strumpack {
     return (is_complex<scalar_t>() ? 4:1) *
       blas::getrf_flops(a.rows(), a.cols()) /
       a.npactives();
+  }
+
+  template<typename scalar_t> long long int
+  Cholesky_flops(const DistributedMatrix<scalar_t>& a) {
+    if (!a.active()) return 0;
+    return (is_complex<scalar_t>() ? 4:1) *
+      blas::potrf_flops(a.rows()) / a.npactives();
   }
 
   template<typename scalar_t> long long int

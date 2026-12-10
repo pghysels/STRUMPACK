@@ -288,12 +288,17 @@ namespace strumpack {
   DenseMatrix<scalar_t>::fill_hermitian(UpLo ul) {
     assert(rows() == cols());
     assert(ul == UpLo::L || ul == UpLo::U);
+    // B x B tiles of the triangle ul, each copied to its mirror tile
+    // while both are in cache: one of them is read or written by rows
     const bool lower = (ul == UpLo::L);
-    for (std::size_t c=0; c<cols(); c++)
-      for (std::size_t r=0; r<c; r++) {
-        if (lower) operator()(r, c) = blas::my_conj(operator()(c, r));
-        else operator()(c, r) = blas::my_conj(operator()(r, c));
-      }
+    const std::size_t n = rows(), B = 32;
+    for (std::size_t jb=0; jb<n; jb+=B)
+      for (std::size_t ib=jb; ib<n; ib+=B)
+        for (std::size_t j=jb; j<std::min(jb+B, n); j++)
+          for (std::size_t i=std::max(ib, j+1); i<std::min(ib+B, n); i++) {
+            if (lower) operator()(j, i) = blas::my_conj(operator()(i, j));
+            else operator()(i, j) = blas::my_conj(operator()(j, i));
+          }
   }
 
   template<typename scalar_t> void
@@ -603,12 +608,16 @@ namespace strumpack {
   template<typename scalar_t> int
   DenseMatrix<scalar_t>::Cholesky(int depth) {
     assert(rows() == cols());
-    // TODO openmp tasking ?
-    int info = blas::potrf('L', rows(), data(), ld());
-    if (info)
-      std::cerr << "ERROR: Cholesky factorization failed with info="
-                << info << std::endl;
-    return info;
+#if defined(_OPENMP)
+    bool in_par = depth < params::task_recursion_cutoff_level
+      && omp_in_parallel();
+#else
+    bool in_par = false;
+#endif
+    if (in_par)
+      return potrf_omp_task('L', rows(), data(), ld(), depth);
+    else
+      return blas::potrf('L', rows(), data(), ld());
   }
 
   template<typename scalar_t> std::vector<int>
@@ -1030,13 +1039,24 @@ namespace strumpack {
   herk(UpLo ul, Trans ta, typename RealType<scalar_t>::value_type alpha,
        const DenseMatrix<scalar_t>& a,
        typename RealType<scalar_t>::value_type beta,
-       DenseMatrix<scalar_t>& c) {
+       DenseMatrix<scalar_t>& c, int depth) {
     assert(c.rows() == c.cols());
     assert(ta == Trans::N || ta == Trans::C);
     assert(c.rows() == ((ta == Trans::N) ? a.rows() : a.cols()));
-    blas::herk(char(ul), char(ta), c.rows(),
-               (ta == Trans::N) ? a.cols() : a.rows(), alpha,
-               a.data(), a.ld(), beta, c.data(), c.ld());
+#if defined(_OPENMP)
+    bool in_par = depth < params::task_recursion_cutoff_level
+      && omp_in_parallel();
+#else
+    bool in_par = false;
+#endif
+    if (in_par)
+      herk_omp_task(char(ul), char(ta), c.rows(),
+                    (ta == Trans::N) ? a.cols() : a.rows(), alpha,
+                    a.data(), a.ld(), beta, c.data(), c.ld(), depth);
+    else
+      blas::herk(char(ul), char(ta), c.rows(),
+                 (ta == Trans::N) ? a.cols() : a.rows(), alpha,
+                 a.data(), a.ld(), beta, c.data(), c.ld());
   }
 
   /**
@@ -1358,18 +1378,18 @@ namespace strumpack {
 
   template void
   herk(UpLo ul, Trans ta, float alpha, const DenseMatrix<float>& a,
-       float beta, DenseMatrix<float>& c);
+       float beta, DenseMatrix<float>& c, int depth);
   template void
   herk(UpLo ul, Trans ta, double alpha, const DenseMatrix<double>& a,
-       double beta, DenseMatrix<double>& c);
+       double beta, DenseMatrix<double>& c, int depth);
   template void
   herk(UpLo ul, Trans ta, float alpha,
        const DenseMatrix<std::complex<float>>& a, float beta,
-       DenseMatrix<std::complex<float>>& c);
+       DenseMatrix<std::complex<float>>& c, int depth);
   template void
   herk(UpLo ul, Trans ta, double alpha,
        const DenseMatrix<std::complex<double>>& a, double beta,
-       DenseMatrix<std::complex<double>>& c);
+       DenseMatrix<std::complex<double>>& c, int depth);
 
   template void
   trmm(Side s, UpLo ul, Trans ta, Diag d, float alpha,

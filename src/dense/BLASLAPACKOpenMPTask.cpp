@@ -596,6 +596,57 @@ namespace strumpack {
   }
 
 
+  // C := alpha A A^H + beta C for the lower triangle of C (ul = 'L',
+  // ta = 'N'): the two diagonal blocks and the block below them as
+  // three tasks. The other cases are one BLAS call.
+  template<typename scalar> void
+  herk_omp_task(char ul, char ta, int n, int k,
+                typename RealType<scalar>::value_type alpha,
+                const scalar* a, int lda,
+                typename RealType<scalar>::value_type beta,
+                scalar* c, int ldc, int depth) {
+    if (depth>=params::task_recursion_cutoff_level ||
+        double(n)*n*k <= gemmOMPThreshold ||
+        !(ul=='L' || ul=='l') || !(ta=='N' || ta=='n'))
+      blas::herk(ul, ta, n, k, alpha, a, lda, beta, c, ldc);
+    else {
+      const int n1 = n/2, n2 = n-n1;
+#pragma omp task final(depth >= params::task_recursion_cutoff_level-1)  \
+  mergeable
+      herk_omp_task(ul, ta, n1, k, alpha, a, lda, beta, c, ldc, depth+1);
+#pragma omp task final(depth >= params::task_recursion_cutoff_level-1)  \
+  mergeable
+      herk_omp_task(ul, ta, n2, k, alpha, a+n1, lda, beta,
+                    c+n1+std::size_t(n1)*ldc, ldc, depth+1);
+#pragma omp task final(depth >= params::task_recursion_cutoff_level-1)  \
+  mergeable
+      gemm_omp_task('N', 'C', n2, n1, k, scalar(alpha), a+n1, lda, a, lda,
+                    scalar(beta), c+n1, ldc, depth+1);
+#pragma omp taskwait
+    }
+  }
+
+  // recursive Cholesky factorization A = L L^H of the lower triangle
+  // (ul = 'L'), drop in replacement for xPOTRF: same info, and the
+  // strict upper triangle is not referenced. For ul = 'U', one LAPACK
+  // call.
+  template<typename scalar>
+  int potrf_omp_task(char ul, int n, scalar* a, int lda, int depth) {
+    using real_t = typename RealType<scalar>::value_type;
+    if (depth>=params::task_recursion_cutoff_level ||
+        double(n)*n*n <= OMPThreshold || !(ul=='L' || ul=='l'))
+      return blas::potrf(ul, n, a, lda);
+    const int n1 = n/2, n2 = n-n1;
+    int info = potrf_omp_task(ul, n1, a, lda, depth);
+    if (info) return info;
+    trsm_omp_task('R', 'L', 'C', 'N', n2, n1, scalar(1.), a, lda,
+                  a+n1, lda, depth);
+    herk_omp_task('L', 'N', n2, n1, real_t(-1.), a+n1, lda, real_t(1.),
+                  a+n1+std::size_t(n1)*lda, lda, depth);
+    info = potrf_omp_task(ul, n2, a+n1+std::size_t(n1)*lda, lda, depth);
+    return info ? info + n1 : 0;
+  }
+
   template<typename scalar>
   int getrs_omp_task(char t, int m, int n, const scalar *a, int lda,
                      const int* piv, scalar *b, int ldb,
@@ -661,6 +712,16 @@ namespace strumpack {
   template int getrf_omp_task(int m, int n, double* a, int lda, int* ipiv, int depth);
   template int getrf_omp_task(int m, int n, std::complex<float>* a, int lda, int* ipiv, int depth);
   template int getrf_omp_task(int m, int n, std::complex<double>* a, int lda, int* ipiv, int depth);
+
+  template void herk_omp_task(char ul, char ta, int n, int k, float alpha, const float* a, int lda, float beta, float* c, int ldc, int depth);
+  template void herk_omp_task(char ul, char ta, int n, int k, double alpha, const double* a, int lda, double beta, double* c, int ldc, int depth);
+  template void herk_omp_task(char ul, char ta, int n, int k, float alpha, const std::complex<float>* a, int lda, float beta, std::complex<float>* c, int ldc, int depth);
+  template void herk_omp_task(char ul, char ta, int n, int k, double alpha, const std::complex<double>* a, int lda, double beta, std::complex<double>* c, int ldc, int depth);
+
+  template int potrf_omp_task(char ul, int n, float* a, int lda, int depth);
+  template int potrf_omp_task(char ul, int n, double* a, int lda, int depth);
+  template int potrf_omp_task(char ul, int n, std::complex<float>* a, int lda, int depth);
+  template int potrf_omp_task(char ul, int n, std::complex<double>* a, int lda, int depth);
 
   template int getrs_omp_task(char t, int m, int n, const float *a, int lda, const int* piv, float *b, int ldb, int depth);
   template int getrs_omp_task(char t, int m, int n, const double *a, int lda, const int* piv, double *b, int ldb, int depth);
