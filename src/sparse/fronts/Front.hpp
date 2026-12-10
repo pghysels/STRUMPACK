@@ -177,6 +177,10 @@ namespace strumpack {
     // Cholesky (n) and those of them factored by LU instead, as their
     // pivot block was not positive definite (nLU), added to n and nLU
     void Cholesky_fronts(std::size_t& n, std::size_t& nLU) const;
+    // whether the update block of this factored front is Hermitian to
+    // the bit, as after a Cholesky factorization (FrontDense,
+    // FrontDenseMPI)
+    virtual bool Hermitian_CB() const { return false; }
 
 
     virtual std::size_t get_device_F22_worksize() {

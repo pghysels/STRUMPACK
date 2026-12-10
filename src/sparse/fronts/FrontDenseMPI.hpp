@@ -128,6 +128,11 @@ namespace strumpack {
 
     void node_Cholesky_fronts(std::size_t& n, std::size_t& nLU)
       const override;
+    // true on the processes outside of the grid, which hold no part of
+    // the update block
+    bool Hermitian_CB() const override {
+      return cholesky_ || !grid()->active();
+    }
 
     void delete_factors() override;
 
@@ -148,8 +153,9 @@ namespace strumpack {
     long long invert_factors(const SPOptions<scalar_t>& opts,
                              double& condL, double& condU);
     void print_inversion(std::ostream& os, double condL, double condU) const;
-    // false (and F11 as assembled) if F11 is not positive definite
-    bool factor_Cholesky(long long& flops);
+    // false (and F11 as assembled) if F11 is not positive definite;
+    // hermitian: F11 is Hermitian to the bit
+    bool factor_Cholesky(long long& flops, bool hermitian);
 #endif
     // F11 by LU (and its factors inverted with selective inversion),
     // returns its flops

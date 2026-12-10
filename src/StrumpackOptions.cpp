@@ -611,9 +611,11 @@ namespace strumpack {
               << " a condition number || |T^-1| |T| || below this" << std::endl;
     std::cout << "#   --sp_enable_symmetric (default "
               << std::boolalpha << use_symmetric_ << ")" << std::endl
-              << "#          the matrix is symmetric (Hermitian); with"
-              << " --sp_enable_positive_definite and --sp_matching 0," << std::endl
-              << "#          the dense fronts are factored by Cholesky" << std::endl;
+              << "#          the matrix is symmetric (Hermitian, not"
+              << " complex symmetric); with" << std::endl
+              << "#          --sp_enable_positive_definite and"
+              << " --sp_matching 0, the dense fronts are factored" << std::endl
+              << "#          by Cholesky" << std::endl;
     std::cout << "#   --sp_disable_symmetric (default "
               << std::boolalpha << !use_symmetric_ << ")" << std::endl;
     std::cout << "#   --sp_enable_positive_definite (default "

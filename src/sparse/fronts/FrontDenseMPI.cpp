@@ -301,24 +301,32 @@ namespace strumpack {
   }
 
   template<typename scalar_t,typename integer_t> bool
-  FrontDenseMPI<scalar_t,integer_t>::factor_Cholesky(long long& flops) {
+  FrontDenseMPI<scalar_t,integer_t>::factor_Cholesky
+  (long long& flops, bool hermitian) {
     using real_t = typename RealType<scalar_t>::value_type;
     const int dsep = this->dim_sep(), dupd = this->dim_upd();
     // The Cholesky factorization (PxPOTRF) reads and writes only the
     // lower triangle of F11, its diagonal included, up to the pivot
     // that is not positive, and its info is the same on all processes
-    // of the grid. The front is assembled in full, so if F11 is not
-    // positive definite, its kept diagonal and its upper triangle
-    // restore it, and the front is factored by LU.
-    std::vector<scalar_t> F11_diag(dsep);
-    for (int i=0; i<dsep; i++)
-      if (F11_.is_local_fixed(i, i))
-        F11_diag[i] = F11_.global_fixed(i, i);
-    if (F11_.Cholesky()) {
+    // of the grid. If F11 is not positive definite, it is restored,
+    // and the front is factored by LU: from its kept diagonal and its
+    // upper triangle if it is Hermitian to the bit, else from a copy
+    // (see FrontDense::factor_Cholesky).
+    std::vector<scalar_t> F11_diag;
+    DistM_t F11_copy;
+    if (hermitian) {
+      F11_diag.resize(dsep);
       for (int i=0; i<dsep; i++)
         if (F11_.is_local_fixed(i, i))
-          F11_.global_fixed(i, i) = F11_diag[i];
-      F11_.fill_hermitian(UpLo::U);
+          F11_diag[i] = F11_.global_fixed(i, i);
+    } else F11_copy = F11_;
+    if (F11_.Cholesky()) {
+      if (hermitian) {
+        for (int i=0; i<dsep; i++)
+          if (F11_.is_local_fixed(i, i))
+            F11_.global_fixed(i, i) = F11_diag[i];
+        F11_.fill_hermitian(UpLo::U);
+      } else F11_ = std::move(F11_copy);
       return false;
     }
     for (int c=0; c<F11_.lcols(); c++) {
@@ -407,6 +415,27 @@ namespace strumpack {
     trsm_cache_[1].reset();
     inverted_L_ = inverted_U_ = false;
     cholesky_ = false;
+    // For the Cholesky factorization, the same on all processes of the
+    // front: whether F11 is Hermitian to the bit, as the update blocks
+    // of the children are (see factor_Cholesky), and whether its
+    // diagonal is real; a diagonal entry whose imaginary part is above
+    // rounding errors, from a complex symmetric matrix for instance,
+    // makes F11 not Hermitian, and it is factored by LU.
+    int chol[2] = {1, 1};
+    if (positive_definite_ && this->dim_sep()) {
+      using real_t = typename RealType<scalar_t>::value_type;
+      for (auto ch : {lchild_.get(), rchild_.get()})
+        if (visit(ch) && !ch->Hermitian_CB()) chol[0] = 0;
+      if (grid()->active() && is_complex<scalar_t>()) {
+        const real_t tol = std::sqrt(blas::lamch<real_t>('E'));
+        for (int i=0; i<this->dim_sep(); i++)
+          if (F11_.is_local_fixed(i, i)) {
+            const auto Fii = F11_.global_fixed(i, i);
+            if (std::abs(std::imag(Fii)) > tol * std::abs(Fii)) chol[1] = 0;
+          }
+      }
+      Comm().all_reduce(chol, 2, MPI_MIN);
+    }
     if (!this->dim_sep() || !grid()->active())
       return err_code;
     TaskTimer pf("FrontDenseMPI_factor");
@@ -414,8 +443,9 @@ namespace strumpack {
     long long flops = 0;
     double condL = 0., condU = 0.;
 #if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
-    // F11 by Cholesky if positive definite, else by LU
-    cholesky_ = positive_definite_ && factor_Cholesky(flops);
+    // F11 by Cholesky if Hermitian positive definite, else by LU
+    cholesky_ = positive_definite_ && chol[1] &&
+      factor_Cholesky(flops, chol[0]);
 #endif
     if (!cholesky_)
       flops = factor_LU(opts, err_code, condL, condU);

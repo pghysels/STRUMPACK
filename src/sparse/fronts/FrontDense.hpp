@@ -131,6 +131,8 @@ namespace strumpack {
 
     scalar_t* get_device_F22(scalar_t* dF22) override;
 
+    bool Hermitian_CB() const override { return cholesky_; }
+
   protected:
     DenseM_t F11_, F12_, F21_;
     DenseMW_t F22_;

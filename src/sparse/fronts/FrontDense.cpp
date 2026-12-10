@@ -337,16 +337,40 @@ namespace strumpack {
   FrontDense<scalar_t,integer_t>::factor_Cholesky(int task_depth) {
     using real_t = typename RealType<scalar_t>::value_type;
     const int dsep = dim_sep(), dupd = dim_upd();
+    // The diagonal of a Hermitian matrix is real: a pivot block with
+    // a diagonal entry whose imaginary part is above rounding errors,
+    // from a complex symmetric matrix for instance, is not Hermitian,
+    // and is factored by LU.
+    if (is_complex<scalar_t>()) {
+      const real_t tol = std::sqrt(blas::lamch<real_t>('E'));
+      for (int i=0; i<dsep; i++)
+        if (std::abs(std::imag(F11_(i, i))) > tol * std::abs(F11_(i, i)))
+          return false;
+    }
     // The Cholesky factorization reads and writes only the lower
     // triangle of F11, its diagonal included, up to the pivot that is
-    // not positive. The front is assembled in full, so if F11 is not
-    // positive definite, its kept diagonal and its upper triangle
-    // restore it, and the front is factored by LU.
-    std::vector<scalar_t> F11_diag(dsep);
-    for (int i=0; i<dsep; i++) F11_diag[i] = F11_(i, i);
+    // not positive. If F11 is not positive definite, it is restored,
+    // and the front is factored by LU. The front is assembled in full:
+    // F11 is Hermitian (to the bit for a matrix that is) if the update
+    // blocks of the children are, as they are after their Cholesky
+    // factorization, and then its kept diagonal and its upper triangle
+    // restore it. Else it is restored from a copy: LU must factor F11
+    // as assembled, with the rounding errors in which the update
+    // blocks of the children factored by LU are not Hermitian, or it
+    // loses backward accuracy.
+    const bool hermitian = (!lchild_ || lchild_->Hermitian_CB()) &&
+      (!rchild_ || rchild_->Hermitian_CB());
+    std::vector<scalar_t> F11_diag;
+    DenseM_t F11_copy;
+    if (hermitian) {
+      F11_diag.resize(dsep);
+      for (int i=0; i<dsep; i++) F11_diag[i] = F11_(i, i);
+    } else F11_copy = F11_;
     if (F11_.Cholesky(task_depth)) {
-      for (int i=0; i<dsep; i++) F11_(i, i) = F11_diag[i];
-      F11_.fill_hermitian(UpLo::U);
+      if (hermitian) {
+        for (int i=0; i<dsep; i++) F11_(i, i) = F11_diag[i];
+        F11_.fill_hermitian(UpLo::U);
+      } else F11_ = std::move(F11_copy);
       return false;
     }
     if (dsep > 1)

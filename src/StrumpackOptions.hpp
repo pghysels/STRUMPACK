@@ -759,6 +759,13 @@ namespace strumpack {
      * solves with L and L^H. This about halves the flops of the
      * numerical factorization and the memory of the factors.
      *
+     * For a complex scalar type, the matrix must be Hermitian, A =
+     * A^H, not complex symmetric, A = A^T: the factorization of a
+     * pivot block reads only its lower triangle. A pivot block with a
+     * diagonal entry that is not real is factored by LU, but a complex
+     * symmetric matrix with a real diagonal would be factored as the
+     * Hermitian matrix of its lower triangle, without warning.
+     *
      * A front whose pivot block is not positive definite is factored
      * by LU instead; SparseSolverBase::Cholesky_fronts() counts these
      * fronts, and after the factorization the root process prints a
