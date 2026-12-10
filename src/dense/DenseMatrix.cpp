@@ -285,6 +285,18 @@ namespace strumpack {
   }
 
   template<typename scalar_t> void
+  DenseMatrix<scalar_t>::fill_hermitian(UpLo ul) {
+    assert(rows() == cols());
+    assert(ul == UpLo::L || ul == UpLo::U);
+    const bool lower = (ul == UpLo::L);
+    for (std::size_t c=0; c<cols(); c++)
+      for (std::size_t r=0; r<c; r++) {
+        if (lower) operator()(r, c) = blas::my_conj(operator()(c, r));
+        else operator()(c, r) = blas::my_conj(operator()(r, c));
+      }
+  }
+
+  template<typename scalar_t> void
   DenseMatrix<scalar_t>::laswp(const std::vector<int>& P, bool fwd) {
     if (cols() != 0 && rows() != 0)
       blas::laswp(cols(), data(), ld(), 1, rows(), P.data(), fwd ? 1 : -1);
@@ -1014,6 +1026,19 @@ namespace strumpack {
          b.data(), b.ld(), beta, c, ldc);
   }
 
+  template<typename scalar_t> void
+  herk(UpLo ul, Trans ta, typename RealType<scalar_t>::value_type alpha,
+       const DenseMatrix<scalar_t>& a,
+       typename RealType<scalar_t>::value_type beta,
+       DenseMatrix<scalar_t>& c) {
+    assert(c.rows() == c.cols());
+    assert(ta == Trans::N || ta == Trans::C);
+    assert(c.rows() == ((ta == Trans::N) ? a.rows() : a.cols()));
+    blas::herk(char(ul), char(ta), c.rows(),
+               (ta == Trans::N) ? a.cols() : a.rows(), alpha,
+               a.data(), a.ld(), beta, c.data(), c.ld());
+  }
+
   /**
    * TRMM performs one of the matrix-matrix operations
    *
@@ -1330,6 +1355,21 @@ namespace strumpack {
        const DenseMatrix<std::complex<double>>& a,
        const DenseMatrix<std::complex<double>>& b, std::complex<double> beta,
        std::complex<double>* c, int ldc, int depth);
+
+  template void
+  herk(UpLo ul, Trans ta, float alpha, const DenseMatrix<float>& a,
+       float beta, DenseMatrix<float>& c);
+  template void
+  herk(UpLo ul, Trans ta, double alpha, const DenseMatrix<double>& a,
+       double beta, DenseMatrix<double>& c);
+  template void
+  herk(UpLo ul, Trans ta, float alpha,
+       const DenseMatrix<std::complex<float>>& a, float beta,
+       DenseMatrix<std::complex<float>>& c);
+  template void
+  herk(UpLo ul, Trans ta, double alpha,
+       const DenseMatrix<std::complex<double>>& a, double beta,
+       DenseMatrix<std::complex<double>>& c);
 
   template void
   trmm(Side s, UpLo ul, Trans ta, Diag d, float alpha,

@@ -642,6 +642,15 @@ namespace strumpack {
     virtual void hconcat(const DistributedMatrix<scalar_t>& b);
     DistributedMatrix<scalar_t> transpose() const;
 
+    /**
+     * Overwrite the strictly upper (ul == UpLo::L) or the strictly
+     * lower (ul == UpLo::U) triangle of this square matrix with the
+     * conjugate transpose of the triangle ul, which is not changed.
+     * This uses a transposed copy of the whole matrix (PxTRANC), held
+     * only during the call. Collective on the grid.
+     */
+    void fill_hermitian(UpLo ul);
+
     void mult(Trans op, const DistributedMatrix<scalar_t>& X,
               DistributedMatrix<scalar_t>& Y) const;
 
@@ -900,6 +909,18 @@ namespace strumpack {
   }
 
   template<typename scalar_t> long long int
+  herk_flops(Trans ta, typename RealType<scalar_t>::value_type alpha,
+             const DistributedMatrix<scalar_t>& a,
+             typename RealType<scalar_t>::value_type beta) {
+    if (!a.active()) return 0;
+    return (is_complex<scalar_t>() ? 4:1) *
+      blas::herk_flops
+      ((ta==Trans::N) ? a.rows() : a.cols(),
+       (ta==Trans::N) ? a.cols() : a.rows(), alpha, beta) /
+      a.npactives();
+  }
+
+  template<typename scalar_t> long long int
   gemv_flops(Trans ta, const DistributedMatrix<scalar_t>& a,
              scalar_t alpha, scalar_t beta) {
     if (!a.active()) return 0;
@@ -938,6 +959,14 @@ namespace strumpack {
   template<typename scalar_t> void gemm
   (Trans ta, Trans tb, scalar_t alpha, const DistributedMatrix<scalar_t>& A,
    const DistributedMatrix<scalar_t>& B, scalar_t beta,
+   DistributedMatrix<scalar_t>& C);
+
+  // The triangle ul of C := alpha op(A) op(A)^H + beta C, op(A) = A
+  // (ta == Trans::N) or A^H (ta == Trans::C): PxSYRK / PxHERK
+  template<typename scalar_t> void herk
+  (UpLo ul, Trans ta, typename RealType<scalar_t>::value_type alpha,
+   const DistributedMatrix<scalar_t>& A,
+   typename RealType<scalar_t>::value_type beta,
    DistributedMatrix<scalar_t>& C);
 
   template<typename scalar_t> void trsm

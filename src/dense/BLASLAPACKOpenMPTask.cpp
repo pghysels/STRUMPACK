@@ -235,6 +235,24 @@ namespace strumpack {
           (ta, n/2, n-n/2, scalar(-1.), a+n/2*lda, lda, x+(n/2)*incx, incx,
            scalar(1.), x, incx, depth);
         trsv_omp_task(ul, ta, d, n/2, a, lda, x, incx, depth);
+      } else if ((ul=='L' || ul=='l') &&
+                 (ta=='T' || ta=='t' || ta=='C' || ta=='c')) {
+        // op(L) is upper triangular: the last block of x first
+        trsv_omp_task
+          (ul, ta, d, n-n/2, a+n/2+(n/2)*lda, lda, x+(n/2)*incx, incx, depth);
+        gemv_omp_task
+          (ta, n-n/2, n/2, scalar(-1.), a+n/2, lda, x+(n/2)*incx, incx,
+           scalar(1.), x, incx, depth);
+        trsv_omp_task(ul, ta, d, n/2, a, lda, x, incx, depth);
+      } else if ((ul=='U' || ul=='u') &&
+                 (ta=='T' || ta=='t' || ta=='C' || ta=='c')) {
+        // op(U) is lower triangular: the first block of x first
+        trsv_omp_task(ul, ta, d, n/2, a, lda, x, incx, depth);
+        gemv_omp_task
+          (ta, n/2, n-n/2, scalar(-1.), a+(n/2)*lda, lda, x, incx,
+           scalar(1.), x+(n/2)*incx, incx, depth);
+        trsv_omp_task
+          (ul, ta, d, n-n/2, a+n/2+(n/2)*lda, lda, x+(n/2)*incx, incx, depth);
       } else {
         std::cerr << "trsv_omp_task not implemented with this combination of"
                   << " side, uplo and transpose" << std::endl;
@@ -474,6 +492,53 @@ namespace strumpack {
              a+m/2*lda, lda, b+m/2, ldb, alpha, b, ldb, depth);
           trsm_omp_task
             (s, ul, ta, d, m/2, n, scalar(1.), a, lda, b, ldb, depth);
+        }
+      } else if ((s=='L' || s=='l') && (ul=='L' || ul=='l') &&
+                 (ta=='T' || ta=='t' || ta=='C' || ta=='c')) {
+        // op(L) is upper triangular: the last block of rows of b first
+        if (n >= m) {
+#pragma omp task final(depth >= params::task_recursion_cutoff_level-1)  \
+  mergeable
+          trsm_omp_task
+            (s, ul, ta, d, m, n/2, alpha, a, lda, b, ldb, depth+1);
+#pragma omp task final(depth >= params::task_recursion_cutoff_level-1)  \
+  mergeable
+          trsm_omp_task
+            (s, ul, ta, d, m, n-n/2, alpha, a, lda,
+             b+n/2*ldb, ldb, depth+1);
+#pragma omp taskwait
+        } else {
+          trsm_omp_task
+            (s, ul, ta, d, m-m/2, n, alpha,
+             a+m/2+m/2*lda, lda, b+m/2, ldb, depth);
+          gemm_omp_task
+            (ta, 'N', m/2, n, m-m/2, scalar(-1.),
+             a+m/2, lda, b+m/2, ldb, alpha, b, ldb, depth);
+          trsm_omp_task
+            (s, ul, ta, d, m/2, n, scalar(1.), a, lda, b, ldb, depth);
+        }
+      } else if ((s=='R' || s=='r') && (ul=='L' || ul=='l') &&
+                 (ta=='T' || ta=='t' || ta=='C' || ta=='c')) {
+        // op(L) is upper triangular: the first block of columns of b first
+        if (m >= n) {
+#pragma omp task final(depth >= params::task_recursion_cutoff_level-1)  \
+  mergeable
+          trsm_omp_task
+            (s, ul, ta, d, m/2, n, alpha, a, lda, b, ldb, depth+1);
+#pragma omp task final(depth >= params::task_recursion_cutoff_level-1)  \
+  mergeable
+          trsm_omp_task
+            (s, ul, ta, d, m-m/2, n, alpha, a, lda, b+m/2, ldb, depth+1);
+#pragma omp taskwait
+        } else {
+          trsm_omp_task
+            (s, ul, ta, d, m, n/2, alpha, a, lda, b, ldb, depth);
+          gemm_omp_task
+            ('N', ta, m, n-n/2, n/2, scalar(-1.), b, ldb,
+             a+n/2, lda, alpha, b+n/2*ldb, ldb, depth);
+          trsm_omp_task
+            (s, ul, ta, d, m, n-n/2, scalar(1.),
+             a+n/2+n/2*lda, lda, b+n/2*ldb, ldb, depth);
         }
       } else {
         // std::cerr << "trsm_omp_task not implemented with this combination of"

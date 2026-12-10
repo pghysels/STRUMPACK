@@ -573,6 +573,28 @@ namespace strumpack {
   }
 
   template<typename scalar_t> void
+  DistributedMatrix<scalar_t>::fill_hermitian(UpLo ul) {
+    assert(rows() == cols());
+    assert(ul == UpLo::L || ul == UpLo::U);
+    // the transposed copy has the layout of this matrix, so local
+    // entries correspond
+    assert(I() == 1 && J() == 1);
+    if (!active()) return;
+    DistributedMatrix<scalar_t> Ah(grid(), cols(), rows(), MB(), NB());
+    scalapack::ptranc
+      (cols(), rows(), scalar_t(1.), data(), I(), J(), desc(),
+       scalar_t(0.), Ah.data(), Ah.I(), Ah.J(), Ah.desc());
+    const bool lower = (ul == UpLo::L);
+    for (int c=0; c<lcols(); c++) {
+      const auto gc = coll2g(c);
+      for (int r=0; r<lrows(); r++) {
+        const auto gr = rowl2g(r);
+        if (lower ? (gr < gc) : (gr > gc)) operator()(r, c) = Ah(r, c);
+      }
+    }
+  }
+
+  template<typename scalar_t> void
   DistributedMatrix<scalar_t>::mult(Trans op,
                                     const DistributedMatrix<scalar_t>& X,
                                     DistributedMatrix<scalar_t>& Y) const {
@@ -1246,6 +1268,23 @@ namespace strumpack {
     STRUMPACK_FLOPS(gemm_flops(ta, tb, alpha, A, B, beta));
   }
 
+  template<typename scalar_t> void herk
+  (UpLo ul, Trans ta, typename RealType<scalar_t>::value_type alpha,
+   const DistributedMatrix<scalar_t>& A,
+   typename RealType<scalar_t>::value_type beta,
+   DistributedMatrix<scalar_t>& C) {
+    if (!A.active()) return;
+    assert(C.rows()==C.cols());
+    assert(ta==Trans::N || ta==Trans::C);
+    assert(C.rows()==((ta==Trans::N) ? A.rows() : A.cols()));
+    assert(A.ctxt()==C.ctxt());
+    scalapack::pherk
+      (char(ul), char(ta), C.rows(), (ta==Trans::N) ? A.cols() : A.rows(),
+       alpha, A.data(), A.I(), A.J(), A.desc(),
+       beta, C.data(), C.I(), C.J(), C.desc());
+    STRUMPACK_FLOPS(herk_flops(ta, alpha, A, beta));
+  }
+
   template<typename scalar_t> void trsm
   (Side s, UpLo u, Trans ta, Diag d, scalar_t alpha,
    const DistributedMatrix<scalar_t>& A, DistributedMatrix<scalar_t>& B) {
@@ -1488,6 +1527,21 @@ namespace strumpack {
    const DistributedMatrix<std::complex<double>>& A,
    const DistributedMatrix<std::complex<double>>& B,
    std::complex<double> beta, DistributedMatrix<std::complex<double>>& C);
+
+  template void herk
+  (UpLo ul, Trans ta, float alpha, const DistributedMatrix<float>& A,
+   float beta, DistributedMatrix<float>& C);
+  template void herk
+  (UpLo ul, Trans ta, double alpha, const DistributedMatrix<double>& A,
+   double beta, DistributedMatrix<double>& C);
+  template void herk
+  (UpLo ul, Trans ta, float alpha,
+   const DistributedMatrix<std::complex<float>>& A, float beta,
+   DistributedMatrix<std::complex<float>>& C);
+  template void herk
+  (UpLo ul, Trans ta, double alpha,
+   const DistributedMatrix<std::complex<double>>& A, double beta,
+   DistributedMatrix<std::complex<double>>& C);
 
   template void trsm
   (Side s, UpLo u, Trans ta, Diag d, float alpha,
