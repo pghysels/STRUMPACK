@@ -832,6 +832,7 @@ namespace strumpack {
     trsm_cache_[0].reset();
     trsm_cache_[1].reset();
     inverted_L_ = inverted_U_ = false;
+    cholesky_ = false;
     F11_ = DistM_t();
     F12_ = DistM_t();
     F21_ = DistM_t();

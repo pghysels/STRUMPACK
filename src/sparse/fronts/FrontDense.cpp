@@ -617,6 +617,7 @@ namespace strumpack {
     F21_ = DenseM_t();
     F22_ = DenseMW_t();
     piv_ = std::vector<int>();
+    cholesky_ = false;
   }
 
 #if defined(STRUMPACK_USE_MPI)

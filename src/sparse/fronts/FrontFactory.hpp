@@ -89,19 +89,16 @@ namespace strumpack {
    * as would the equilibration (SparseSolverBase::reorder skips it).
    * The fronts are made with this choice when the elimination tree
    * is set up, in reorder(). A front whose pivot block is not
-   * positive definite is factored by LU. Not in GPU builds, where the
-   * GPU fronts have their own symmetric positive definite path, nor
-   * with SLATE, whose distributed fronts are factored by LU.
+   * positive definite is factored by LU. Not when the GPU is used
+   * (with CUDA, these options select FrontGPUSPD instead). With
+   * SLATE, the distributed fronts are factored by LU (see
+   * create_frontal_matrix).
    */
   template<typename scalar_t> bool is_Cholesky
   (const SPOptions<scalar_t>& opts) {
-#if defined(STRUMPACK_USE_CUDA) || defined(STRUMPACK_USE_HIP) || defined(STRUMPACK_USE_SYCL) || defined(STRUMPACK_USE_SLATE_SCALAPACK)
-    return false;
-#else
     return opts.use_symmetric() && opts.use_positive_definite() &&
       opts.compression() == CompressionType::NONE &&
-      opts.matching() == MatchingJob::NONE;
-#endif
+      opts.matching() == MatchingJob::NONE && !is_GPU(opts);
   }
 
   template<typename scalar_t> bool is_HSS

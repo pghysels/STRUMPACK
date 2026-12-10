@@ -755,9 +755,12 @@ namespace strumpack {
      * Cholesky factorization of the dense fronts on the CPU: a front
      * factors its pivot block F11 = L L^H by Cholesky (xPOTRF, or
      * PxPOTRF for a distributed front), updates F22 with xHERK (PxHERK),
-     * stores L and F21 L^-H once instead of the factors L and U, and
-     * solves with L and L^H. This about halves the flops of the
-     * numerical factorization and the memory of the factors.
+     * stores L and F21 L^-H instead of the factors L and U, and
+     * solves with L and L^H. This halves the flops of the numerical
+     * factorization and lowers the memory of the factors by about
+     * 40%: a front stores ds^2 + ds du entries instead of ds^2 + 2 ds
+     * du, with ds and du the sizes of its separator and of its update
+     * block.
      *
      * For a complex scalar type, the matrix must be Hermitian, A =
      * A^H, not complex symmetric, A = A^T: the factorization of a
@@ -775,8 +778,11 @@ namespace strumpack {
      * factored by LU. The matrix is then not equilibrated, as a row
      * or column scaling would make it unsymmetric. Like LU, the
      * fronts are assembled from the whole matrix, both triangles.
-     * Builds with CUDA, HIP or SYCL (which have their own GPU fronts)
-     * and builds with SLATE factor all fronts by LU.
+     * When the GPU is used (see enable_gpu()), the dense fronts are
+     * factored by LU, except with CUDA, where the fronts that are not
+     * distributed are factored by Cholesky on the GPU, without the
+     * fallback to LU. With SLATE, the distributed fronts are factored
+     * by LU.
      *
      * \see disable_symmetric(), enable_positive_definite()
      */

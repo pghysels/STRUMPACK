@@ -510,8 +510,7 @@ namespace strumpack {
                                          scalar_t& pgU) const {
       return ReturnCode::INACCURATE_INERTIA;
     }
-    virtual void node_Cholesky_fronts(std::size_t& n,
-                                      std::size_t& nLU) const {}
+    virtual void node_Cholesky_fronts(std::size_t&, std::size_t&) const {}
 
     virtual long long dense_node_factor_nonzeros() const {
       long long dsep = dim_sep(), dupd = dim_upd();
