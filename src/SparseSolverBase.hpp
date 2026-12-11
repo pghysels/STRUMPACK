@@ -447,6 +447,21 @@ namespace strumpack {
 
     ReturnCode subnormals(std::size_t& ns, std::size_t& nz);
 
+    /**
+     * For the last numerical factorization with the dense fronts
+     * factored by Cholesky (see SPOptions::enable_positive_definite):
+     * n is the number of these fronts and nLU the number of them whose
+     * pivot block was not Hermitian positive definite, and which were
+     * factored by LU instead. Both are 0 if this path is not used or
+     * before a factorization. This is collective, and gives the same
+     * numbers on all processes.
+     *
+     * \param n number of fronts factored by Cholesky or, failing
+     * that, by LU
+     * \param nLU number of those factored by LU
+     */
+    void Cholesky_fronts(std::size_t& n, std::size_t& nLU) const;
+
     ReturnCode pivot_growth(scalar_t& pg);
 
     /**
@@ -537,6 +552,9 @@ namespace strumpack {
     std::ostream* rank_out_ = nullptr;
     bool factored_ = false;
     bool reordered_ = false;
+    // the dense fronts are made to be factored by Cholesky (see
+    // SPOptions::enable_symmetric), chosen in reorder()
+    bool cholesky_ = false;
     int Krylov_its_ = 0;
 
 #if defined(STRUMPACK_USE_PAPI)

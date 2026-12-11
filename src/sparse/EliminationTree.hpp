@@ -80,6 +80,7 @@ namespace strumpack {
                                   std::size_t& nz) const;
     virtual ReturnCode pivot_growth(scalar_t& pgL,
                                     scalar_t& pgU) const;
+    virtual void Cholesky_fronts(std::size_t& n, std::size_t& nLU) const;
 
     void print_rank_statistics(std::ostream &out) const;
 

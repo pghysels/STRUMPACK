@@ -749,28 +749,70 @@ namespace strumpack {
      */
     void disable_gpu() { use_gpu_ = false; }
 
-//      /**
-//     * Disable symmetric solver.
-//     */
-//      void disable_symmetric() { use_symmetric_ = false; }
-//
-//      /**
-//   * Disable positive_definite solver.
-//   */
-//      void disable_positive_definite() { use_positive_definite_ = false; }
-      /**
-      * Enable symmetric solver.
-      */
-      void enable_symmetric() { use_symmetric_ = true; }
+    /**
+     * Declare the matrix symmetric, or Hermitian for a complex scalar
+     * type. Together with enable_positive_definite(), this selects the
+     * Cholesky factorization of the dense fronts on the CPU: a front
+     * factors its pivot block F11 = L L^H by Cholesky (xPOTRF, or
+     * PxPOTRF for a distributed front), updates F22 with xHERK (PxHERK),
+     * stores L and F21 L^-H instead of the factors L and U, and
+     * solves with L and L^H. This halves the flops of the numerical
+     * factorization and lowers the memory of the factors by about
+     * 40%: a front stores ds^2 + ds du entries instead of ds^2 + 2 ds
+     * du, with ds and du the sizes of its separator and of its update
+     * block.
+     *
+     * For a complex scalar type, the matrix must be Hermitian, A =
+     * A^H, not complex symmetric, A = A^T: the factorization of a
+     * pivot block reads only its lower triangle. A pivot block with a
+     * diagonal entry that is not real is factored by LU, but a complex
+     * symmetric matrix with a real diagonal would be factored as the
+     * Hermitian matrix of its lower triangle, without warning.
+     *
+     * A front whose pivot block is not positive definite is factored
+     * by LU instead; SparseSolverBase::Cholesky_fronts() counts these
+     * fronts, and after the factorization the root process prints a
+     * warning if there are any. Set both options before reorder(),
+     * which makes the fronts. They need MatchingJob::NONE (see
+     * set_matching()) and no compression, otherwise all fronts are
+     * factored by LU. The matrix is then not equilibrated, as a row
+     * or column scaling would make it unsymmetric. Like LU, the
+     * fronts are assembled from the whole matrix, both triangles.
+     * When the GPU is used (see enable_gpu()), the dense fronts are
+     * factored by LU, except with CUDA, where the fronts that are not
+     * distributed are factored by Cholesky on the GPU, without the
+     * fallback to LU. With SLATE, the distributed fronts are factored
+     * by LU.
+     *
+     * \see disable_symmetric(), enable_positive_definite()
+     */
+    void enable_symmetric() { use_symmetric_ = true; }
 
+    /**
+     * Do not assume that the matrix is symmetric (the default).
+     *
+     * \see enable_symmetric()
+     */
+    void disable_symmetric() { use_symmetric_ = false; }
 
-      /**
-      * Enable positive_definite solver.
-      */
-      void enable_positive_definite() { use_positive_definite_ = true; }
+    /**
+     * Declare the matrix positive definite. Together with
+     * enable_symmetric(), this selects the Cholesky factorization of
+     * the dense fronts, see enable_symmetric().
+     *
+     * \see disable_positive_definite()
+     */
+    void enable_positive_definite() { use_positive_definite_ = true; }
 
+    /**
+     * Do not assume that the matrix is positive definite (the
+     * default).
+     *
+     * \see enable_positive_definite()
+     */
+    void disable_positive_definite() { use_positive_definite_ = false; }
 
-      /**
+    /**
      * Set the number of (CUDA) streams to be used in the code.
      */
     void set_gpu_streams(int s) { gpu_streams_ = s; }
@@ -836,7 +878,8 @@ namespace strumpack {
      * of its inverse. Sequential fronts are not
      * changed. A distributed front whose factors are stored compressed
      * (CompressionType::LOSSY, LOSSLESS and the dense fronts of
-     * ZFP_BLR_HODLR) is not inverted and keeps its triangular solves.
+     * ZFP_BLR_HODLR) is not inverted and keeps its triangular solves,
+     * as does a front factored by Cholesky (see enable_symmetric()).
      * The option is ignored with SLATE.
      *
      * \see disable_selective_inversion()

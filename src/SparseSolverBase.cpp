@@ -341,7 +341,11 @@ namespace strumpack {
     }
 
     // TODO(Jie): disable equilibration for sym temperately
-    if (!is_symmetric(opts_)){
+    // A Cholesky factorization needs the matrix to stay symmetric,
+    // which the row or column scaling of the equilibration breaks.
+    // The fronts are made with the same choice, in setup_tree below.
+    cholesky_ = is_Cholesky(opts_);
+    if (!is_symmetric(opts_) && !cholesky_) {
       equil_ = matrix()->equilibration();
       matrix()->equilibrate(equil_);
     }
@@ -437,6 +441,12 @@ namespace strumpack {
         case CompressionType::NONE:
         default: break;
         }
+        if (opts_.use_symmetric() && opts_.use_positive_definite() &&
+            !is_GPU(opts_))
+          std::cout << "#   - Cholesky factorization of the dense fronts "
+                    << (cholesky_ ? "enabled" : "disabled, it needs"
+                        " MatchingJob::NONE and no compression")
+                    << std::endl;
         std::cout << "#   - symb-factor time = " << t0.elapsed() << std::endl;
       }
     }
@@ -593,6 +603,9 @@ namespace strumpack {
       err_code = tree()->multifrontal_factorization(*matrix(), opts_);
     });
     perf_counters_stop("numerical factorization");
+    // the fronts made for Cholesky, and those of them factored by LU
+    std::size_t nchol = 0, nLU = 0;
+    if (cholesky_) tree()->Cholesky_fronts(nchol, nLU);
     if (opts_.verbose()) {
       auto fnnz = factor_nonzeros();
       auto max_rank = maximum_rank();
@@ -606,6 +619,11 @@ namespace strumpack {
                   << number_format_with_commas(fnnz) << std::endl;
         std::cout << "#   - factor memory = "
                   << float(fnnz) * sizeof(scalar_t) / 1.e6 << " MB" << std::endl;
+        if (cholesky_)
+          std::cout << "#   - fronts factored by Cholesky = "
+                    << number_format_with_commas(nchol - nLU)
+                    << ", by LU = " << number_format_with_commas(nLU)
+                    << std::endl;
 #if defined(STRUMPACK_COUNT_FLOPS)
         std::cout << "#   - factor flops = " << double(ftot_) << " min = "
                   << double(fmin_) << " max = " << double(fmax_)
@@ -690,9 +708,21 @@ namespace strumpack {
       }
     }
     if (rank_out_) tree()->print_rank_statistics(*rank_out_);
+    if (nLU && is_root_)
+      std::cerr << "WARNING: " << nLU << " of the " << nchol
+                << " fronts to be factored by Cholesky were not"
+                << " Hermitian positive definite and were factored by LU"
+                << std::endl;
     // if (err_code == ReturnCode::SUCCESS)
     factored_ = true;
     return err_code;
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  SparseSolverBase<scalar_t,integer_t>::Cholesky_fronts
+  (std::size_t& n, std::size_t& nLU) const {
+    n = nLU = 0;
+    if (factored_ && cholesky_) tree()->Cholesky_fronts(n, nLU);
   }
 
 

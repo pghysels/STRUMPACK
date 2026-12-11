@@ -43,9 +43,11 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t>
   FrontDenseMPI<scalar_t,integer_t>::FrontDenseMPI
   (integer_t sep, integer_t sep_begin, integer_t sep_end,
-   std::vector<integer_t>& upd, const MPIComm& comm, int P)
+   std::vector<integer_t>& upd, const MPIComm& comm, int P,
+   bool positive_definite)
     : FrontMPI<scalar_t,integer_t>
-    (sep, sep_begin, sep_end, upd, comm, P) {
+    (sep, sep_begin, sep_end, upd, comm, P),
+      positive_definite_(positive_definite) {
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -94,6 +96,10 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> long long
   FrontDenseMPI<scalar_t,integer_t>::node_factor_nonzeros() const {
+    if (cholesky_)
+      // the blocks as stored here (L, F21 L^-H and no F12), added
+      // over the processes by the tree
+      return F11_.nonzeros() + F12_.nonzeros() + F21_.nonzeros();
 #if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
     if (compressed_)
       return (F11c_.compressed_size() + F12c_.compressed_size() +
@@ -101,6 +107,26 @@ namespace strumpack {
     else
 #endif
       return FMPI_t::node_factor_nonzeros();
+  }
+
+  template<typename scalar_t,typename integer_t> long long
+  FrontDenseMPI<scalar_t,integer_t>::dense_node_factor_nonzeros() const {
+    // the estimate before the factorization: no F12 with Cholesky
+    long long dsep = this->dim_sep(), dupd = this->dim_upd();
+    return dsep * (dsep + (positive_definite_ ? 1 : 2) * dupd);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontDenseMPI<scalar_t,integer_t>::node_Cholesky_fronts
+  (std::size_t& n, std::size_t& nLU) const {
+    // once a front, on the root of its processes (a process also
+    // stores the siblings of its fronts); the root of a Schur
+    // complement is not factored
+    if (!positive_definite_ || this->schur_root_ || !this->dim_sep() ||
+        Comm().is_null() || !Comm().is_root())
+      return;
+    n++;
+    if (!cholesky_) nLU++;
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -273,20 +299,59 @@ namespace strumpack {
        << (inverted_L_ ? (inverted_U_ ? "both" : "L11") :
            (inverted_U_ ? "U11" : "none")) << " inverted)";
   }
+
+  template<typename scalar_t,typename integer_t> bool
+  FrontDenseMPI<scalar_t,integer_t>::factor_Cholesky
+  (long long& flops, bool hermitian) {
+    using real_t = typename RealType<scalar_t>::value_type;
+    const int dsep = this->dim_sep(), dupd = this->dim_upd();
+    // The Cholesky factorization (PxPOTRF) reads and writes only the
+    // lower triangle of F11, its diagonal included, up to the pivot
+    // that is not positive, and its info is the same on all processes
+    // of the grid. If F11 is not positive definite, it is restored,
+    // and the front is factored by LU: from its kept diagonal and its
+    // upper triangle if it is Hermitian to the bit, else from a copy
+    // (see FrontDense::factor_Cholesky).
+    std::vector<scalar_t> F11_diag;
+    DistM_t F11_copy;
+    if (hermitian) {
+      F11_diag.resize(dsep);
+      for (int i=0; i<dsep; i++)
+        if (F11_.is_local_fixed(i, i))
+          F11_diag[i] = F11_.global_fixed(i, i);
+    } else F11_copy = F11_;
+    if (F11_.Cholesky()) {
+      if (hermitian) {
+        for (int i=0; i<dsep; i++)
+          if (F11_.is_local_fixed(i, i))
+            F11_.global_fixed(i, i) = F11_diag[i];
+        F11_.fill_hermitian(UpLo::U);
+      } else F11_ = std::move(F11_copy);
+      return false;
+    }
+    for (int c=0; c<F11_.lcols(); c++) {
+      const int gc = F11_.coll2g(c);
+      for (int r=0; r<F11_.lrows(); r++)
+        if (F11_.rowl2g(r) < gc) F11_(r, c) = scalar_t(0.);
+    }
+    F12_ = DistM_t();
+    flops += Cholesky_flops(F11_);
+    if (dupd) {
+      trsm(Side::R, UpLo::L, Trans::C, Diag::N, scalar_t(1.), F11_, F21_);
+      herk(UpLo::L, Trans::N, real_t(-1.), F21_, real_t(1.), F22_);
+      // the parent reads the whole update block
+      F22_.fill_hermitian(UpLo::L);
+      flops += trsm_flops(Side::R, scalar_t(1.), F11_, F21_) +
+        herk_flops(Trans::N, real_t(-1.), F21_, real_t(1.));
+    }
+    return true;
+  }
 #endif
 
-  template<typename scalar_t,typename integer_t> ReturnCode
-  FrontDenseMPI<scalar_t,integer_t>::partial_factorization
-  (const SPOptions<scalar_t>& opts) {
-    ReturnCode err_code = ReturnCode::SUCCESS;
-    laswp_plan_ = LaswpPlan(); // pivots change with every factorization
-    trsm_cache_[0].reset();
-    trsm_cache_[1].reset();
-    inverted_L_ = inverted_U_ = false;
-    if (!this->dim_sep() || !grid()->active())
-      return err_code;
-    TaskTimer pf("FrontDenseMPI_factor");
-    pf.start();
+  template<typename scalar_t,typename integer_t> long long
+  FrontDenseMPI<scalar_t,integer_t>::factor_LU
+  (const SPOptions<scalar_t>& opts, ReturnCode& err_code,
+   double& condL, double& condU) {
 #if defined(STRUMPACK_USE_SLATE_SCALAPACK)
     if (opts.use_gpu()) {
       slate_opts_.insert({slate::Option::Target, slate::Target::Devices});
@@ -334,11 +399,56 @@ namespace strumpack {
         trsm_flops(Side::R, scalar_t(1.), F11_, F21_);
     }
 #if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
-    double condL = 0., condU = 0.;
     if (opts.selective_inversion() && !compressed_storage(opts) &&
         err_code == ReturnCode::SUCCESS)
       flops += invert_factors(opts, condL, condU);
 #endif
+    return flops;
+  }
+
+  template<typename scalar_t,typename integer_t> ReturnCode
+  FrontDenseMPI<scalar_t,integer_t>::partial_factorization
+  (const SPOptions<scalar_t>& opts) {
+    ReturnCode err_code = ReturnCode::SUCCESS;
+    laswp_plan_ = LaswpPlan(); // pivots change with every factorization
+    trsm_cache_[0].reset();
+    trsm_cache_[1].reset();
+    inverted_L_ = inverted_U_ = false;
+    cholesky_ = false;
+    // For the Cholesky factorization, the same on all processes of the
+    // front: whether F11 is Hermitian to the bit, as the update blocks
+    // of the children are (see factor_Cholesky), and whether its
+    // diagonal is real; a diagonal entry whose imaginary part is above
+    // rounding errors, from a complex symmetric matrix for instance,
+    // makes F11 not Hermitian, and it is factored by LU.
+    int chol[2] = {1, 1};
+    if (positive_definite_ && this->dim_sep()) {
+      using real_t = typename RealType<scalar_t>::value_type;
+      for (auto ch : {lchild_.get(), rchild_.get()})
+        if (visit(ch) && !ch->Hermitian_CB()) chol[0] = 0;
+      if (grid()->active() && is_complex<scalar_t>()) {
+        const real_t tol = std::sqrt(blas::lamch<real_t>('E'));
+        for (int i=0; i<this->dim_sep(); i++)
+          if (F11_.is_local_fixed(i, i)) {
+            const auto Fii = F11_.global_fixed(i, i);
+            if (std::abs(std::imag(Fii)) > tol * std::abs(Fii)) chol[1] = 0;
+          }
+      }
+      Comm().all_reduce(chol, 2, MPI_MIN);
+    }
+    if (!this->dim_sep() || !grid()->active())
+      return err_code;
+    TaskTimer pf("FrontDenseMPI_factor");
+    pf.start();
+    long long flops = 0;
+    double condL = 0., condU = 0.;
+#if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
+    // F11 by Cholesky if Hermitian positive definite, else by LU
+    cholesky_ = positive_definite_ && chol[1] &&
+      factor_Cholesky(flops, chol[0]);
+#endif
+    if (!cholesky_)
+      flops = factor_LU(opts, err_code, condL, condU);
     if (Comm().is_root() && opts.verbose()) {
       auto time = pf.elapsed();
       std::cout << "# DenseMPI factorization complete, "
@@ -357,7 +467,9 @@ namespace strumpack {
       if (opts.selective_inversion())
         std::cout << ", no selective inversion with SLATE";
 #else
-      if (opts.selective_inversion()) {
+      if (cholesky_)
+        std::cout << ", Cholesky";
+      else if (opts.selective_inversion()) {
         if (compressed_storage(opts))
           std::cout << ", no selective inversion of a compressed front";
         else
@@ -513,20 +625,26 @@ namespace strumpack {
     }
 #else
     if (this->dim_sep()) {
-      if (!laswp_plan_.ready()) laswp_plan_ = F11.laswp_plan(piv);
-      b.laswp(laswp_plan_);
+      if (!cholesky_) {
+        if (!laswp_plan_.ready()) laswp_plan_ = F11.laswp_plan(piv);
+        b.laswp(laswp_plan_);
+      }
+      // L of the LU factorization has a unit diagonal
+      const auto diag = cholesky_ ? Diag::N : Diag::U;
       if (inverted_L_) {
         trmm(Side::L, UpLo::L, Trans::N, Diag::U, scalar_t(1.), F11, b);
         if (this->dim_upd())
           gemm(Trans::N, Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
       } else if (b.cols() == 1) {
-        trsv(UpLo::L, Trans::N, Diag::U, F11, b);
+        trsv(UpLo::L, Trans::N, diag, F11, b);
         if (this->dim_upd())
           gemv(Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
       } else {
-        if (!trsm_narrow(UpLo::L, Diag::U, F11, b,
+        // the narrow solves are written for the factors of LU
+        if (cholesky_ ||
+            !trsm_narrow(UpLo::L, Diag::U, F11, b,
                          &F11 == &F11_ ? &trsm_cache_[0] : nullptr))
-          trsm(Side::L, UpLo::L, Trans::N, Diag::U, scalar_t(1.), F11, b);
+          trsm(Side::L, UpLo::L, Trans::N, diag, scalar_t(1.), F11, b);
         if (this->dim_upd())
           gemm(Trans::N, Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
       }
@@ -589,20 +707,27 @@ namespace strumpack {
 #else
     if (this->dim_sep()) {
       TIMER_TIME(TaskType::SOLVE_UPPER, 0, t_s);
+      // LU: y -= F12 yupd, y := U^-1 y; Cholesky: y -= (F21 L^-H)^H
+      // yupd, y := L^-H y
+      const DistM_t& U12 = cholesky_ ? F21 : F12;
+      const auto ul = cholesky_ ? UpLo::L : UpLo::U;
+      const auto t = cholesky_ ? Trans::C : Trans::N;
       if (inverted_U_) {
         if (this->dim_upd())
           gemm(Trans::N, Trans::N, scalar_t(-1.), F12, yupd, scalar_t(1.), y);
         trmm(Side::L, UpLo::U, Trans::N, Diag::N, scalar_t(1.), F11, y);
       } else if (y.cols() == 1) {
         if (this->dim_upd())
-          gemv(Trans::N, scalar_t(-1.), F12, yupd, scalar_t(1.), y);
-        trsv(UpLo::U, Trans::N, Diag::N, F11, y);
+          gemv(t, scalar_t(-1.), U12, yupd, scalar_t(1.), y);
+        trsv(ul, t, Diag::N, F11, y);
       } else {
         if (this->dim_upd())
-          gemm(Trans::N, Trans::N, scalar_t(-1.), F12, yupd, scalar_t(1.), y);
-        if (!trsm_narrow(UpLo::U, Diag::N, F11, y,
+          gemm(t, Trans::N, scalar_t(-1.), U12, yupd, scalar_t(1.), y);
+        // the narrow solves are written for the factors of LU
+        if (cholesky_ ||
+            !trsm_narrow(UpLo::U, Diag::N, F11, y,
                          &F11 == &F11_ ? &trsm_cache_[1] : nullptr))
-          trsm(Side::L, UpLo::U, Trans::N, Diag::N, scalar_t(1.), F11, y);
+          trsm(Side::L, ul, t, Diag::N, scalar_t(1.), F11, y);
       }
     }
 #endif
@@ -707,6 +832,7 @@ namespace strumpack {
     trsm_cache_[0].reset();
     trsm_cache_[1].reset();
     inverted_L_ = inverted_U_ = false;
+    cholesky_ = false;
     F11_ = DistM_t();
     F12_ = DistM_t();
     F21_ = DistM_t();
@@ -740,6 +866,11 @@ namespace strumpack {
   (integer_t& neg, integer_t& zero, integer_t& pos) const {
     if (!this->dim_sep() || !grid()->active())
       return ReturnCode::SUCCESS;
+    // all pivots of a Cholesky factorization are positive
+    if (cholesky_) {
+      if (Comm().is_root()) pos += this->dim_sep();
+      return ReturnCode::SUCCESS;
+    }
 #if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
     if (compressed_) {
       DistM_t F11(grid(), this->dim_sep(), this->dim_sep());
@@ -781,6 +912,16 @@ namespace strumpack {
 #endif
     ns += F11_.subnormals() + F12_.subnormals() + F21_.subnormals();
     nz += F11_.zeros() + F12_.zeros() + F21_.zeros();
+    if (cholesky_) {
+      // the strict upper triangle of F11 is set to zero, it is not
+      // part of L (a zero also counts as a subnormal)
+      std::size_t upper = 0;
+      for (int c=0; c<F11_.lcols(); c++)
+        for (int r=0; r<F11_.lrows(); r++)
+          if (F11_.rowl2g(r) < F11_.coll2g(c)) upper++;
+      ns -= upper;
+      nz -= upper;
+    }
     return ReturnCode::SUCCESS;
   }
 

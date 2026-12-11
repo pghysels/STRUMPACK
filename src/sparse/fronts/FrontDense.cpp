@@ -39,8 +39,9 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t>
   FrontDense<scalar_t,integer_t>::FrontDense
   (integer_t sep, integer_t sep_begin, integer_t sep_end,
-   std::vector<integer_t>& upd)
-    : F_t(nullptr, nullptr, sep, sep_begin, sep_end, upd) {}
+   std::vector<integer_t>& upd, bool positive_definite)
+    : F_t(nullptr, nullptr, sep, sep_begin, sep_end, upd),
+      positive_definite_(positive_definite) {}
 
   template<typename scalar_t,typename integer_t> void
   FrontDense<scalar_t,integer_t>::release_work_memory
@@ -77,6 +78,11 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> ReturnCode
   FrontDense<scalar_t,integer_t>::node_inertia
   (integer_t& neg, integer_t& zero, integer_t& pos) const {
+    // all pivots of a Cholesky factorization are positive
+    if (cholesky_) {
+      pos += this->dim_sep();
+      return ReturnCode::SUCCESS;
+    }
     return matrix_inertia(F11_, neg, zero, pos);
   }
 
@@ -85,6 +91,13 @@ namespace strumpack {
   (std::size_t& ns, std::size_t& nz) const {
     auto dns = F11_.subnormals() + F12_.subnormals() + F21_.subnormals();
     auto dnz = F11_.zeros() + F12_.zeros() + F21_.zeros();
+    if (cholesky_) {
+      // the strict upper triangle of F11 is set to zero, it is not
+      // part of L (a zero also counts as a subnormal)
+      const std::size_t ds = F11_.rows(), upper = ds * (ds - 1) / 2;
+      dns -= upper;
+      dnz -= upper;
+    }
     // if (dns || dnz)
     //   std::cout << "DENSE front ds= " << this->dim_sep()
     //             << " du= " << this->dim_upd()
@@ -98,10 +111,41 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> ReturnCode
   FrontDense<scalar_t,integer_t>::node_pivot_growth
   (scalar_t& pgL, scalar_t& pgU) const {
-    for (std::size_t i=0; i<F11_.rows(); i++)
-      pgU = std::max(std::abs(pgU), std::abs(F11_(i, i)));
+    for (std::size_t i=0; i<F11_.rows(); i++) {
+      // the pivots of a Cholesky factor are the squares of its diagonal
+      const auto Fii = std::abs(F11_(i, i));
+      pgU = std::max(std::abs(pgU), cholesky_ ? Fii * Fii : Fii);
+    }
     pgL = std::max(std::abs(pgL), std::abs(scalar_t(1.)));
     return ReturnCode::SUCCESS;
+  }
+
+  template<typename scalar_t,typename integer_t> long long
+  FrontDense<scalar_t,integer_t>::node_factor_nonzeros() const {
+    if (!positive_definite_) return F_t::node_factor_nonzeros();
+    // the blocks as stored: L, F21 L^-H and no F12 after Cholesky,
+    // also F12 after LU if the pivot block was not positive definite
+    return F11_.nonzeros() + F12_.nonzeros() + F21_.nonzeros();
+  }
+
+  template<typename scalar_t,typename integer_t> long long
+  FrontDense<scalar_t,integer_t>::dense_node_factor_nonzeros() const {
+    // the estimate before the factorization: no F12 with Cholesky
+    long long dsep = dim_sep(), dupd = dim_upd();
+    return dsep * (dsep + (positive_definite_ ? 1 : 2) * dupd);
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontDense<scalar_t,integer_t>::node_Cholesky_fronts
+  (std::size_t& n, std::size_t& nLU) const {
+    // F11_ is empty in a front this process did not factor (in a
+    // distributed tree it also stores the siblings of its fronts);
+    // the root of a Schur complement is not factored
+    if (!positive_definite_ || this->schur_root_ || !this->dim_sep() ||
+        F11_.rows() == 0)
+      return;
+    n++;
+    if (!cholesky_) nLU++;
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -259,6 +303,9 @@ namespace strumpack {
    int etree_level, int task_depth) {
     ReturnCode err_code = ReturnCode::SUCCESS;
     if (this->schur_root_) return err_code;
+    cholesky_ = positive_definite_ && dim_sep() &&
+      factor_Cholesky(task_depth);
+    if (cholesky_) return err_code;
     if (dim_sep()) {
       if (F11_.LU(piv_, task_depth))
         err_code = ReturnCode::ZERO_PIVOT;
@@ -286,19 +333,80 @@ namespace strumpack {
     return err_code;
   }
 
+  template<typename scalar_t,typename integer_t> bool
+  FrontDense<scalar_t,integer_t>::factor_Cholesky(int task_depth) {
+    using real_t = typename RealType<scalar_t>::value_type;
+    const int dsep = dim_sep(), dupd = dim_upd();
+    // The diagonal of a Hermitian matrix is real: a pivot block with
+    // a diagonal entry whose imaginary part is above rounding errors,
+    // from a complex symmetric matrix for instance, is not Hermitian,
+    // and is factored by LU.
+    if (is_complex<scalar_t>()) {
+      const real_t tol = std::sqrt(blas::lamch<real_t>('E'));
+      for (int i=0; i<dsep; i++)
+        if (std::abs(std::imag(F11_(i, i))) > tol * std::abs(F11_(i, i)))
+          return false;
+    }
+    // The Cholesky factorization reads and writes only the lower
+    // triangle of F11, its diagonal included, up to the pivot that is
+    // not positive. If F11 is not positive definite, it is restored,
+    // and the front is factored by LU. The front is assembled in full:
+    // F11 is Hermitian (to the bit for a matrix that is) if the update
+    // blocks of the children are, as they are after their Cholesky
+    // factorization, and then its kept diagonal and its upper triangle
+    // restore it. Else it is restored from a copy: LU must factor F11
+    // as assembled, with the rounding errors in which the update
+    // blocks of the children factored by LU are not Hermitian, or it
+    // loses backward accuracy.
+    const bool hermitian = (!lchild_ || lchild_->Hermitian_CB()) &&
+      (!rchild_ || rchild_->Hermitian_CB());
+    std::vector<scalar_t> F11_diag;
+    DenseM_t F11_copy;
+    if (hermitian) {
+      F11_diag.resize(dsep);
+      for (int i=0; i<dsep; i++) F11_diag[i] = F11_(i, i);
+    } else F11_copy = F11_;
+    if (F11_.Cholesky(task_depth)) {
+      if (hermitian) {
+        for (int i=0; i<dsep; i++) F11_(i, i) = F11_diag[i];
+        F11_.fill_hermitian(UpLo::U);
+      } else F11_ = std::move(F11_copy);
+      return false;
+    }
+    if (dsep > 1)
+      blas::laset('U', dsep-1, dsep-1, scalar_t(0.), scalar_t(0.),
+                  F11_.ptr(0, 1), F11_.ld());
+    F12_ = DenseM_t();
+    long long flops = blas::potrf_flops(dsep);
+    if (dupd) {
+      trsm(Side::R, UpLo::L, Trans::C, Diag::N, scalar_t(1.),
+           F11_, F21_, task_depth);
+      herk(UpLo::L, Trans::N, real_t(-1.), F21_, real_t(1.), F22_,
+           task_depth);
+      // the parent reads the whole update block
+      F22_.fill_hermitian(UpLo::L);
+      flops += blas::herk_flops(dupd, dsep, real_t(-1.), real_t(1.)) +
+        blas::trsm_flops(dupd, dsep, scalar_t(1.), 'R');
+    }
+    STRUMPACK_FULL_RANK_FLOPS((is_complex<scalar_t>() ? 4 : 1) * flops);
+    return true;
+  }
+
   template<typename scalar_t,typename integer_t> void
   FrontDense<scalar_t,integer_t>::fwd_solve_phase2
   (DenseM_t& b, DenseM_t& bupd, int etree_level, int task_depth) const {
     if (dim_sep()) {
       DenseMW_t bloc(dim_sep(), b.cols(), b, this->sep_begin_, 0);
-      bloc.laswp(piv_, true);
+      if (!cholesky_) bloc.laswp(piv_, true);
+      // L of the LU factorization has a unit diagonal
+      const auto diag = cholesky_ ? Diag::N : Diag::U;
       if (b.cols() == 1) {
-        trsv(UpLo::L, Trans::N, Diag::U, F11_, bloc, task_depth);
+        trsv(UpLo::L, Trans::N, diag, F11_, bloc, task_depth);
         if (dim_upd())
           gemv(Trans::N, scalar_t(-1.), F21_, bloc,
                scalar_t(1.), bupd, task_depth);
       } else {
-        trsm(Side::L, UpLo::L, Trans::N, Diag::U,
+        trsm(Side::L, UpLo::L, Trans::N, diag,
              scalar_t(1.), F11_, bloc, task_depth);
         if (dim_upd())
           gemm(Trans::N, Trans::N, scalar_t(-1.), F21_, bloc,
@@ -312,16 +420,21 @@ namespace strumpack {
   (DenseM_t& y, DenseM_t& yupd, int etree_level, int task_depth) const {
     if (dim_sep()) {
       DenseMW_t yloc(dim_sep(), y.cols(), y, this->sep_begin_, 0);
+      // LU: y -= F12 yupd, y := U^-1 y; Cholesky: y -= (F21 L^-H)^H
+      // yupd, y := L^-H y
+      const auto& F12 = cholesky_ ? F21_ : F12_;
+      const auto ul = cholesky_ ? UpLo::L : UpLo::U;
+      const auto t = cholesky_ ? Trans::C : Trans::N;
       if (y.cols() == 1) {
         if (dim_upd())
-          gemv(Trans::N, scalar_t(-1.), F12_, yupd,
+          gemv(t, scalar_t(-1.), F12, yupd,
                scalar_t(1.), yloc, task_depth);
-        trsv(UpLo::U, Trans::N, Diag::N, F11_, yloc, task_depth);
+        trsv(ul, t, Diag::N, F11_, yloc, task_depth);
       } else {
         if (dim_upd())
-          gemm(Trans::N, Trans::N, scalar_t(-1.), F12_, yupd,
+          gemm(t, Trans::N, scalar_t(-1.), F12, yupd,
                scalar_t(1.), yloc, task_depth);
-        trsm(Side::L, UpLo::U, Trans::N, Diag::N, scalar_t(1.),
+        trsm(Side::L, ul, t, Diag::N, scalar_t(1.),
              F11_, yloc, task_depth);
       }
     }
@@ -504,6 +617,7 @@ namespace strumpack {
     F21_ = DenseM_t();
     F22_ = DenseMW_t();
     piv_ = std::vector<int>();
+    cholesky_ = false;
   }
 
 #if defined(STRUMPACK_USE_MPI)

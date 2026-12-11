@@ -97,6 +97,14 @@ namespace strumpack {
     return info;
   }
 
+  template<typename scalar_t,typename integer_t> void
+  EliminationTreeMPI<scalar_t,integer_t>::Cholesky_fronts
+  (std::size_t& n, std::size_t& nLU) const {
+    EliminationTree<scalar_t,integer_t>::Cholesky_fronts(n, nLU);
+    n = comm_.all_reduce(n, MPI_SUM);
+    nLU = comm_.all_reduce(nLU, MPI_SUM);
+  }
+
   template<typename scalar_t,typename integer_t> ReturnCode
   EliminationTreeMPI<scalar_t,integer_t>::pivot_growth
   (scalar_t& pgL, scalar_t& pgU) const {

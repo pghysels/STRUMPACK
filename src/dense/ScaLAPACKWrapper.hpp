@@ -299,6 +299,29 @@ namespace strumpack {
     int ptrtri(char uplo, char diag, int n, std::complex<double>* a, int ia, int ja,
                const int *desca);
 
+    int ppotrf(char uplo, int n, float* a, int ia, int ja, const int *desca);
+    int ppotrf(char uplo, int n, double* a, int ia, int ja, const int *desca);
+    int ppotrf(char uplo, int n, std::complex<float>* a, int ia, int ja,
+               const int *desca);
+    int ppotrf(char uplo, int n, std::complex<double>* a, int ia, int ja,
+               const int *desca);
+
+    // PxSYRK for the real types, PxHERK for the complex ones
+    void pherk(char uplo, char trans, int n, int k, float alpha,
+               const float* a, int ia, int ja, const int *desca, float beta,
+               float* c, int ic, int jc, const int *descc);
+    void pherk(char uplo, char trans, int n, int k, double alpha,
+               const double* a, int ia, int ja, const int *desca, double beta,
+               double* c, int ic, int jc, const int *descc);
+    void pherk(char uplo, char trans, int n, int k, float alpha,
+               const std::complex<float>* a, int ia, int ja, const int *desca,
+               float beta, std::complex<float>* c, int ic, int jc,
+               const int *descc);
+    void pherk(char uplo, char trans, int n, int k, double alpha,
+               const std::complex<double>* a, int ia, int ja, const int *desca,
+               double beta, std::complex<double>* c, int ic, int jc,
+               const int *descc);
+
     void ptrsv(char uplo, char trans, char diag, int m,
                const float* a, int ia, int ja, const int *desca,
                float* b, int ib, int jb, const int *descb, int incb);

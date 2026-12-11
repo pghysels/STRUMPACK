@@ -63,7 +63,8 @@ namespace strumpack {
     FrontDenseMPI(integer_t sep,
                   integer_t sep_begin, integer_t sep_end,
                   std::vector<integer_t>& upd,
-                  const MPIComm& comm, int P);
+                  const MPIComm& comm, int P,
+                  bool positive_definite=false);
     FrontDenseMPI(const FDMPI_t&) = delete;
     FrontDenseMPI& operator=(FDMPI_t const&) = delete;
 
@@ -123,6 +124,15 @@ namespace strumpack {
     std::string type() const override { return "FrontDenseMPI"; }
 
     long long node_factor_nonzeros() const override;
+    long long dense_node_factor_nonzeros() const override;
+
+    void node_Cholesky_fronts(std::size_t& n, std::size_t& nLU)
+      const override;
+    // true on the processes outside of the grid, which hold no part of
+    // the update block
+    bool Hermitian_CB() const override {
+      return cholesky_ || !grid()->active();
+    }
 
     void delete_factors() override;
 
@@ -132,11 +142,25 @@ namespace strumpack {
     // F11_ holds the inverse of L11 (strictly lower part), of U11,
     // instead of the factor (see SPOptions::enable_selective_inversion)
     bool inverted_L_ = false, inverted_U_ = false;
+    // factor the pivot block F11 by Cholesky if it is positive
+    // definite, else by LU (see is_Cholesky in FrontFactory.hpp)
+    bool positive_definite_ = false;
+    // F11_ holds L of F11 = L L^H (its strict upper triangle is zero),
+    // F21_ holds F21 L^-H, F12_ is empty and piv is not used; the
+    // same on all processes of the grid (PxPOTRF's info is global)
+    bool cholesky_ = false;
 #if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
     long long invert_factors(const SPOptions<scalar_t>& opts,
                              double& condL, double& condU);
     void print_inversion(std::ostream& os, double condL, double condU) const;
+    // false (and F11 as assembled) if F11 is not positive definite;
+    // hermitian: F11 is Hermitian to the bit
+    bool factor_Cholesky(long long& flops, bool hermitian);
 #endif
+    // F11 by LU (and its factors inverted with selective inversion),
+    // returns its flops
+    long long factor_LU(const SPOptions<scalar_t>& opts,
+                        ReturnCode& err_code, double& condL, double& condU);
 
     // row interchanges (piv) as one permutation, applied to the
     // right-hand side in the forward solve, built at the first solve

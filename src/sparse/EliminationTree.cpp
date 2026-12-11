@@ -204,6 +204,13 @@ namespace strumpack {
     return root_->subnormals(ns, nz);
   }
 
+  template<typename scalar_t,typename integer_t> void
+  EliminationTree<scalar_t,integer_t>::Cholesky_fronts
+  (std::size_t& n, std::size_t& nLU) const {
+    n = nLU = 0;
+    root_->Cholesky_fronts(n, nLU);
+  }
+
   template<typename scalar_t,typename integer_t> ReturnCode
   EliminationTree<scalar_t,integer_t>::pivot_growth
   (scalar_t& pgL, scalar_t& pgU) const {

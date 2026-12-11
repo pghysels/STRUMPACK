@@ -190,6 +190,10 @@ namespace strumpack {
        {"sp_enable_selective_inversion",  no_argument, 0, 55},
        {"sp_disable_selective_inversion", no_argument, 0, 56},
        {"sp_selective_inversion_max_cond", required_argument, 0, 57},
+       {"sp_enable_symmetric",          no_argument, 0, 58},
+       {"sp_disable_symmetric",         no_argument, 0, 59},
+       {"sp_enable_positive_definite",  no_argument, 0, 60},
+       {"sp_disable_positive_definite", no_argument, 0, 61},
        {"sp_verbose",                   no_argument, 0, 'v'},
        {"sp_quiet",                     no_argument, 0, 'q'},
        {"help",                         no_argument, 0, 'h'},
@@ -443,6 +447,10 @@ namespace strumpack {
         iss >> c;
         set_selective_inversion_max_cond(c);
       } break;
+      case 58: enable_symmetric(); break;
+      case 59: disable_symmetric(); break;
+      case 60: enable_positive_definite(); break;
+      case 61: disable_positive_definite(); break;
       case 'h': { describe_options(); } break;
       case 'v': set_verbose(true); break;
       case 'q': set_verbose(false); break;
@@ -601,6 +609,20 @@ namespace strumpack {
               << si_max_cond_ << ")" << std::endl
               << "#          invert only the triangular factors T with"
               << " a condition number || |T^-1| |T| || below this" << std::endl;
+    std::cout << "#   --sp_enable_symmetric (default "
+              << std::boolalpha << use_symmetric_ << ")" << std::endl
+              << "#          the matrix is symmetric (Hermitian, not"
+              << " complex symmetric); with" << std::endl
+              << "#          --sp_enable_positive_definite and"
+              << " --sp_matching 0, the dense fronts are factored" << std::endl
+              << "#          by Cholesky" << std::endl;
+    std::cout << "#   --sp_disable_symmetric (default "
+              << std::boolalpha << !use_symmetric_ << ")" << std::endl;
+    std::cout << "#   --sp_enable_positive_definite (default "
+              << std::boolalpha << use_positive_definite_ << ")" << std::endl
+              << "#          the matrix is positive definite" << std::endl;
+    std::cout << "#   --sp_disable_positive_definite (default "
+              << std::boolalpha << !use_positive_definite_ << ")" << std::endl;
     std::cout << "#   --sp_lossy_precision [1-64] (default "
               << lossy_precision() << ")" << std::endl
               << "#          lossy compression precision" << std::endl

@@ -174,6 +174,41 @@ if(STRUMPACK_USE_MPI)
       set_property(TEST "user_test_selective_inversion_mpi_${np}" PROPERTY ENVIRONMENT "OMP_NUM_THREADS=1")
     endforeach()
   endif()
+  # the dense kernels of the Cholesky fronts: 1 process, 5 (a 2x2 grid
+  # with an inactive process) and 6 (3x2)
+  add_executable(test_dense_cholesky_mpi test_dense_cholesky_mpi.cpp)
+  target_link_libraries(test_dense_cholesky_mpi strumpack)
+  foreach(np 1 5 6)
+    strumpack_add_test("user_test_dense_cholesky_mpi_${np}" ${MPIEXEC}
+      ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
+      ${CMAKE_CURRENT_BINARY_DIR}/test_dense_cholesky_mpi)
+    set_property(TEST "user_test_dense_cholesky_mpi_${np}" PROPERTY ENVIRONMENT "OMP_NUM_THREADS=2")
+  endforeach()
+  # the Cholesky fronts are not used with the GPU, the test does not
+  # disable it; with SLATE the distributed fronts are factored by LU.
+  # 1, 2, 5 (a grid with an inactive process) and 8 processes with one
+  # thread, 1 process with 4 threads and 2 with 2
+  if(NOT STRUMPACK_USE_SLATE_SCALAPACK AND NOT STRUMPACK_USE_CUDA AND
+      NOT STRUMPACK_USE_HIP AND NOT STRUMPACK_USE_SYCL)
+    add_executable(test_SPD_mpi test_SPD_mpi.cpp)
+    target_link_libraries(test_SPD_mpi strumpack)
+    foreach(np 1 2 5 8)
+      strumpack_add_test("user_test_SPD_mpi_${np}" ${MPIEXEC}
+        ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
+        ${CMAKE_CURRENT_BINARY_DIR}/test_SPD_mpi)
+      set_property(TEST "user_test_SPD_mpi_${np}" PROPERTY ENVIRONMENT "OMP_NUM_THREADS=1")
+    endforeach()
+    if(STRUMPACK_USE_OPENMP)
+      strumpack_add_test("user_test_SPD_mpi_1_omp4" ${MPIEXEC}
+        ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
+        ${CMAKE_CURRENT_BINARY_DIR}/test_SPD_mpi)
+      set_property(TEST "user_test_SPD_mpi_1_omp4" PROPERTY ENVIRONMENT "OMP_NUM_THREADS=4")
+      strumpack_add_test("user_test_SPD_mpi_2_omp2" ${MPIEXEC}
+        ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
+        ${CMAKE_CURRENT_BINARY_DIR}/test_SPD_mpi)
+      set_property(TEST "user_test_SPD_mpi_2_omp2" PROPERTY ENVIRONMENT "OMP_NUM_THREADS=2")
+    endif()
+  endif()
   foreach(np 1 3 4)
     strumpack_add_test("user_test_schur_mpi_${np}" ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np}
       ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
