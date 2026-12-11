@@ -1,0 +1,693 @@
+"""STRUMPACK -- Python bindings for STRUMPACK's C API (StrumpackSparseSolver.h).
+
+Petra-M's ``petram/solver/strumpack_model.py`` does ``import STRUMPACK as ST``
+and then drives an *object*::
+
+    spss = ST.DStrumpackSolver(MPI.COMM_WORLD, opts, verbose)
+    spss.set_compression(ST.STRUMPACK_H2)
+    spss.set_distributed_csr_matrix(A)      # scipy CSR of this rank's rows
+    spss.reorder(); spss.factor(); spss.solve(b, x, False)
+
+This module provides exactly that surface over ctypes, so there is no SWIG or
+compile step: the only build artifact it needs is a **shared** libstrumpack
+(configure STRUMPACK with ``-DBUILD_SHARED_LIBS=ON``; ctypes cannot open a
+static ``libstrumpack.a``).
+
+Pointing it at a library, in order of precedence::
+
+    STRUMPACK_LIB=/path/to/libstrumpack.so       # the library itself
+    STRUMPACK_DIR=/path/to/install                # a prefix; lib64/ then lib/
+
+then the library in the install prefix CMake configured this file with, and
+last ``libstrumpack.so`` on the dynamic loader's search path.
+
+Classes: the letter is the scalar (``S`` float32, ``D`` float64, ``C``
+complex64, ``Z`` complex128); the plain names use STRUMPACK's 32-bit integer
+build and the ``*64`` names its 64-bit one.  ``*StrumpackSolver(comm, opts,
+verbose)`` builds the MPI-distributed interface and ``(opts, verbose)`` the
+sequential/multithreaded one, exactly as Petra-M calls them.
+
+``verbose`` must be the SAME on every rank -- STRUMPACK runs collectives
+inside ``if (opts.verbose())`` blocks and prints on the root by itself, so
+``rank == 0`` deadlocks the reordering.  The constructor checks this.
+
+H2 compression needs coordinates for the degrees of freedom unless the
+ordering is GEOMETRIC::
+
+    spss.set_compression(ST.STRUMPACK_H2)
+    spss.set_coordinates(xyz, 3)    # after the matrix is set, collective
+
+``xyz`` is point-major (x0 y0 z0 x1 y1 z1 ...) over *this rank's* rows for the
+distributed interface, in the numbering of the input matrix.
+"""
+
+import os
+import ctypes
+from ctypes import (c_int, c_int64, c_double, c_void_p, c_char_p,
+                    POINTER, byref, Structure)
+
+import numpy as np
+
+__all__ = ['SStrumpackSolver', 'DStrumpackSolver', 'CStrumpackSolver',
+           'ZStrumpackSolver', 'S64StrumpackSolver', 'D64StrumpackSolver',
+           'C64StrumpackSolver', 'Z64StrumpackSolver', 'library_path']
+
+# ---------------------------------------------------------------- enums
+# Kept in the same order and with the same values as StrumpackSparseSolver.h.
+
+# STRUMPACK_PRECISION
+(STRUMPACK_FLOAT, STRUMPACK_DOUBLE, STRUMPACK_FLOATCOMPLEX,
+ STRUMPACK_DOUBLECOMPLEX, STRUMPACK_FLOAT_64, STRUMPACK_DOUBLE_64,
+ STRUMPACK_FLOATCOMPLEX_64, STRUMPACK_DOUBLECOMPLEX_64) = range(8)
+
+# STRUMPACK_INTERFACE
+STRUMPACK_MT = 0
+STRUMPACK_MPI_DIST = 1
+
+# STRUMPACK_COMPRESSION_TYPE
+STRUMPACK_NONE = 0
+STRUMPACK_HSS = 1
+STRUMPACK_BLR = 2
+STRUMPACK_HODLR = 3
+STRUMPACK_H2 = 4
+STRUMPACK_BLR_HODLR = 5
+STRUMPACK_ZFP_BLR_HODLR = 6
+STRUMPACK_LOSSLESS = 7
+STRUMPACK_LOSSY = 8
+
+# STRUMPACK_MATCHING_JOB
+STRUMPACK_MATCHING_NONE = 0
+STRUMPACK_MATCHING_MAX_CARDINALITY = 1
+STRUMPACK_MATCHING_MAX_SMALLEST_DIAGONAL = 2
+STRUMPACK_MATCHING_MAX_SMALLEST_DIAGONAL_2 = 3
+STRUMPACK_MATCHING_MAX_DIAGONAL_SUM = 4
+STRUMPACK_MATCHING_MAX_DIAGONAL_PRODUCT_SCALING = 5
+STRUMPACK_MATCHING_COMBBLAS = 6
+
+# STRUMPACK_REORDERING_STRATEGY
+STRUMPACK_NATURAL = 0
+STRUMPACK_METIS = 1
+STRUMPACK_PARMETIS = 2
+STRUMPACK_SCOTCH = 3
+STRUMPACK_PTSCOTCH = 4
+STRUMPACK_RCM = 5
+STRUMPACK_GEOMETRIC = 6
+STRUMPACK_AMD = 7
+STRUMPACK_MMD = 8
+STRUMPACK_AND = 9
+STRUMPACK_MLF = 10
+STRUMPACK_SPECTRAL = 11
+
+# STRUMPACK_GRAM_SCHMIDT_TYPE
+STRUMPACK_CLASSICAL = 0
+STRUMPACK_MODIFIED = 1
+
+# STRUMPACK_RANDOM_DISTRIBUTION / _ENGINE
+STRUMPACK_NORMAL = 0
+STRUMPACK_UNIFORM = 1
+STRUMPACK_LINEAR = 0
+STRUMPACK_MERSENNE = 1
+
+# STRUMPACK_KRYLOV_SOLVER
+STRUMPACK_AUTO = 0
+STRUMPACK_DIRECT = 1
+STRUMPACK_REFINE = 2
+STRUMPACK_PREC_GMRES = 3
+STRUMPACK_GMRES = 4
+STRUMPACK_PREC_BICGSTAB = 5
+STRUMPACK_BICGSTAB = 6
+
+# STRUMPACK_RETURN_CODE
+STRUMPACK_SUCCESS = 0
+STRUMPACK_MATRIX_NOT_SET = 1
+STRUMPACK_REORDERING_ERROR = 2
+STRUMPACK_ZERO_PIVOT = 3
+STRUMPACK_NO_CONVERGENCE = 4
+STRUMPACK_INACCURATE_INERTIA = 5
+
+_RETURN_NAMES = {STRUMPACK_SUCCESS: 'SUCCESS',
+                 STRUMPACK_MATRIX_NOT_SET: 'MATRIX_NOT_SET',
+                 STRUMPACK_REORDERING_ERROR: 'REORDERING_ERROR',
+                 STRUMPACK_ZERO_PIVOT: 'ZERO_PIVOT',
+                 STRUMPACK_NO_CONVERGENCE: 'NO_CONVERGENCE',
+                 STRUMPACK_INACCURATE_INERTIA: 'INACCURATE_INERTIA'}
+
+
+def return_code_name(code):
+    """'SUCCESS', 'ZERO_PIVOT', ... for a code returned by reorder/factor/solve."""
+    return _RETURN_NAMES.get(int(code), 'UNKNOWN(%d)' % int(code))
+
+
+# ------------------------------------------------------- loading the library
+
+#: the installed library, set by CMake's configure_file;
+#: $STRUMPACK_LIB and $STRUMPACK_DIR take precedence
+DEFAULT_LIBRARY = '@CMAKE_INSTALL_FULL_LIBDIR@/libstrumpack.so'
+
+
+def _candidates():
+    lib = os.environ.get('STRUMPACK_LIB', '').strip()
+    if lib:
+        yield lib
+    prefix = os.environ.get('STRUMPACK_DIR', '').strip()
+    if prefix:
+        for d in ('lib64', 'lib'):
+            yield os.path.join(prefix, d, 'libstrumpack.so')
+    if DEFAULT_LIBRARY:
+        yield DEFAULT_LIBRARY
+        yield DEFAULT_LIBRARY.replace('/lib64/', '/lib/')
+    yield 'libstrumpack.so'
+
+
+def _load():
+    tried = []
+    for path in _candidates():
+        try:
+            # RTLD_GLOBAL: libstrumpack's own dependencies (and the Fortran
+            # ButterflyPACK underneath it) must see each other's symbols.
+            return ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL), path
+        except OSError as e:
+            tried.append('%s: %s' % (path, e))
+    raise ImportError(
+        'STRUMPACK: could not load a shared libstrumpack.  Set STRUMPACK_LIB '
+        'to the .so, or STRUMPACK_DIR to its install prefix.  Tried:\n  ' +
+        '\n  '.join(tried))
+
+
+_lib, library_path = _load()
+
+
+class _SparseSolver(Structure):
+    """STRUMPACK_SparseSolver -- {void* solver; precision; interface;}"""
+    _fields_ = [('solver', c_void_p),
+                ('precision', c_int),
+                ('interface', c_int)]
+
+
+def _sig(name, restype, argtypes, required=True):
+    try:
+        f = getattr(_lib, name)
+    except AttributeError:
+        if required:
+            raise ImportError('STRUMPACK: %s is missing from %s -- is this a '
+                              'STRUMPACK with the C interface built?'
+                              % (name, library_path))
+        return None
+    f.restype = restype
+    f.argtypes = argtypes
+    return f
+
+
+_PV = c_void_p          # const void*, for the typed integer/scalar arrays
+_S = _SparseSolver      # by value
+_SP = POINTER(_SparseSolver)
+_ARGV = POINTER(c_char_p)
+
+_init_mt = _sig('STRUMPACK_init_mt', None,
+                [_SP, c_int, c_int, c_int, _ARGV, c_int])
+_init = _sig('STRUMPACK_init', None,
+             [_SP, c_int, c_int, c_int, c_int, _ARGV, c_int], required=False)
+_destroy = _sig('STRUMPACK_destroy', None, [_SP])
+
+_set_csr = _sig('STRUMPACK_set_csr_matrix', None,
+                [_S, _PV, _PV, _PV, _PV, c_int])
+_update_csr = _sig('STRUMPACK_update_csr_matrix_values', None,
+                   [_S, _PV, _PV, _PV, _PV, c_int])
+_set_dist_csr = _sig('STRUMPACK_set_distributed_csr_matrix', None,
+                     [_S, _PV, _PV, _PV, _PV, _PV, c_int], required=False)
+_update_dist_csr = _sig('STRUMPACK_update_distributed_csr_matrix_values', None,
+                        [_S, _PV, _PV, _PV, _PV, _PV, c_int], required=False)
+
+_set_coordinates = _sig('STRUMPACK_set_coordinates', c_int,
+                        [_S, POINTER(c_double), c_int], required=False)
+_set_coordinates_n = _sig('STRUMPACK_set_coordinates_n', c_int,
+                          [_S, POINTER(c_double), c_int64, c_int],
+                          required=False)
+
+_reorder = _sig('STRUMPACK_reorder', c_int, [_S])
+_reorder_regular = _sig('STRUMPACK_reorder_regular', c_int,
+                        [_S, c_int, c_int, c_int, c_int, c_int])
+_factor = _sig('STRUMPACK_factor', c_int, [_S])
+_solve = _sig('STRUMPACK_solve', c_int, [_S, _PV, _PV, c_int])
+_matsolve = _sig('STRUMPACK_matsolve', c_int,
+                 [_S, c_int, _PV, c_int, _PV, c_int, c_int], required=False)
+_inertia = _sig('STRUMPACK_inertia', c_int,
+                [_S, POINTER(c_int), POINTER(c_int), POINTER(c_int)],
+                required=False)
+_delete_factors = _sig('STRUMPACK_delete_factors', None, [_S], required=False)
+_move_to_gpu = _sig('STRUMPACK_move_to_gpu', None, [_S], required=False)
+_remove_from_gpu = _sig('STRUMPACK_remove_from_gpu', None, [_S],
+                        required=False)
+
+_set_from_options = _sig('STRUMPACK_set_from_options', None, [_S])
+
+# void setters taking one int / one double
+_VOID_SETTERS = {
+    'set_verbose': ('STRUMPACK_set_verbose', c_int),
+    'set_maxit': ('STRUMPACK_set_maxit', c_int),
+    'set_gmres_restart': ('STRUMPACK_set_gmres_restart', c_int),
+    'set_Krylov_solver': ('STRUMPACK_set_Krylov_solver', c_int),
+    'set_GramSchmidt_type': ('STRUMPACK_set_GramSchmidt_type', c_int),
+    'set_reordering_method': ('STRUMPACK_set_reordering_method', c_int),
+    'set_nd_param': ('STRUMPACK_set_nd_param', c_int),
+    'set_matching': ('STRUMPACK_set_matching', c_int),
+    'set_mc64job': ('STRUMPACK_set_mc64job', c_int),
+    'set_compression': ('STRUMPACK_set_compression', c_int),
+    'set_compression_min_sep_size': ('STRUMPACK_set_compression_min_sep_size',
+                                     c_int),
+    'set_compression_min_front_size':
+        ('STRUMPACK_set_compression_min_front_size', c_int),
+    'set_compression_leaf_size': ('STRUMPACK_set_compression_leaf_size',
+                                  c_int),
+    'set_compression_butterfly_levels':
+        ('STRUMPACK_set_compression_butterfly_levels', c_int),
+    'set_compression_lossy_precision':
+        ('STRUMPACK_set_compression_lossy_precision', c_int),
+    'set_nx': ('STRUMPACK_set_nx', c_int),
+    'set_ny': ('STRUMPACK_set_ny', c_int),
+    'set_nz': ('STRUMPACK_set_nz', c_int),
+    'set_components': ('STRUMPACK_set_components', c_int),
+    'set_separator_width': ('STRUMPACK_set_separator_width', c_int),
+    'set_rel_tol': ('STRUMPACK_set_rel_tol', c_double),
+    'set_abs_tol': ('STRUMPACK_set_abs_tol', c_double),
+    'set_compression_rel_tol': ('STRUMPACK_set_compression_rel_tol', c_double),
+    'set_compression_abs_tol': ('STRUMPACK_set_compression_abs_tol', c_double),
+}
+
+# no-argument void calls
+_VOID_CALLS = {'enable_gpu': 'STRUMPACK_enable_gpu',
+               'disable_gpu': 'STRUMPACK_disable_gpu'}
+
+# getters
+_GETTERS = {
+    'verbose': ('STRUMPACK_verbose', c_int),
+    'maxit': ('STRUMPACK_maxit', c_int),
+    'get_gmres_restart': ('STRUMPACK_get_gmres_restart', c_int),
+    'Krylov_solver': ('STRUMPACK_Krylov_solver', c_int),
+    'GramSchmidt_type': ('STRUMPACK_GramSchmidt_type', c_int),
+    'reordering_method': ('STRUMPACK_reordering_method', c_int),
+    'nd_param': ('STRUMPACK_nd_param', c_int),
+    'matching': ('STRUMPACK_matching', c_int),
+    'mc64job': ('STRUMPACK_mc64job', c_int),
+    'compression': ('STRUMPACK_compression', c_int),
+    'compression_min_sep_size': ('STRUMPACK_compression_min_sep_size', c_int),
+    'compression_min_front_size': ('STRUMPACK_compression_min_front_size',
+                                   c_int),
+    'compression_leaf_size': ('STRUMPACK_compression_leaf_size', c_int),
+    'compression_butterfly_levels':
+        ('STRUMPACK_compression_butterfly_levels', c_int),
+    'compression_lossy_precision':
+        ('STRUMPACK_compression_lossy_precision', c_int),
+    'its': ('STRUMPACK_its', c_int),
+    'rank': ('STRUMPACK_rank', c_int),
+    'factor_nonzeros': ('STRUMPACK_factor_nonzeros', c_int64),
+    'factor_memory': ('STRUMPACK_factor_memory', c_int64),
+    'rel_tol': ('STRUMPACK_rel_tol', c_double),
+    'abs_tol': ('STRUMPACK_abs_tol', c_double),
+    'compression_rel_tol': ('STRUMPACK_compression_rel_tol', c_double),
+    'compression_abs_tol': ('STRUMPACK_compression_abs_tol', c_double),
+    'use_gpu': ('STRUMPACK_use_gpu', c_int),
+}
+
+for _n, (_c, _t) in _VOID_SETTERS.items():
+    _sig(_c, None, [_S, _t], required=False)
+for _n, _c in _VOID_CALLS.items():
+    _sig(_c, None, [_S], required=False)
+for _n, (_c, _t) in _GETTERS.items():
+    _sig(_c, _t, [_S], required=False)
+
+
+def _comm_handle(comm):
+    """The integer MPI_Comm of an mpi4py communicator.
+
+    Cray MPICH (and MPICH generally) typedefs MPI_Comm to int, so the handle
+    passes by value as a plain C int.  mpi4py's ``_handleof`` returns exactly
+    that integer; ``py2f()`` is the Fortran handle, the same integer under
+    MPICH, and serves as the fallback.  An MPI whose MPI_Comm is a pointer
+    (Open MPI) would need the address instead -- that is not the MPI this is
+    built against, so it is not silently guessed at.
+    """
+    from mpi4py import MPI
+    if hasattr(MPI, '_handleof'):
+        try:
+            return int(MPI._handleof(comm))
+        except Exception:
+            pass
+    return int(comm.py2f())
+
+
+class _StrumpackSolver(object):
+    """Shared implementation; the public classes only fix the two types."""
+
+    _precision = None          # STRUMPACK_PRECISION
+    _scalar = None             # numpy scalar dtype
+    _integer = None            # numpy index dtype
+
+    def __init__(self, *args):
+        """(comm, opts, verbose) -> MPI_DIST, or (opts, verbose) -> MT.
+
+        ``opts`` is a list of STRUMPACK command-line options WITHOUT a program
+        name, as Petra-M passes it; the program name getopt skips is prepended
+        here.  They take effect at ``set_from_options()``.
+        """
+        comm = None
+        if len(args) == 3:
+            comm, opts, verbose = args
+        elif len(args) == 2:
+            opts, verbose = args
+        elif len(args) == 1:
+            opts, verbose = args[0], False
+        elif not args:
+            opts, verbose = [], False
+        else:
+            raise TypeError('%s takes (comm, opts, verbose) or (opts, verbose)'
+                            % type(self).__name__)
+
+        if isinstance(opts, (str, bytes)):
+            opts = [opts]
+        opts = ['' if o is None else str(o) for o in (opts or [])]
+        opts = [o for o in opts if o.strip() != '']
+
+        # getopt_long starts at argv[1], so argv[0] must be a program name or
+        # the first real option is silently dropped.
+        argv_py = [b'STRUMPACK.py'] + [o.encode() for o in opts]
+        self._argv_keep = (c_char_p * len(argv_py))(*argv_py)
+        self._options = list(opts)
+
+        self._S = _SparseSolver()
+        self._destroyed = False
+        iface = STRUMPACK_MPI_DIST if comm is not None else STRUMPACK_MT
+        if comm is not None:
+            # `verbose` MUST be the same on every rank.  STRUMPACK guards
+            # whole blocks with `if (opts.verbose())` and puts COLLECTIVES
+            # inside them -- MatrixReorderingMPI::nested_dissection_print
+            # does two all_reduce calls there and only then asks
+            # comm_->is_root() whether to print.  Passing `rank == 0`, which
+            # looks like the obvious way to print once, deadlocks the
+            # reordering: rank 0 waits in all_reduce and the others sail
+            # past.  STRUMPACK prints on the root by itself, so pass the
+            # same flag everywhere.  Checked here because the failure is a
+            # silent hang, hours from anything that names the cause.
+            from mpi4py import MPI
+            v = 1 if verbose else 0
+            lo = comm.allreduce(v, op=MPI.MIN)
+            hi = comm.allreduce(v, op=MPI.MAX)
+            if lo != hi:
+                raise ValueError(
+                    'STRUMPACK: verbose differs across ranks (rank %d has '
+                    '%s).  It must be identical everywhere: STRUMPACK runs '
+                    'collectives inside "if (opts.verbose())" blocks, so a '
+                    'per-rank flag deadlocks reorder().  It already prints '
+                    'on the root only -- pass the same value on every rank.'
+                    % (comm.rank, bool(verbose)))
+        if comm is not None:
+            if _init is None:
+                raise RuntimeError(
+                    'STRUMPACK_init is not in %s: this STRUMPACK was built '
+                    'without MPI, so only the sequential interface '
+                    '(opts, verbose) is available.' % library_path)
+            _init(byref(self._S), _comm_handle(comm), self._precision, iface,
+                  len(argv_py), self._argv_keep, 1 if verbose else 0)
+        else:
+            _init_mt(byref(self._S), self._precision, iface,
+                     len(argv_py), self._argv_keep, 1 if verbose else 0)
+        self._interface = iface
+        # references the C side keeps pointers into, so Python must not free
+        self._held = {}
+
+    # ------------------------------------------------------------- lifetime
+    def isValid(self):
+        return (not self._destroyed) and bool(self._S.solver)
+
+    def destroy(self):
+        if not self._destroyed and self._S.solver:
+            _destroy(byref(self._S))
+        self._destroyed = True
+        self._held = {}
+
+    def __del__(self):
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+    @property
+    def options(self):
+        return list(self._options)
+
+    def _check(self):
+        if not self.isValid():
+            raise RuntimeError('STRUMPACK solver has been destroyed')
+
+    # --------------------------------------------------------------- arrays
+    def _ints(self, a, key):
+        a = np.ascontiguousarray(a, dtype=self._integer)
+        self._held[key] = a
+        return a.ctypes.data
+
+    def _scalars(self, a, key):
+        a = np.ascontiguousarray(a, dtype=self._scalar)
+        self._held[key] = a
+        return a.ctypes.data
+
+    def _one_int(self, v, key):
+        return self._ints(np.array([v], dtype=self._integer), key)
+
+    # ---------------------------------------------------------- the matrix
+    def set_csr_matrix(self, A, symmetric_pattern=False):
+        """A: scipy CSR (or anything with indptr/indices/data and shape)."""
+        self._check()
+        _set_csr(self._S, self._one_int(A.shape[0], 'N'),
+                 self._ints(A.indptr, 'row_ptr'),
+                 self._ints(A.indices, 'col_ind'),
+                 self._scalars(A.data, 'values'),
+                 1 if symmetric_pattern else 0)
+
+    def update_csr_matrix_values(self, A, symmetric_pattern=False):
+        self._check()
+        _update_csr(self._S, self._one_int(A.shape[0], 'N'),
+                    self._ints(A.indptr, 'row_ptr'),
+                    self._ints(A.indices, 'col_ind'),
+                    self._scalars(A.data, 'values'),
+                    1 if symmetric_pattern else 0)
+
+    def _row_distribution(self, local_rows):
+        """The nproc+1 global row offsets STRUMPACK's `dist` wants."""
+        from mpi4py import MPI
+        counts = MPI.COMM_WORLD.allgather(int(local_rows))
+        return np.hstack(([0], np.cumsum(counts)))
+
+    def set_distributed_csr_matrix(self, A, symmetric_pattern=False,
+                                   dist=None):
+        """A: this rank's block of rows as a scipy CSR (local rows x global N).
+
+        ``dist`` defaults to the row distribution implied by every rank's row
+        count on MPI.COMM_WORLD, which is how Petra-M lays the matrix out
+        (it calls this with the matrix alone).  Collective.
+        """
+        self._check()
+        if _set_dist_csr is None:
+            raise RuntimeError('STRUMPACK_set_distributed_csr_matrix is not '
+                               'in %s (built without MPI)' % library_path)
+        rows = A.shape[0]
+        if dist is None:
+            dist = self._row_distribution(rows)
+        _set_dist_csr(self._S, self._one_int(rows, 'local_rows'),
+                      self._ints(A.indptr, 'row_ptr'),
+                      self._ints(A.indices, 'col_ind'),
+                      self._scalars(A.data, 'values'),
+                      self._ints(dist, 'dist'),
+                      1 if symmetric_pattern else 0)
+
+    def update_distributed_csr_matrix_values(self, A, symmetric_pattern=False,
+                                             dist=None):
+        self._check()
+        rows = A.shape[0]
+        if dist is None:
+            dist = self._row_distribution(rows)
+        _update_dist_csr(self._S, self._one_int(rows, 'local_rows'),
+                         self._ints(A.indptr, 'row_ptr'),
+                         self._ints(A.indices, 'col_ind'),
+                         self._scalars(A.data, 'values'),
+                         self._ints(dist, 'dist'),
+                         1 if symmetric_pattern else 0)
+
+    # ----------------------------------------------------- H2 coordinates
+    def set_coordinates(self, xyz, dim):
+        """Coordinates of the degrees of freedom, for --sp_compression h2.
+
+        ``dim`` (1, 2 or 3) doubles per point, point-major, in the numbering of
+        the input matrix: all N points for the sequential interface, this
+        rank's rows for the distributed one (collective).  Call after the
+        matrix is set.  Needed for H2 unless the ordering is GEOMETRIC.
+        """
+        self._check()
+        if _set_coordinates is None:
+            raise RuntimeError('STRUMPACK_set_coordinates is not in %s: this '
+                               'STRUMPACK predates the H2 integration'
+                               % library_path)
+        xyz = np.ascontiguousarray(xyz, dtype=np.float64).reshape(-1)
+        self._held['xyz'] = xyz
+        return int(_set_coordinates(
+            self._S, xyz.ctypes.data_as(POINTER(c_double)), int(dim)))
+
+    def set_coordinates_n(self, xyz, points, dim):
+        """As set_coordinates, with the point count given, so it may be called
+        before the matrix is set.  The count is checked at reorder()."""
+        self._check()
+        if _set_coordinates_n is None:
+            raise RuntimeError('STRUMPACK_set_coordinates_n is not in %s'
+                               % library_path)
+        xyz = np.ascontiguousarray(xyz, dtype=np.float64).reshape(-1)
+        self._held['xyz'] = xyz
+        return int(_set_coordinates_n(
+            self._S, xyz.ctypes.data_as(POINTER(c_double)),
+            int(points), int(dim)))
+
+    # -------------------------------------------------------------- phases
+    def set_from_options(self):
+        self._check()
+        _set_from_options(self._S)
+
+    def reorder(self):
+        self._check()
+        return int(_reorder(self._S))
+
+    def reorder_regular(self, nx, ny, nz, components=1, width=1):
+        self._check()
+        return int(_reorder_regular(self._S, nx, ny, nz, components, width))
+
+    def factor(self):
+        self._check()
+        return int(_factor(self._S))
+
+    def solve(self, b, x, use_initial_guess=False):
+        """Solve for one right-hand side, writing the solution into ``x``.
+
+        ``x`` is written in place when it is already a contiguous array of this
+        solver's scalar type (which is how Petra-M passes it); otherwise the
+        result is copied back into it.
+        """
+        self._check()
+        b_arr = np.ascontiguousarray(b, dtype=self._scalar)
+        inplace = (isinstance(x, np.ndarray) and x.dtype == self._scalar
+                   and x.flags['C_CONTIGUOUS'] and x.flags['WRITEABLE'])
+        x_arr = x if inplace else np.ascontiguousarray(
+            x, dtype=self._scalar).copy()
+        if b_arr.size != x_arr.size:
+            raise ValueError('solve: b has %d entries and x has %d'
+                             % (b_arr.size, x_arr.size))
+        ret = int(_solve(self._S, b_arr.ctypes.data, x_arr.ctypes.data,
+                         1 if use_initial_guess else 0))
+        if not inplace:
+            x[...] = x_arr.reshape(np.shape(x))
+        return ret
+
+    def matsolve(self, B, X, use_initial_guess=False):
+        """Several right-hand sides: B, X are (n, nrhs) arrays, X written in
+        place when it is already Fortran-contiguous in this scalar type."""
+        self._check()
+        if _matsolve is None:
+            raise RuntimeError('STRUMPACK_matsolve is not in %s'
+                               % library_path)
+        B = np.asfortranarray(B, dtype=self._scalar)
+        inplace = (isinstance(X, np.ndarray) and X.dtype == self._scalar
+                   and X.flags['F_CONTIGUOUS'] and X.flags['WRITEABLE'])
+        Xa = X if inplace else np.asfortranarray(X, dtype=self._scalar).copy()
+        nrhs = B.shape[1] if B.ndim > 1 else 1
+        ldb = B.shape[0]
+        ldx = Xa.shape[0]
+        ret = int(_matsolve(self._S, nrhs, B.ctypes.data, ldb,
+                            Xa.ctypes.data, ldx,
+                            1 if use_initial_guess else 0))
+        if not inplace:
+            X[...] = Xa
+        return ret
+
+    def inertia(self):
+        """(return_code, neg, zero, pos)"""
+        self._check()
+        neg, zero, pos = c_int(0), c_int(0), c_int(0)
+        ret = int(_inertia(self._S, byref(neg), byref(zero), byref(pos)))
+        return ret, neg.value, zero.value, pos.value
+
+    def delete_factors(self):
+        self._check()
+        if _delete_factors is not None:
+            _delete_factors(self._S)
+
+    def move_to_gpu(self):
+        self._check()
+        if _move_to_gpu is not None:
+            _move_to_gpu(self._S)
+
+    def remove_from_gpu(self):
+        self._check()
+        if _remove_from_gpu is not None:
+            _remove_from_gpu(self._S)
+
+
+def _attach(cls):
+    """Give the class the plain set_*/getter methods from the tables."""
+    def make_setter(cname, ctype):
+        fn = getattr(_lib, cname, None)
+
+        def setter(self, value):
+            self._check()
+            if fn is None:
+                raise RuntimeError('%s is not in %s' % (cname, library_path))
+            fn(self._S, ctype(value))
+        setter.__name__ = cname
+        return setter
+
+    def make_call(cname):
+        fn = getattr(_lib, cname, None)
+
+        def call(self):
+            self._check()
+            if fn is None:
+                raise RuntimeError('%s is not in %s' % (cname, library_path))
+            fn(self._S)
+        call.__name__ = cname
+        return call
+
+    def make_getter(cname):
+        fn = getattr(_lib, cname, None)
+
+        def getter(self):
+            self._check()
+            if fn is None:
+                raise RuntimeError('%s is not in %s' % (cname, library_path))
+            return fn(self._S)
+        getter.__name__ = cname
+        return getter
+
+    for name, (cname, ctype) in _VOID_SETTERS.items():
+        setattr(cls, name, make_setter(cname, ctype))
+    for name, cname in _VOID_CALLS.items():
+        setattr(cls, name, make_call(cname))
+    for name, (cname, _t) in _GETTERS.items():
+        setattr(cls, name, make_getter(cname))
+    return cls
+
+
+_SPECS = [
+    ('SStrumpackSolver', STRUMPACK_FLOAT, np.float32, np.int32),
+    ('DStrumpackSolver', STRUMPACK_DOUBLE, np.float64, np.int32),
+    ('CStrumpackSolver', STRUMPACK_FLOATCOMPLEX, np.complex64, np.int32),
+    ('ZStrumpackSolver', STRUMPACK_DOUBLECOMPLEX, np.complex128, np.int32),
+    ('S64StrumpackSolver', STRUMPACK_FLOAT_64, np.float32, np.int64),
+    ('D64StrumpackSolver', STRUMPACK_DOUBLE_64, np.float64, np.int64),
+    ('C64StrumpackSolver', STRUMPACK_FLOATCOMPLEX_64, np.complex64, np.int64),
+    ('Z64StrumpackSolver', STRUMPACK_DOUBLECOMPLEX_64, np.complex128,
+     np.int64),
+]
+
+for _name, _prec, _sc, _it in _SPECS:
+    _cls = _attach(type(_name, (_StrumpackSolver,),
+                        {'_precision': _prec, '_scalar': _sc, '_integer': _it,
+                         '__doc__': '%s scalars, %d-bit integers.'
+                         % (np.dtype(_sc).name, np.dtype(_it).itemsize * 8)}))
+    globals()[_name] = _cls
+
+del _name, _prec, _sc, _it, _cls, _n, _c, _t

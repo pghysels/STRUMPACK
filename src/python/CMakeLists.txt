@@ -1,6 +1,9 @@
 configure_file(STRUMPACKKernel.py.in
   ${PROJECT_BINARY_DIR}/STRUMPACKKernel.py)
+configure_file(STRUMPACK.py.in
+  ${PROJECT_BINARY_DIR}/STRUMPACK.py @ONLY)
 
 install(FILES
   ${PROJECT_BINARY_DIR}/STRUMPACKKernel.py
+  ${PROJECT_BINARY_DIR}/STRUMPACK.py
   DESTINATION include/python)
