@@ -173,6 +173,14 @@ namespace strumpack {
                        integer_t& pos) const;
     ReturnCode subnormals(std::size_t& ns, std::size_t& nz) const;
     ReturnCode pivot_growth(scalar_t& pgL, scalar_t& pgU) const;
+    // the fronts of this subtree made to factor their pivot block by
+    // Cholesky (n) and those of them factored by LU instead, as their
+    // pivot block was not positive definite (nLU), added to n and nLU
+    void Cholesky_fronts(std::size_t& n, std::size_t& nLU) const;
+    // whether the update block of this factored front is Hermitian to
+    // the bit, as after a Cholesky factorization (FrontDense,
+    // FrontDenseMPI)
+    virtual bool Hermitian_CB() const { return false; }
 
 
     virtual std::size_t get_device_F22_worksize() {
@@ -502,17 +510,18 @@ namespace strumpack {
                                          scalar_t& pgU) const {
       return ReturnCode::INACCURATE_INERTIA;
     }
+    virtual void node_Cholesky_fronts(std::size_t&, std::size_t&) const {}
+
+    virtual long long dense_node_factor_nonzeros() const {
+      long long dsep = dim_sep(), dupd = dim_upd();
+      return dsep * (dsep + 2 * dupd);
+    }
 
   private:
     Front(const Front&) = delete;
     Front& operator=(Front const&) = delete;
 
     virtual void draw_node(std::ostream& of, bool is_root) const;
-
-    virtual long long dense_node_factor_nonzeros() const {
-      long long dsep = dim_sep(), dupd = dim_upd();
-      return dsep * (dsep + 2 * dupd);
-    }
   };
 
 } // end namespace strumpack

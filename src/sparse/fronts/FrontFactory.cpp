@@ -164,7 +164,7 @@ namespace strumpack {
     if (front) return front;
     // fallback in case support for cublas/zfp/hodlr is missing
     front = std::make_unique<FrontDense<scalar_t,integer_t>>
-      (s, sbegin, send, upd);
+      (s, sbegin, send, upd, is_Cholesky(opts));
     if (root) fc.dense++;
     return front;
   }
@@ -286,8 +286,14 @@ namespace strumpack {
     };
     // (NONE, LOSSLESS, LOSSY or not compiled with HODLR)
     if (!front) {
+#if defined(STRUMPACK_USE_SLATE_SCALAPACK)
+      // SLATE factors the distributed fronts by LU
+      const bool chol = false;
+#else
+      const bool chol = is_Cholesky(opts);
+#endif
       front = std::make_unique<FrontDenseMPI<scalar_t,integer_t>>
-        (s, sbegin, send, upd, comm, P);
+        (s, sbegin, send, upd, comm, P, chol);
       if (root) fc.dense++;
     }
     return front;

@@ -312,6 +312,30 @@ namespace strumpack {
       void STRUMPACK_FC_GLOBAL(pztrtri,PZTRTRI)
         (char *, char *, int *, std::complex<double> *, int *, int *, const int *, int *);
 
+      void STRUMPACK_FC_GLOBAL(pspotrf,PSPOTRF)
+        (char *, int *, float *, int *, int *, const int *, int *);
+      void STRUMPACK_FC_GLOBAL(pdpotrf,PDPOTRF)
+        (char *, int *, double *, int *, int *, const int *, int *);
+      void STRUMPACK_FC_GLOBAL(pcpotrf,PCPOTRF)
+        (char *, int *, std::complex<float> *, int *, int *, const int *, int *);
+      void STRUMPACK_FC_GLOBAL(pzpotrf,PZPOTRF)
+        (char *, int *, std::complex<double> *, int *, int *, const int *, int *);
+
+      void STRUMPACK_FC_GLOBAL(pssyrk,PSSYRK)
+        (char *, char *, int *, int *, float *, const float *, int *, int *,
+         const int *, float *, float *, int *, int *, const int *);
+      void STRUMPACK_FC_GLOBAL(pdsyrk,PDSYRK)
+        (char *, char *, int *, int *, double *, const double *, int *, int *,
+         const int *, double *, double *, int *, int *, const int *);
+      void STRUMPACK_FC_GLOBAL(pcherk,PCHERK)
+        (char *, char *, int *, int *, float *, const std::complex<float> *,
+         int *, int *, const int *, float *, std::complex<float> *, int *, int *,
+         const int *);
+      void STRUMPACK_FC_GLOBAL(pzherk,PZHERK)
+        (char *, char *, int *, int *, double *, const std::complex<double> *,
+         int *, int *, const int *, double *, std::complex<double> *, int *, int *,
+         const int *);
+
       void STRUMPACK_FC_GLOBAL(pstrsv,PSTRSV)
         (char *, char *, char *, int *,
          const float *, int *, int *, const int *,
@@ -1057,6 +1081,60 @@ namespace strumpack {
       STRUMPACK_FC_GLOBAL(pztrtri,PZTRTRI)
         (&uplo, &diag, &n, a, &ia, &ja, desca, &info);
       return info;
+    }
+
+    int ppotrf(char uplo, int n, float* a, int ia, int ja, const int *desca) {
+      int info;
+      STRUMPACK_FC_GLOBAL(pspotrf,PSPOTRF)(&uplo, &n, a, &ia, &ja, desca, &info);
+      return info;
+    }
+    int ppotrf(char uplo, int n, double* a, int ia, int ja, const int *desca) {
+      int info;
+      STRUMPACK_FC_GLOBAL(pdpotrf,PDPOTRF)(&uplo, &n, a, &ia, &ja, desca, &info);
+      return info;
+    }
+    int ppotrf(char uplo, int n, std::complex<float>* a, int ia, int ja,
+               const int *desca) {
+      int info;
+      STRUMPACK_FC_GLOBAL(pcpotrf,PCPOTRF)(&uplo, &n, a, &ia, &ja, desca, &info);
+      return info;
+    }
+    int ppotrf(char uplo, int n, std::complex<double>* a, int ia, int ja,
+               const int *desca) {
+      int info;
+      STRUMPACK_FC_GLOBAL(pzpotrf,PZPOTRF)(&uplo, &n, a, &ia, &ja, desca, &info);
+      return info;
+    }
+
+    void pherk(char uplo, char trans, int n, int k, float alpha,
+               const float* a, int ia, int ja, const int *desca, float beta,
+               float* c, int ic, int jc, const int *descc) {
+      STRUMPACK_FC_GLOBAL(pssyrk,PSSYRK)
+        (&uplo, &trans, &n, &k, &alpha, a, &ia, &ja, desca,
+         &beta, c, &ic, &jc, descc);
+    }
+    void pherk(char uplo, char trans, int n, int k, double alpha,
+               const double* a, int ia, int ja, const int *desca, double beta,
+               double* c, int ic, int jc, const int *descc) {
+      STRUMPACK_FC_GLOBAL(pdsyrk,PDSYRK)
+        (&uplo, &trans, &n, &k, &alpha, a, &ia, &ja, desca,
+         &beta, c, &ic, &jc, descc);
+    }
+    void pherk(char uplo, char trans, int n, int k, float alpha,
+               const std::complex<float>* a, int ia, int ja, const int *desca,
+               float beta, std::complex<float>* c, int ic, int jc,
+               const int *descc) {
+      STRUMPACK_FC_GLOBAL(pcherk,PCHERK)
+        (&uplo, &trans, &n, &k, &alpha, a, &ia, &ja, desca,
+         &beta, c, &ic, &jc, descc);
+    }
+    void pherk(char uplo, char trans, int n, int k, double alpha,
+               const std::complex<double>* a, int ia, int ja, const int *desca,
+               double beta, std::complex<double>* c, int ic, int jc,
+               const int *descc) {
+      STRUMPACK_FC_GLOBAL(pzherk,PZHERK)
+        (&uplo, &trans, &n, &k, &alpha, a, &ia, &ja, desca,
+         &beta, c, &ic, &jc, descc);
     }
 
     void ptrsv

@@ -436,6 +436,15 @@ namespace strumpack {
     void conj_transpose(DenseMatrix<scalar_t>& X) const;
 
     /**
+     * Overwrite the strictly upper (ul == UpLo::L) or the strictly
+     * lower (ul == UpLo::U) triangle of this square matrix with the
+     * conjugate transpose of the triangle ul, which is not changed,
+     * so that the matrix becomes Hermitian (symmetric for a real
+     * type) if its diagonal is real.
+     */
+    void fill_hermitian(UpLo ul);
+
+    /**
      * Apply the LAPACK routine xLASWP to the matrix. xLASWP performs
      * a series of row interchanges on the matrix.  One row
      * interchange is initiated for each of rows in the vector P.
@@ -717,12 +726,17 @@ namespace strumpack {
     std::vector<int> LU(int depth=0);
 
     /**
-     * Compute a Cholesky factorization of this matrix in-place. This
-     * calls the LAPACK routine DPOTRF. Only the lower triangle is
-     * written. Only the lower triangle is referenced/stored.
+     * Compute a Cholesky factorization A = L L^H of this matrix
+     * in-place, with the LAPACK routine xPOTRF, or with OpenMP tasks
+     * when called in a parallel region with depth below
+     * params::task_recursion_cutoff_level. Only the lower triangle is
+     * referenced and written; the strict upper triangle is not
+     * referenced, also when the factorization fails.
      *
      * \param depth current OpenMP task recursion depth
-     * \return info from xpotrf
+     * \return info from xpotrf: 0, or k > 0 if the leading minor of
+     * order k is not positive definite (the factorization was not
+     * completed)
      * \see LU, LDLt
      */
     int Cholesky(int depth=0);
@@ -1356,6 +1370,23 @@ namespace strumpack {
   gemm(Trans ta, Trans tb, scalar_t alpha, const DenseMatrix<scalar_t>& a,
        const DenseMatrix<scalar_t>& b, scalar_t beta,
        scalar_t* c, int ldc, int depth=0);
+
+  /**
+   * HERK, defined for DenseMatrix objects: the triangle ul of the
+   * square matrix c is overwritten by
+   *
+   *    c := alpha*op( a )*op( a )**H + beta*c,
+   *
+   * with op( a ) = a (ta == Trans::N) or a**H (ta == Trans::C), and
+   * alpha and beta real. The other triangle of c is not referenced.
+   * This is xSYRK for the real types and xHERK for the complex ones,
+   * with OpenMP tasks for ul == UpLo::L and ta == Trans::N (see gemm).
+   */
+  template<typename scalar_t> void
+  herk(UpLo ul, Trans ta, typename RealType<scalar_t>::value_type alpha,
+       const DenseMatrix<scalar_t>& a,
+       typename RealType<scalar_t>::value_type beta,
+       DenseMatrix<scalar_t>& c, int depth=0);
 
   /**
    * TRMM performs one of the matrix-matrix operations

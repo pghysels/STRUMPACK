@@ -55,7 +55,7 @@ namespace strumpack {
 
   public:
     FrontDense(integer_t sep, integer_t sep_begin, integer_t sep_end,
-               std::vector<integer_t>& upd);
+               std::vector<integer_t>& upd, bool positive_definite=false);
 
     void release_work_memory(VectorPool<scalar_t>& workspace) override;
 
@@ -131,11 +131,19 @@ namespace strumpack {
 
     scalar_t* get_device_F22(scalar_t* dF22) override;
 
+    bool Hermitian_CB() const override { return cholesky_; }
+
   protected:
     DenseM_t F11_, F12_, F21_;
     DenseMW_t F22_;
     std::vector<scalar_t,NoInit<scalar_t>> CBstorage_;
     std::vector<int> piv_; // regular int because it is passed to BLAS
+    // factor the pivot block F11 by Cholesky if it is positive
+    // definite, else by LU (see is_Cholesky in FrontFactory.hpp)
+    bool positive_definite_ = false;
+    // F11_ holds L of F11 = L L^H (its strict upper triangle is zero),
+    // F21_ holds F21 L^-H, F12_ is empty and piv_ is not used
+    bool cholesky_ = false;
 
     FrontDense(const FrontDense&) = delete;
     FrontDense& operator=(FrontDense const&) = delete;
@@ -145,6 +153,8 @@ namespace strumpack {
                              int etree_level, int task_depth);
     ReturnCode factor_phase2(const SpMat_t& A, const Opts_t& opts,
                              int etree_level, int task_depth);
+    // false (and F11 as assembled) if F11 is not positive definite
+    bool factor_Cholesky(int task_depth);
 
     virtual void
     fwd_solve_phase2(DenseM_t& b, DenseM_t& bupd, int etree_level,
@@ -164,6 +174,10 @@ namespace strumpack {
                                        std::size_t& nz) const override;
     virtual ReturnCode node_pivot_growth(scalar_t& pgL,
                                          scalar_t& pgU) const override;
+    long long node_factor_nonzeros() const override;
+    long long dense_node_factor_nonzeros() const override;
+    void node_Cholesky_fronts(std::size_t& n, std::size_t& nLU)
+      const override;
 
     using F_t::lchild_;
     using F_t::rchild_;

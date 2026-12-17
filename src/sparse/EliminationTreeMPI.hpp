@@ -68,6 +68,7 @@ namespace strumpack {
                           std::size_t& nz) const override;
     ReturnCode pivot_growth(scalar_t& pgL,
                             scalar_t& pgU) const override;
+    void Cholesky_fronts(std::size_t& n, std::size_t& nLU) const override;
 
   protected:
     const MPIComm& comm_;
