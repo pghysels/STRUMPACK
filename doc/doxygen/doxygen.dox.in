@@ -797,9 +797,9 @@ WARN_LOGFILE           =
 	@CMAKE_CURRENT_SOURCE_DIR@/src/HSS/HSSExtraMPI.hpp \
 	@CMAKE_CURRENT_SOURCE_DIR@/src/HSS/HSSMatrix.hpp \
 	@CMAKE_CURRENT_SOURCE_DIR@/src/HSS/HSSMatrixMPI.hpp \
-	@CMAKE_CURRENT_SOURCE_DIR@/src/HODLR/HODLROptions.hpp \
-	@CMAKE_CURRENT_SOURCE_DIR@/src/HODLR/HODLRMatrix.hpp \
-	@CMAKE_CURRENT_SOURCE_DIR@/src/HODLR/ButterflyMatrix.hpp \
+	@CMAKE_CURRENT_SOURCE_DIR@/src/BPACK/BPACKOptions.hpp \
+	@CMAKE_CURRENT_SOURCE_DIR@/src/BPACK/BPACKMatrix.hpp \
+	@CMAKE_CURRENT_SOURCE_DIR@/src/BPACK/ButterflyMatrix.hpp \
 	@CMAKE_CURRENT_SOURCE_DIR@/src/misc/MPIWrapper.hpp \
 	@CMAKE_CURRENT_SOURCE_DIR@/src/misc/RandomWrapper.hpp \
 	@CMAKE_CURRENT_SOURCE_DIR@/src/clustering/Clustering.hpp \

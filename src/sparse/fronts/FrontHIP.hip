@@ -85,6 +85,14 @@ namespace strumpack {
     __device__ float absolute_value(const thrust::complex<float>& a) { return thrust::abs(a); }
     __device__ double absolute_value(const thrust::complex<double>& a) { return thrust::abs(a); }
 
+    /* Floor |pivot| at thresh but KEEP ITS PHASE -- the nearest point to p on
+     * |z| = thresh, hence the smallest modification achieving the floor.
+     * Real scalars reduce to +-thresh by sign.  p == 0 has no phase. */
+    template<typename T, typename real_t> __device__ inline T
+    pivot_at_threshold(const T& p, real_t absp, real_t thresh) {
+      return (absp == real_t(0)) ? T(thresh) : p * (thresh / absp);
+    }
+
 
     /**
      * Put elements of the sparse matrix in the F11, F12 and F21 parts
@@ -313,8 +321,9 @@ namespace strumpack {
         int i = hipThreadIdx_x, j = hipThreadIdx_y;
         if (i == j && i < A.n1) {
           std::size_t k = i + i*A.n1;
-          if (absolute_value(A.F11[k]) < thresh)
-            A.F11[k] = (real_part(A.F11[k]) < 0) ? -thresh : thresh;
+          auto a = absolute_value(A.F11[k]);
+          if (a < thresh)
+            A.F11[k] = pivot_at_threshold(A.F11[k], a, thresh);
         }
       }
     }
@@ -325,8 +334,9 @@ namespace strumpack {
       int i = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
       if (i < n) {
         std::size_t k = i + i*n;
-        if (absolute_value(A[k]) < thresh)
-          A[k] = (real_part(A[k]) < 0) ? -thresh : thresh;
+        auto a = absolute_value(A[k]);
+        if (a < thresh)
+          A[k] = pivot_at_threshold(A[k], a, thresh);
       }
     }
 
@@ -355,8 +365,9 @@ namespace strumpack {
       auto A = dA[f];
       auto ldA = lddA[f];
       std::size_t ii = i + i*ldA;
-      if (abs(A[ii]) < thresh)
-        A[ii] = (real_part(A[ii]) < 0) ? -thresh : thresh;
+      auto a = abs(A[ii]);
+      if (a < thresh)
+        A[ii] = pivot_at_threshold(A[ii], a, thresh);
     }
 
     template<typename T, typename real_t>

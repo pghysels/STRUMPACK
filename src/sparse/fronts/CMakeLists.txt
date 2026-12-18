@@ -5,11 +5,15 @@ target_sources(strumpack
   ${CMAKE_CURRENT_LIST_DIR}/Front.cpp
   ${CMAKE_CURRENT_LIST_DIR}/FrontDense.cpp
   ${CMAKE_CURRENT_LIST_DIR}/FrontDense.hpp
+  ${CMAKE_CURRENT_LIST_DIR}/FrontLossy.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/FrontLossy.hpp
   ${CMAKE_CURRENT_LIST_DIR}/FrontHSS.cpp
   ${CMAKE_CURRENT_LIST_DIR}/FrontHSS.hpp
   ${CMAKE_CURRENT_LIST_DIR}/FrontBLR.cpp
   ${CMAKE_CURRENT_LIST_DIR}/FrontBLR.hpp
   ${CMAKE_CURRENT_LIST_DIR}/FrontFactory.hpp
+  ${CMAKE_CURRENT_LIST_DIR}/SyntheticCoords.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/SyntheticCoords.hpp
   ${CMAKE_CURRENT_LIST_DIR}/Front.hpp)
 
 install(FILES
@@ -62,18 +66,16 @@ if(STRUMPACK_USE_SYCL)
     ${CMAKE_CURRENT_LIST_DIR}/FrontSYCL.cpp)
 endif()
 
-if(STRUMPACK_USE_ZFP OR STRUMPACK_USE_SZ3)
-  target_sources(strumpack
-    PRIVATE
-    ${CMAKE_CURRENT_LIST_DIR}/FrontLossy.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/FrontLossy.hpp)
-endif()
-
 if(STRUMPACK_USE_BPACK)
   target_sources(strumpack
     PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/FrontHODLR.cpp
     ${CMAKE_CURRENT_LIST_DIR}/FrontHODLR.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/FrontHODLRSchurDevice.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/FrontH2Only.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/FrontH2Only.hpp
     ${CMAKE_CURRENT_LIST_DIR}/FrontHODLRMPI.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/FrontHODLRMPI.hpp)
+    ${CMAKE_CURRENT_LIST_DIR}/FrontHODLRMPI.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/FrontH2OnlyMPI.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/FrontH2OnlyMPI.hpp)
 endif()

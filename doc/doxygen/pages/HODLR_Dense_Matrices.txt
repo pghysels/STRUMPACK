@@ -24,7 +24,7 @@ compile STRUMPACK with support for HODLR.
 The HODLR include files are installed in the __include/HODLR/__
 subdirectory, or in __src/HODLR/__. All HODLR code is in the namespace
 strumpack::HODLR. The main class for sequential/multithreaded as well
-as distributed memory HODLR matrices is strumpack::HODLR::HODLRMatrix.
+as distributed memory HODLR matrices is strumpack::bpack::BPACKMatrix.
 
 We use a simple wrapper class strumpack::DenseMatrix, as a wrapper
 around a column-major matrix. See the documentation for that class for
@@ -51,14 +51,14 @@ There are currently 3 ways to construct an HODLR matrix:
 Use the constructor
 
 \code {.cpp}
-void strumpack::HODLR::HODLRMatrix
+void strumpack::bpack::BPACKMatrix
       (const strumpack::MPIComm& c,                          // MPI_Comm wrapper
        const strumpack::structured::ClusterTree& tree,       // partition/cluster tree
        const std::function<scalar_t(                         // return value = A(i,j)
           int i,                                             // row coordinate
           int j,                                             // column coordinate
         )>& Aelem,                                           // element extraction routine
-       const strumpack::HODLR::HODLROptions<scalar_t>& opts  // options object
+       const strumpack::bpack::BPACKOptions<scalar_t>& opts  // options object
     );
 \endcode
 
@@ -66,7 +66,7 @@ For example, to construct an HODLR approximation of a Toeplitz matrix:
 
 \code {.cpp}
 
-#include "HODLR/HODLRMatrix.hpp"
+#include "BPACK/BPACKMatrix.hpp"
 
 ...
 
@@ -75,9 +75,9 @@ strumpack::MPIComm c;  // defaults to MPI_COMM_WORLD
 int N = 1000;
 strumpack::structured::ClusterTree t(N);       // construct a tree for an NxN matrix
 t.refine(32);                                  // refine the tree
-strumpack::HODLR::HODLROptions<double> opts;
+strumpack::bpack::BPACKOptions<double> opts;
 opts.set_from_command_line(argc, argv);        // optionally, parse command line options
-strumpack::HODLR::HODLRMatrix<double>
+strumpack::bpack::BPACKMatrix<double>
      H(c, t, [](int i, int j) {
         return (i==j) ? 1. : 1./(1+abs(i-j)); },
        opts);
@@ -92,7 +92,7 @@ H.factor();
 Use the constructor
 
 \code {.cpp}
-void strumpack::HODLR::HODLRMatrix
+void strumpack::bpack::BPACKMatrix
       (const strumpack::MPIComm& c,                          // MPI_Comm wrapper
        const strumpack::structured::ClusterTree& tree,       // partition/cluster tree
        const std::function<void(                             // matrix-vector multiplication routine
@@ -100,7 +100,7 @@ void strumpack::HODLR::HODLRMatrix
           const strumpack::DenseMatrix<scalar_t>& R,         // input (random matrix)
           strumpack::DenseMatrix<scalar_t>& S                // output, compute as S = op(A)*R (S already allocated) 
         )>& Amult,
-       const strumpack::HODLR::HODLROptions<scalar_t>& opts  // options object
+       const strumpack::bpack::BPACKOptions<scalar_t>& opts  // options object
     );
 \endcode
 
@@ -115,12 +115,12 @@ matrices. See \ref dense_matrices for how to construct this tree.
 We have an optimized HODLR construction algorithm for the so called
 kernel matrices, which arise in several applications, such as kernel
 ridge regression in machine learning. One can use the
-strumpack::HODLR::HODLRMatrix constructor:
+strumpack::bpack::BPACKMatrix constructor:
 
 \code {.cpp}
-strumpack::HODLR::HODLRMatrix(strumpack::kernel::Kernel<scalar_t>& K,
+strumpack::bpack::BPACKMatrix(strumpack::kernel::Kernel<scalar_t>& K,
                               std::vector<int>& perm,
-                              const strumpack::HODLR::HODLROptions<scalar_t>& opts);
+                              const strumpack::bpack::BPACKOptions<scalar_t>& opts);
 \endcode
 
 However, for kernel ridge regression, the strumpack::kernel::Kernel
@@ -130,7 +130,7 @@ class provides some easy to use driver routines, see
 strumpack::DenseMatrix<scalar_t>
 strumpack::kernel::Kernel::fit_HODLR(const MPIComm& c,
                                      std::vector<scalar_t>& labels,
-                                     const strumpack::HODLR::HODLROptions<scalar_t>& opts);
+                                     const strumpack::bpack::BPACKOptions<scalar_t>& opts);
 std::vector<scalar_t>
 strumpack::kernel::Kernel::predict(const strumpack::DenseMatrix<scalar_t>& test,
                                    const strumpack::DenseMatrix<scalar_t>& weights);

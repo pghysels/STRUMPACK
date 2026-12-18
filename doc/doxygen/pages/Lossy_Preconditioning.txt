@@ -13,6 +13,9 @@ STRUMPACK needs to be configured with __ZFP__ support:
       -DTPL_ZFP_LIBRARIES="$ZFPHOME/lib/libzfp.so" \endcode
 \endcode
 
+Instead of __ZFP__, lossy compression can use __Bitcomp__, from NVIDIA's
+nvCOMP library, see below.
+
 ## Lossy compression
 
 When enabled, lossy compression will compress the sparse triangular
@@ -49,6 +52,34 @@ or via the C++ API as follows
 void strumpack::SPOptions::set_lossy_precision(int p);
 int strumpack::SPOptions::lossy_precision() const;  // get precision
 \endcode
+
+## Lossy compression with Bitcomp
+
+With STRUMPACK configured with nvCOMP:
+\code {.bash}
+> cmake ../ \
+      -DTPL_ENABLE_BITCOMP=ON \
+      -DTPL_BITCOMP_PREFIX=$NVCOMPHOME
+\endcode
+Bitcomp can be selected instead of ZFP, for lossy compression and for
+the small fronts of --sp_compression zfp_blr_hodlr:
+\code {.bash}
+--sp_lossy_codec [zfp|sz3|bitcomp]
+--sp_lossy_accuracy (default 1e-3)
+\endcode
+or via the C++ API as follows
+\code {.cpp}
+void strumpack::SPOptions::set_lossy_codec(LossyCodec::BITCOMP);
+void strumpack::SPOptions::set_lossy_accuracy(double a);
+\endcode
+Compression runs on the CPU. For Bitcomp the accuracy is relative to the
+largest entry of each compressed block, whereas for ZFP it is
+absolute. With a negative accuracy, the relative accuracy is 2 to the
+power -precision. Bitcomp is not used for lossless compression.
+
+When the large fronts are compressed with HODLR or H2, Bitcomp can also
+compress the remaining, dense, fronts, on the CPU and on the GPU, see the
+options --hodlr_compress_factors and --h2_compress_factors.
 
 ## Lossless compression
 

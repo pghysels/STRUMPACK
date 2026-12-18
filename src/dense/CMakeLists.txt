@@ -7,6 +7,8 @@ target_sources(strumpack
   ${CMAKE_CURRENT_LIST_DIR}/ACA.cpp
   ${CMAKE_CURRENT_LIST_DIR}/BACA.hpp
   ${CMAKE_CURRENT_LIST_DIR}/BACA.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/BitcompPanel.hpp
+  ${CMAKE_CURRENT_LIST_DIR}/BitcompPanel.cpp
   ${CMAKE_CURRENT_LIST_DIR}/DenseMatrix.hpp
   ${CMAKE_CURRENT_LIST_DIR}/DenseMatrix.cpp
   ${CMAKE_CURRENT_LIST_DIR}/BLASLAPACKOpenMPTask.hpp

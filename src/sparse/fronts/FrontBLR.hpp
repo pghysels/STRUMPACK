@@ -112,7 +112,7 @@ namespace strumpack {
                                    const Opts_t& opts) const override;
 #endif
 
-    void partition(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+    void partition(const Opts_t& opts, const SpMat_t& A, SepEntries<integer_t> sorder,
                    bool is_root=true, int task_depth=0) override;
 
   private:

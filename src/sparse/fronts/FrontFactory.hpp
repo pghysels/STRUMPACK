@@ -30,6 +30,7 @@
 #define FRONT_FACTORY_HPP
 
 #include <array>
+#include <stdexcept>
 
 #include "StrumpackConfig.hpp"
 #if defined(STRUMPACK_USE_MPI)
@@ -54,8 +55,31 @@ namespace strumpack {
 #endif
   };
 
+  /**
+   * Whether the dense fronts are factored on the GPU.  Without
+   * compression or with BLR: when the solver uses the GPU.  In a HODLR
+   * or H2 solve: exactly when the compressed fronts are (--hodlr_use_gpu
+   * or --h2_use_gpu), so that a GPU factorization has no half left on
+   * the CPU, and a CPU one none on the GPU.  The compressed parents read
+   * the dense fronts' contribution blocks on the host (FrontGPU keeps
+   * its subtree root's there), and the two kinds of front never hold the
+   * device at the same time.
+   */
   template<typename scalar_t> bool is_GPU
   (const SPOptions<scalar_t>& opts) {
+    if (opts.compression() == CompressionType::HODLR ||
+        opts.compression() == CompressionType::H2) {
+      const int bpack_gpu = opts.compression() == CompressionType::H2 ?
+        opts.H2_options().use_gpu() : opts.HODLR_options().use_gpu();
+      if (bpack_gpu <= 0) return false;
+#if defined(STRUMPACK_USE_CUDA)
+      if (opts.use_gpu()) return true;
+#endif
+      throw std::invalid_argument
+        ("--hodlr_use_gpu/--h2_use_gpu put the compressed fronts on the "
+         "GPU, and the dense fronts go with them: that needs STRUMPACK "
+         "configured with STRUMPACK_USE_CUDA=ON, and no --sp_disable_gpu");
+    }
 #if defined(STRUMPACK_USE_GPU)
     return opts.use_gpu() &&
       (opts.compression() == CompressionType::NONE ||
@@ -97,10 +121,23 @@ namespace strumpack {
        dsep + dupd >= opts.compression_min_front_size(l));
   }
 
+  // An H2 front is a FrontHODLR whose blocks are built with ButterflyPACK's
+  // format 7 (BPACKOptions::set_format): the front scheme is the same, only
+  // F11 and F22 change format.
+  template<typename scalar_t> bool is_H2
+  (const SPOptions<scalar_t>& opts) {
+#if defined(STRUMPACK_USE_BPACK)
+    return opts.compression() == CompressionType::H2;
+#else
+    return false;
+#endif
+  }
+
   template<typename scalar_t> bool is_HODLR
   (int dsep, int dupd, const SPOptions<scalar_t>& opts, int l=0) {
 #if defined(STRUMPACK_USE_BPACK)
     return (opts.compression() == CompressionType::HODLR ||
+            opts.compression() == CompressionType::H2 ||
             opts.compression() == CompressionType::BLR_HODLR ||
             opts.compression() == CompressionType::ZFP_BLR_HODLR) &&
       (dsep >= opts.compression_min_sep_size(l) ||
@@ -112,15 +149,12 @@ namespace strumpack {
 
   template<typename scalar_t> bool is_lossy
   (int dsep, int dupd, const SPOptions<scalar_t>& opts, int l=0) {
-#if defined(STRUMPACK_USE_ZFP)
-    return (opts.compression() == CompressionType::LOSSY ||
-            opts.compression() == CompressionType::LOSSLESS ||
-            opts.compression() == CompressionType::ZFP_BLR_HODLR) &&
+    return lossy_codec_available(opts.lossy_codec()) &&
+      (opts.compression() == CompressionType::LOSSY ||
+       opts.compression() == CompressionType::LOSSLESS ||
+       opts.compression() == CompressionType::ZFP_BLR_HODLR) &&
       (dsep >= opts.compression_min_sep_size(l) ||
        dsep + dupd >= opts.compression_min_front_size(l));
-#else
-    return false;
-#endif
   }
 
   template<typename scalar_t> bool is_compressed
@@ -140,7 +174,8 @@ namespace strumpack {
   std::unique_ptr<Front<scalar_t,integer_t>> create_frontal_matrix
   (const SPOptions<scalar_t>& opts, integer_t s, integer_t sbegin,
    integer_t send, std::vector<integer_t>& upd,
-   int level, FrontCounter& fc, bool root=true);
+   int level, FrontCounter& fc, bool root=true,
+   bool force_compress=false);
 
 
 #if defined(STRUMPACK_USE_MPI)
@@ -148,7 +183,8 @@ namespace strumpack {
   std::unique_ptr<FrontMPI<scalar_t,integer_t>> create_frontal_matrix
   (const SPOptions<scalar_t>& opts, integer_t s,
    integer_t sbegin, integer_t send, std::vector<integer_t>& upd,
-   int level, FrontCounter& fc, const MPIComm& comm, int P, bool root);
+   int level, FrontCounter& fc, const MPIComm& comm, int P, bool root,
+   bool force_compress=false);
 #endif
 
 } // end namespace strumpack

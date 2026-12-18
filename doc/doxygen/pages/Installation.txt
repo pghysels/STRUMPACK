@@ -229,6 +229,14 @@ is used for lossy compression in the sparse solver (preconditioner).
 \endcode
 
 
+- __nvCOMP__ https://developer.nvidia.com/nvcomp : its Bitcomp codec can
+be used for lossy compression in the sparse solver, as an alternative to
+ZFP (\ref Lossy_Preconditioning).
+\code {.bash}
+ > cmake ../ -DTPL_ENABLE_BITCOMP=ON -DTPL_BITCOMP_PREFIX=...
+\endcode
+
+
 - __Combinatorial BLAS__ (≥ 2.0) (optional) can be used for parallel
   reordering for stability, i.e., to get nonzeros on the diagonal of
   the matrix, as an alternative to the sequential MC64 (included). Get

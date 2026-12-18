@@ -76,10 +76,11 @@ typedef enum
    STRUMPACK_HSS=1,
    STRUMPACK_BLR=2,
    STRUMPACK_HODLR=3,
-   STRUMPACK_BLR_HODLR=4,
-   STRUMPACK_ZFP_BLR_HODLR=5,
-   STRUMPACK_LOSSLESS=6,
-   STRUMPACK_LOSSY=7
+   STRUMPACK_H2=4,
+   STRUMPACK_BLR_HODLR=5,
+   STRUMPACK_ZFP_BLR_HODLR=6,
+   STRUMPACK_LOSSLESS=7,
+   STRUMPACK_LOSSY=8
   } STRUMPACK_COMPRESSION_TYPE;
 
 typedef enum
@@ -211,6 +212,27 @@ extern "C" {
                                            void* x, int ldx, int use_initial_guess);
 
   void STRUMPACK_set_from_options(STRUMPACK_SparseSolver S);
+
+  /**
+   * Coordinates of the degrees of freedom, for --sp_compression h2
+   * with an ordering other than GEOMETRIC; optional otherwise. dim
+   * (1, 2 or 3) doubles per point, point-major, in the numbering of
+   * the input matrix: all N points for STRUMPACK_MT, this rank's rows
+   * for STRUMPACK_MPI_DIST (collective). Call after the matrix is
+   * set. See SparseSolverBase::set_coordinates.
+   */
+  STRUMPACK_RETURN_CODE STRUMPACK_set_coordinates(STRUMPACK_SparseSolver S,
+                                                  const double* xyz, int dim);
+
+  /**
+   * As STRUMPACK_set_coordinates, with the number of points given (N
+   * for STRUMPACK_MT, this rank's rows for STRUMPACK_MPI_DIST), so
+   * that it can be called before the matrix is set. The count is
+   * checked against the matrix when the solver reorders.
+   */
+  STRUMPACK_RETURN_CODE STRUMPACK_set_coordinates_n(STRUMPACK_SparseSolver S,
+                                                    const double* xyz,
+                                                    int64_t points, int dim);
 
   STRUMPACK_RETURN_CODE STRUMPACK_reorder(STRUMPACK_SparseSolver S);
 
