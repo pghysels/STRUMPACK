@@ -507,7 +507,7 @@ namespace strumpack {
       DenseMatrix<int> nns(knn, rows_);
       { TIMER_TIME(TaskType::NEIGHBOR_SEARCH, 0, t_knn);
         nns.fill(0);
-        int B = std::ceil(rows_ / params::num_threads);
+        int B = std::max(1, (rows_ + params::num_threads - 1) / params::num_threads);
 #pragma omp parallel for schedule(static, 1)
         for (int lo=0; lo<rows_; lo+=B) {
           std::vector<bool> mark(rows_, false);
@@ -1562,7 +1562,12 @@ namespace strumpack {
     (const VecVec_t& I, const VecVec_t& J, std::vector<DistM_t>& B) {
       if (I.empty()) return;
       assert(I.size() == J.size() && I.size() == B.size());
-      if (h2_ && (B[0].nprows() != 1 || B[0].npcols() != 1)) {
+      // On a 2D grid ButterflyPACK lays a block out in 32 x 32 blocks
+      // (nbslpk). With another STRUMPACK_PBLAS_BLOCKSIZE (512 with SLATE) its
+      // local sizes are not those of B: each block whole on one rank, then
+      // placed into B's own layout.
+      const bool own_layout = DistM_t::default_MB != 32 || DistM_t::default_NB != 32;
+      if ((h2_ || own_layout) && (B[0].nprows() != 1 || B[0].npcols() != 1)) {
         h2_extract_2d(I, J, B);
         return;
       }
