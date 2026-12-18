@@ -41,6 +41,26 @@
 
 namespace strumpack {
 
+  /**
+   * MAGMA 2.9.0 and earlier split the row interchanges inside
+   * magma_Xgetrf_vbatched into launches of at most 65535 matrices
+   * (the CUDA grid z limit) without offsetting the batch arrays, so
+   * the LU factors are wrong when batchCount > 65535 and a matrix is
+   * larger than 32x32. Factoring at most 65535 fronts per call avoids
+   * that code path.
+   */
+  template<typename scalar_t> void
+  getrf_vbatched_chunked(int* d1, int max_d1, scalar_t** F11, int* ld1,
+                         int** ipiv, int* info, void* work, int* lwork,
+                         std::size_t N, gpu::Handle& handle) {
+    const std::size_t max_batch = 65535;
+    for (std::size_t i=0; i<N; i+=max_batch)
+      gpu::magma::getrf_vbatched_max_nocheck_work
+        (d1+i, d1+i, max_d1, max_d1, max_d1, max_d1*max_d1, F11+i,
+         ld1+i, ipiv+i, info+i, work, lwork, std::min(max_batch, N-i),
+         handle);
+  }
+
   template<typename scalar_t, typename integer_t> class LevelInfoMAGMA {
     using F_t = Front<scalar_t,integer_t>;
     using FM_t = FrontMAGMA<scalar_t,integer_t>;
@@ -188,6 +208,19 @@ namespace strumpack {
         F->piv_ = pmem;
         pmem += F->dim_sep();
       }
+    }
+
+    // MAGMA's batched getrf does not write the pivot of 1x1 fronts, and
+    // the device pivot memory is not initialized: start from the
+    // identity permutation (1-based) so these entries are valid.
+    void init_device_pivots() {
+      if (!piv_size || f.empty()) return;
+      std::vector<int> h(piv_size);
+      std::size_t pos = 0;
+      for (auto F : f)
+        for (int k=0, ds=int(F->dim_sep()); k<ds; k++)
+          h[pos++] = k + 1;
+      gpu::copy_host_to_device<int>(f[0]->piv_, h.data(), piv_size);
     }
 
     void set_work_pointers(void* wmem) {
@@ -411,6 +444,7 @@ namespace strumpack {
         gpu::memset<scalar_t>(work_dptr, 0, L.Schur_size);
         gpu::memset<scalar_t>(factors_dptr, 0, L.factor_size);
         L.set_factor_pointers(factors_dptr);
+        L.init_device_pivots();
         factors_dptr += L.factor_bytes;
         L.set_work_pointers(work_dptr);
 
@@ -423,9 +457,8 @@ namespace strumpack {
         auto F11 = L.dev_F_batch;   auto F12 = F11 + Nsmall;
         auto F21 = F12 + Nsmall;    auto F22 = F21 + Nsmall;
 
-        gpu::magma::getrf_vbatched_max_nocheck_work
-          (d1, d1, L.max_d1_small, L.max_d1_small, L.max_d1_small,
-           L.max_d1_small*L.max_d1_small, F11, ld1, L.dev_ipiv_batch,
+        getrf_vbatched_chunked
+          (d1, L.max_d1_small, F11, ld1, L.dev_ipiv_batch,
            L.dev_getrf_err, L.dev_getrf_work, &L.getrf_work_bytes,
            Nsmall, handle);
         for (std::size_t i=Nsmall; i<N; i++)
@@ -561,6 +594,14 @@ namespace strumpack {
         gpu::gemm(h, Trans::N, Trans::N, scalar_t(-1.),
                   dF21, dF12, scalar_t(1.), F22_);
       }
+    } else if (dupd) {
+      // Front without separator: nothing to eliminate, the front only
+      // passes on its contribution block (the extend-add of the
+      // children), which must still be moved to the device, since the
+      // parent reads it from there through get_device_F22().
+      dev_Schur_.reset(new gpu::DeviceMemory<char>(dupd*dupd*sizeof(scalar_t)));
+      F22_ = DenseMW_t(dupd, dupd, dev_Schur_->template as<scalar_t>(), dupd);
+      gpu::copy_host_to_device(F22_, F22);
     }
     // count flops
     auto level_flops = LU_flops(F11_) +
@@ -692,6 +733,7 @@ namespace strumpack {
         gpu::memset<scalar_t>(work_mem, 0, L.Schur_size);
         gpu::memset<scalar_t>(dev_factors, 0, L.factor_size);
         L.set_factor_pointers(dev_factors);
+        L.init_device_pivots();
         L.set_work_pointers(work_mem);
         old_work = work_mem;
 
@@ -704,9 +746,8 @@ namespace strumpack {
         auto F11 = L.dev_F_batch;   auto F12 = F11 + Nsmall;
         auto F21 = F12 + Nsmall;    auto F22 = F21 + Nsmall;
 
-        gpu::magma::getrf_vbatched_max_nocheck_work
-          (d1, d1, L.max_d1_small, L.max_d1_small, L.max_d1_small,
-           L.max_d1_small*L.max_d1_small, F11, ld1, L.dev_ipiv_batch,
+        getrf_vbatched_chunked
+          (d1, L.max_d1_small, F11, ld1, L.dev_ipiv_batch,
            L.dev_getrf_err, L.dev_getrf_work, &L.getrf_work_bytes,
            Nsmall, handle);
         for (std::size_t i=Nsmall; i<N; i++)
@@ -804,7 +845,7 @@ namespace strumpack {
   (DenseM_t& b) const {
     if (dev_factors_) gpu_solve(b);
     else {
-      if (!mpi_rank())
+      if (mpi_root())
         std::cerr << "WARNING: Solve is performed on CPU" << std::endl;
       // factors are not on the device, solve on CPU
       Front<scalar_t,integer_t>::multifrontal_solve(b);

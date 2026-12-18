@@ -6,4 +6,4 @@ configure_file(STRUMPACK.py.in
 install(FILES
   ${PROJECT_BINARY_DIR}/STRUMPACKKernel.py
   ${PROJECT_BINARY_DIR}/STRUMPACK.py
-  DESTINATION include/python)
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/python)

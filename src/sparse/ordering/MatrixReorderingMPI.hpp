@@ -185,6 +185,7 @@ namespace strumpack {
 
   private:
     const MPIComm* comm_;
+    integer_t n_;
     SeparatorTree<integer_t> ltree_;
 
     /**

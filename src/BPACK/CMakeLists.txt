@@ -5,12 +5,12 @@ target_sources(strumpack
 
 install(FILES
   BPACKOptions.hpp
-  DESTINATION include/BPACK)
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/BPACK)
 
 # where these headers used to live, forwarding to the new names
 install(FILES
   compat/HODLROptions.hpp
-  DESTINATION include/HODLR)
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HODLR)
 
 
 if(STRUMPACK_USE_BPACK)
@@ -26,10 +26,10 @@ if(STRUMPACK_USE_BPACK)
   install(FILES
     BPACKMatrix.hpp
     ButterflyMatrix.hpp
-    DESTINATION include/BPACK)
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/BPACK)
 
   install(FILES
     compat/HODLRMatrix.hpp
     compat/ButterflyMatrix.hpp
-    DESTINATION include/HODLR)
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HODLR)
 endif()

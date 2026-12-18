@@ -26,6 +26,7 @@
  *             Division).
  */
 #include <cstddef>
+#include <cstdint>
 #include <sstream>
 #include <fstream>
 #include <vector>
@@ -195,16 +196,7 @@ namespace strumpack {
       std::unique_ptr<int[]> iwork(new int[2*P]);
       auto scnts = iwork.get();
       auto sdisp = scnts + P;
-      if (rank == 0)
-        for (int p=0; p<P; p++)
-          scnts[p] = A->ptr(dist_[p+1]) - A->ptr(dist_[p]);
-      int loc_nnz;
-      MPI_Scatter(scnts, 1, mpi_type<int>(), &loc_nnz,
-                  1, mpi_type<int>(), 0, comm());
-      lnnz_ = loc_nnz;
       ptr_.resize(lrows_+1);
-      ind_.resize(lnnz_);
-      val_.resize(lnnz_);
       if (rank == 0)
         for (int p=0; p<P; p++) {
           scnts[p] = dist_[p+1] - dist_[p] + 1;
@@ -214,19 +206,25 @@ namespace strumpack {
         (rank ? nullptr : const_cast<integer_t*>(A->ptr()), scnts, sdisp,
          mpi_type<integer_t>(), ptr_.data(), lrows_+1,
          mpi_type<integer_t>(), 0, comm());
-      if (rank == 0)
+      lnnz_ = ptr_[lrows_] - ptr_[0];
+      ind_.resize(lnnz_);
+      val_.resize(lnnz_);
+      // 64-bit counts and displacements of the nonzeros, set on the root:
+      // the int displacements of MPI_Scatterv overflow with 2^31 or more
+      // nonzeros
+      std::vector<std::int64_t> nnz_cnts, nnz_displs;
+      if (rank == 0) {
+        nnz_cnts.resize(P);
+        nnz_displs.resize(P);
         for (int p=0; p<P; p++) {
-          scnts[p] = A->ptr(dist_[p+1]) - A->ptr(dist_[p]);
-          sdisp[p] = A->ptr(dist_[p]);
+          nnz_cnts[p] = A->ptr(dist_[p+1]) - A->ptr(dist_[p]);
+          nnz_displs[p] = A->ptr(dist_[p]);
         }
-      MPI_Scatterv
-        (rank ? nullptr : const_cast<integer_t*>(A->ind()), scnts, sdisp,
-         mpi_type<integer_t>(), ind_.data(), lnnz_,
-         mpi_type<integer_t>(), 0, comm());
-      MPI_Scatterv
-        (rank ? nullptr : const_cast<scalar_t*>(A->val()), scnts, sdisp,
-         mpi_type<scalar_t>(),  val_.data(), lnnz_,
-         mpi_type<scalar_t>(), 0, comm());
+      }
+      comm_.scatter_v(rank ? nullptr : A->ind(), nnz_cnts.data(),
+                      nnz_displs.data(), ind_.data(), lnnz_, 0);
+      comm_.scatter_v(rank ? nullptr : A->val(), nnz_cnts.data(),
+                      nnz_displs.data(), val_.data(), lnnz_, 0);
     }
     for (integer_t r=lrows_; r>=0; r--)
       ptr_[r] -= ptr_[0];
@@ -627,6 +625,11 @@ namespace strumpack {
   CSRMatrixMPI<scalar_t,integer_t>::gather() const {
     auto rank = comm_.rank();
     auto P = comm_.size();
+    std::unique_ptr<CSRMatrix<scalar_t,integer_t>> Aseq;
+    // 64-bit counts and displacements of the nonzeros, set on the root:
+    // the int displacements of MPI_Gatherv overflow with 2^31 or more
+    // nonzeros
+    std::vector<std::int64_t> nnz_cnts, nnz_displs;
     if (rank == 0) {
       std::unique_ptr<int[]> iwork(new int[2*P]);
       auto rcnts = iwork.get();
@@ -635,8 +638,7 @@ namespace strumpack {
         rcnts[p] = dist_[p+1]-dist_[p];
         displs[p] = dist_[p];
       }
-      std::unique_ptr<CSRMatrix<scalar_t,integer_t>> Aseq
-        (new CSRMatrix<scalar_t,integer_t>(n_, nnz_));
+      Aseq.reset(new CSRMatrix<scalar_t,integer_t>(n_, nnz_));
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), Aseq->ptr()+1, rcnts, displs,
@@ -649,40 +651,31 @@ namespace strumpack {
             Aseq->ptr(r+1) += p_start;
         }
       }
+      nnz_cnts.resize(P);
+      nnz_displs.resize(P);
       for (int p=0; p<P; p++) {
-        rcnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
-        displs[p] = Aseq->ptr(dist_[p]);
+        nnz_cnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
+        nnz_displs[p] = Aseq->ptr(dist_[p]);
       }
-      MPI_Gatherv
-        (const_cast<integer_t*>(this->ind()), lnnz_,
-         mpi_type<integer_t>(), Aseq->ind(), rcnts, displs,
-         mpi_type<integer_t>(), 0, comm());
-      MPI_Gatherv
-        (const_cast<scalar_t*>(this->val()), lnnz_,
-         mpi_type<scalar_t>(), Aseq->val(), rcnts, displs,
-         mpi_type<scalar_t>(), 0, comm());
-      return Aseq;
-    } else {
+    } else
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), nullptr, nullptr, nullptr,
          mpi_type<integer_t>(), 0, comm());
-      MPI_Gatherv
-        (const_cast<integer_t*>(this->ind()), lnnz_,
-         mpi_type<integer_t>(), nullptr, nullptr, nullptr,
-         mpi_type<integer_t>(), 0, comm());
-      MPI_Gatherv
-        (const_cast<scalar_t*>(this->val()), lnnz_,
-         mpi_type<scalar_t>(), nullptr, nullptr, nullptr,
-         mpi_type<scalar_t>(), 0, comm());
-      return std::unique_ptr<CSRMatrix<scalar_t,integer_t>>();
-    }
+    comm_.gather_v(this->ind(), lnnz_, rank ? nullptr : Aseq->ind(),
+                   nnz_cnts.data(), nnz_displs.data(), 0);
+    comm_.gather_v(this->val(), lnnz_, rank ? nullptr : Aseq->val(),
+                   nnz_cnts.data(), nnz_displs.data(), 0);
+    return Aseq;
   }
 
   template<typename scalar_t,typename integer_t>
   std::unique_ptr<CSRGraph<integer_t>>
   CSRMatrixMPI<scalar_t,integer_t>::gather_graph() const {
     auto rank = comm_.rank();
+    std::unique_ptr<CSRGraph<integer_t>> Aseq;
+    // 64-bit counts and displacements of the nonzeros, as in gather()
+    std::vector<std::int64_t> nnz_cnts, nnz_displs;
     if (!rank) {
       auto P = comm_.size();
       std::unique_ptr<int[]> iwork(new int[2*P]);
@@ -692,8 +685,7 @@ namespace strumpack {
         rcnts[p] = dist_[p+1]-dist_[p];
         displs[p] = dist_[p];
       }
-      std::unique_ptr<CSRGraph<integer_t>> Aseq
-        (new CSRGraph<integer_t>(n_, nnz_));
+      Aseq.reset(new CSRGraph<integer_t>(n_, nnz_));
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), Aseq->ptr()+1, rcnts, displs,
@@ -706,26 +698,20 @@ namespace strumpack {
             Aseq->ptr(r+1) += p_start;
         }
       }
+      nnz_cnts.resize(P);
+      nnz_displs.resize(P);
       for (int p=0; p<P; p++) {
-        rcnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
-        displs[p] = Aseq->ptr(dist_[p]);
+        nnz_cnts[p] = Aseq->ptr(dist_[p+1])-Aseq->ptr(dist_[p]);
+        nnz_displs[p] = Aseq->ptr(dist_[p]);
       }
-      MPI_Gatherv
-        (const_cast<integer_t*>(this->ind()), lnnz_,
-         mpi_type<integer_t>(), Aseq->ind(), rcnts, displs,
-         mpi_type<integer_t>(), 0, comm());
-      return Aseq;
-    } else {
+    } else
       MPI_Gatherv
         (const_cast<integer_t*>(this->ptr())+1, lrows_,
          mpi_type<integer_t>(), nullptr, nullptr, nullptr,
          mpi_type<integer_t>(), 0, comm());
-      MPI_Gatherv
-        (const_cast<integer_t*>(this->ind()), lnnz_,
-         mpi_type<integer_t>(), nullptr, nullptr, nullptr,
-         mpi_type<integer_t>(), 0, comm());
-      return std::unique_ptr<CSRGraph<integer_t>>();
-    }
+    comm_.gather_v(this->ind(), lnnz_, rank ? nullptr : Aseq->ind(),
+                   nnz_cnts.data(), nnz_displs.data(), 0);
+    return Aseq;
   }
 
   template<typename scalar_t,typename integer_t>
@@ -794,7 +780,7 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> Equilibration<scalar_t>
   CSRMatrixMPI<scalar_t,integer_t>::equilibration() const {
-    Equil_t eq(lrows_, n_);
+    Equil_t eq(lrows_, 0); // C (global size) is allocated only if used
     if (!n_) return eq;
     real_t small = blas::lamch<real_t>('S');
     real_t big = 1. / small;
@@ -821,31 +807,92 @@ namespace strumpack {
     for (integer_t r=0; r<lrows_; r++)
       eq.R[r] = 1. / std::min(std::max(eq.R[r], small), big);
     eq.rcond = std::max(rmin, small) / std::min(rmax, big);
-    // cannot use openmp here
-    for (integer_t r=0; r<lrows_; r++) {
-      for (integer_t j=ptr_[r]; j<ptr_[r+1]; j++) {
-        auto indj = ind_[j];
-        eq.C[indj] = std::max(eq.C[indj], std::abs(val_[j]) * eq.R[r]);
+    // Column maxima: every process reduces the columns it owns (the
+    // columns of its rows in the block-row distribution dist_). The
+    // other columns of its rows are first reduced locally, then one
+    // (column, maximum) pair per distinct column is sent to its
+    // owner, instead of reducing a vector of the global size on every
+    // process.
+    auto P = comm_.size();
+    auto lo = brow_, hi = brow_ + lrows_;
+    std::vector<real_t> Cloc(lrows_, 0.);
+    {
+      using IdxVal_t = IdxVal<real_t,integer_t>;
+      std::vector<std::vector<IdxVal_t>> sbuf(P);
+      {
+        // distinct off-process columns, sorted, hence grouped by owner
+        std::vector<integer_t> hcol;
+        {
+          std::size_t noff = 0;
+          for (integer_t r=0; r<lrows_; r++)
+            for (integer_t j=ptr_[r]; j<ptr_[r+1]; j++)
+              if (ind_[j] < lo || ind_[j] >= hi) noff++;
+          hcol.reserve(noff);
+        }
+        for (integer_t r=0; r<lrows_; r++)
+          for (integer_t j=ptr_[r]; j<ptr_[r+1]; j++)
+            if (ind_[j] < lo || ind_[j] >= hi) hcol.push_back(ind_[j]);
+        std::sort(hcol.begin(), hcol.end());
+        hcol.erase(std::unique(hcol.begin(), hcol.end()), hcol.end());
+        hcol.shrink_to_fit();
+        std::vector<real_t> hval(hcol.size(), 0.);
+        // cannot use openmp here
+        for (integer_t r=0; r<lrows_; r++)
+          for (integer_t j=ptr_[r]; j<ptr_[r+1]; j++) {
+            auto c = ind_[j];
+            auto v = std::abs(val_[j]) * eq.R[r];
+            auto& m = (c >= lo && c < hi) ? Cloc[c-lo] :
+              hval[std::lower_bound(hcol.begin(), hcol.end(), c)
+                   - hcol.begin()];
+            m = std::max(m, v);
+          }
+        for (std::size_t k=0, p=0; k<hcol.size(); ) {
+          auto k1 = std::lower_bound
+            (hcol.begin()+k, hcol.end(), dist_[p+1]) - hcol.begin();
+          sbuf[p].reserve(k1 - k);
+          for (; k<std::size_t(k1); k++)
+            sbuf[p].emplace_back(hcol[k], hval[k]);
+          p++;
+        }
+      }
+      for (const auto& iv : comm_.all_to_all_v(sbuf)) {
+        auto& m = Cloc[iv.i-lo];
+        m = std::max(m, iv.v);
       }
     }
-    comm_.all_reduce(eq.C, MPI_MAX);
-    mM = std::minmax_element(eq.C.begin(), eq.C.end());
+    mM = std::minmax_element(Cloc.begin(), Cloc.end());
     real_t cmin = lrows_ ? *(mM.first) : std::numeric_limits<real_t>::max();
     real_t cmax = lrows_ ? *(mM.second) : 0;
     cmin = comm_.all_reduce(cmin, MPI_MIN);
     cmax = comm_.all_reduce(cmax, MPI_MAX);
     if (cmin == 0.) {
-      for (integer_t i=0; i<n_; i++)
-        if (eq.C[i] == 0.) {
-          eq.info = n_+i+1;
-          return eq;
+      integer_t first = n_;
+      for (integer_t i=0; i<lrows_; i++)
+        if (Cloc[i] == 0.) {
+          first = brow_ + i;
+          break;
         }
+      eq.info = n_ + comm_.all_reduce(first, MPI_MIN) + 1;
+      return eq;
     }
 #pragma omp parallel for
-    for (integer_t i=0; i<n_; i++)
-      eq.C[i] = 1. / std::min(std::max(eq.C[i], small), big);
+    for (integer_t i=0; i<lrows_; i++)
+      Cloc[i] = 1. / std::min(std::max(Cloc[i], small), big);
     eq.ccond = std::max(cmin, small) / std::min(cmax, big);
     eq.set_type();
+    // the global column scaling is only used for COLUMN and BOTH
+    if (eq.type == EquilibrationType::COLUMN ||
+        eq.type == EquilibrationType::BOTH) {
+      std::vector<int> cnts(P), displs(P);
+      for (int p=0; p<P; p++) {
+        cnts[p] = dist_[p+1] - dist_[p];
+        displs[p] = dist_[p];
+      }
+      eq.C.resize(n_);
+      MPI_Allgatherv
+        (Cloc.data(), lrows_, mpi_type<real_t>(), eq.C.data(),
+         cnts.data(), displs.data(), mpi_type<real_t>(), comm_.comm());
+    }
     return eq;
   }
 

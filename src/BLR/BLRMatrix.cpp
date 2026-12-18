@@ -139,8 +139,8 @@ namespace strumpack {
             create_dense_tile(i, i, A);
             auto tpiv = tile(i, i).LU(opts.pivot_threshold());
             std::copy(tpiv.begin(), tpiv.end(), piv_.begin()+tileroff(i));
-            for (std::size_t jj = 0; jj < i; jj++)
-              if (block(i, jj)) tile(i, jj).laswp(tpiv, true);
+            // the row interchanges are applied to the L tiles left
+            // of the diagonal after all tasks completed, see below
           }
           // COMPRESS and SOLVE
           for (std::size_t j=i+1; j<rb; j++) {
@@ -240,6 +240,18 @@ namespace strumpack {
             }
           }
         }
+      }
+      // Apply the row interchanges of each diagonal tile to the L
+      // tiles left of it. This cannot be done in the diagonal LU
+      // task: those tiles are still read, in unpermuted row order, by
+      // Schur complement update tasks that are not ordered with
+      // respect to the diagonal LU task. Only the solve needs them in
+      // permuted row order.
+      for (std::size_t i=1; i<rb; i++) {
+        std::vector<int> tpiv
+          (piv_.begin()+tileroff(i), piv_.begin()+tileroff(i+1));
+        for (std::size_t jj=0; jj<i; jj++)
+          if (block(i, jj)) tile(i, jj).laswp(tpiv, true);
       }
       for (std::size_t i=0; i<rb; i++)
         for (std::size_t l=tileroff(i); l<tileroff(i+1); l++)
@@ -780,8 +792,8 @@ namespace strumpack {
               auto tpiv = B11.tile(i, i).LU(opts.pivot_threshold());
               std::copy(tpiv.begin(), tpiv.end(),
                         B11.piv_.begin()+B11.tileroff(i));
-              for (std::size_t jj = 0; jj < i; jj++)
-                if (B11.block(i, jj)) B11.tile(i, jj).laswp(tpiv, true);
+              // the row interchanges are applied to the L tiles left
+              // of the diagonal after all tasks completed, see below
             }
             for (std::size_t j=i+1; j<rb; j++) {
 #if defined(STRUMPACK_USE_OPENMP_TASK_DEPEND)
@@ -1036,6 +1048,16 @@ namespace strumpack {
           }
         }
       }
+      // Apply the row interchanges of each diagonal tile to the L
+      // tiles left of it, after all tasks completed (these tiles are
+      // read in unpermuted order by concurrent Schur update tasks).
+      for (std::size_t i=1; i<rb; i++) {
+        std::vector<int> tpiv
+          (B11.piv_.begin()+B11.tileroff(i),
+           B11.piv_.begin()+B11.tileroff(i+1));
+        for (std::size_t jj=0; jj<i; jj++)
+          if (B11.block(i, jj)) B11.tile(i, jj).laswp(tpiv, true);
+      }
       for (std::size_t i=0; i<rb; i++)
         for (std::size_t l=B11.tileroff(i); l<B11.tileroff(i+1); l++)
           B11.piv_[l] += B11.tileroff(i);
@@ -1281,8 +1303,8 @@ namespace strumpack {
               auto tpiv = B11.tile(i, i).LU(opts.pivot_threshold());
               std::copy(tpiv.begin(), tpiv.end(),
                         B11.piv_.begin()+B11.tileroff(i));
-              for (std::size_t jj = 0; jj < i; jj++)
-                if (B11.block(i, jj)) B11.tile(i, jj).laswp(tpiv, true);
+              // the row interchanges are applied to the L tiles left
+              // of the diagonal after all tasks completed, see below
             }
             for (std::size_t j=i+1; j<rb; j++) {
 #if defined(STRUMPACK_USE_OPENMP_TASK_DEPEND)
@@ -1330,9 +1352,11 @@ namespace strumpack {
 #pragma omp task default(shared) firstprivate(i,j,j2i,ii)       \
   depend(in:B[ii]) depend(inout:B[j2i])
 #endif
-              B21.compress_tile(j, i, opts);
-              trsm(Side::R, UpLo::U, Trans::N, Diag::N,
-                   scalar_t(1.), B11.tile(i, i), B21.tile(j, i));
+              { // both statements must be part of the task
+                B21.compress_tile(j, i, opts);
+                trsm(Side::R, UpLo::U, Trans::N, Diag::N,
+                     scalar_t(1.), B11.tile(i, i), B21.tile(j, i));
+              }
             }
             for (std::size_t j=i+1; j<rb; j++) {
               for (std::size_t k=i+1; k<rb; k++) {
@@ -1397,6 +1421,16 @@ namespace strumpack {
           }
         }
       }
+      // Apply the row interchanges of each diagonal tile to the L
+      // tiles left of it, after all tasks completed (these tiles are
+      // read in unpermuted order by concurrent Schur update tasks).
+      for (std::size_t i=1; i<rb; i++) {
+        std::vector<int> tpiv
+          (B11.piv_.begin()+B11.tileroff(i),
+           B11.piv_.begin()+B11.tileroff(i+1));
+        for (std::size_t jj=0; jj<i; jj++)
+          if (B11.block(i, jj)) B11.tile(i, jj).laswp(tpiv, true);
+      }
       for (std::size_t i=0; i<rb; i++)
         for (std::size_t l=B11.tileroff(i); l<B11.tileroff(i+1); l++)
           B11.piv_[l] += B11.tileroff(i);
@@ -1422,13 +1456,21 @@ namespace strumpack {
           B11.fill_col(0., i, CP);
           B21.fill_col(0., i, CP);
           blockcol(i, true, CP);
+          // Apply the row interchanges of the already factored
+          // diagonal blocks to this block column, before any update.
+          // The L tiles B11(k, k') (k' < k) are stored in permuted
+          // row order (permuted when B11(k, k) was factored), so the
+          // updates B11(k, i) -= B11(k, k') B11(k', i) below must be
+          // applied to the permuted B11(k, i).
           for (std::size_t k=0; k<i; k++) {
-            if (admissible(k, i))
-              B11.compress_tile(k, i, opts);
             std::vector<int> tpiv
               (B11.piv_.begin()+B11.tileroff(k),
                B11.piv_.begin()+B11.tileroff(k+1));
             B11.tile(k, i).laswp(tpiv, true);
+          }
+          for (std::size_t k=0; k<i; k++) {
+            if (admissible(k, i))
+              B11.compress_tile(k, i, opts);
             trsm(Side::L, UpLo::L, Trans::N, Diag::U,
                  scalar_t(1.), B11.tile(k, k), B11.tile(k, i));
 #pragma omp taskloop
@@ -1464,12 +1506,15 @@ namespace strumpack {
           B12.fill_col(0., i, CP);
           B22.fill_col(0., i, CP);
           blockcol(i, false, CP);
+          // apply all row interchanges before the updates, see above
           for (std::size_t k=0; k<rb; k++) {
-            B12.compress_tile(k, i, opts);
             std::vector<int> tpiv
               (B11.piv_.begin()+B11.tileroff(k),
                B11.piv_.begin()+B11.tileroff(k+1));
             B12.tile(k, i).laswp(tpiv, true);
+          }
+          for (std::size_t k=0; k<rb; k++) {
+            B12.compress_tile(k, i, opts);
             trsm(Side::L, UpLo::L, Trans::N, Diag::U,
                  scalar_t(1.), B11.tile(k, k), B12.tile(k, i));
 #pragma omp taskloop
@@ -1911,6 +1956,53 @@ namespace strumpack {
 
       gpu::DeviceMemory<char> d_batch_matrix_mem;
 
+      // Batched row interchanges (one launch for a set of tiles, all
+      // using the same pivot vector). The metadata is copied
+      // asynchronously on the stream of the handle, and must stay
+      // alive (host and device) until that stream is synchronized.
+      struct LaswpBatch {
+        std::vector<int> meta;
+        std::vector<scalar_t*> A;
+        std::vector<int*> P;
+        gpu::DeviceMemory<char> dmem;
+      };
+      auto batched_laswp = [&]
+        (LaswpBatch& b, std::vector<BLRTile<scalar_t>*>& tiles, int* dp,
+         gpu::Stream& s, gpu::Handle& h) {
+        std::size_t B = 0;
+        for (auto t : tiles) {
+          auto& M = t->is_low_rank() ? t->U() : t->D();
+          if (M.rows() && M.cols()) B++;
+        }
+        if (!B) return;
+        b.meta.resize(3*B);  b.A.resize(B);  b.P.assign(B, dp);
+        int maxn = 0;
+        std::size_t k = 0;
+        for (auto t : tiles) {
+          auto& M = t->is_low_rank() ? t->U() : t->D();
+          if (!M.rows() || !M.cols()) continue;
+          b.meta[k] = M.cols();
+          b.meta[k+B] = M.ld();
+          b.meta[k+2*B] = M.rows();
+          b.A[k] = M.data();
+          maxn = std::max(maxn, int(M.cols()));
+          k++;
+        }
+        b.dmem = workspace.get_device_bytes
+          (gpu::round_up(3*B*sizeof(int)) +
+           2*gpu::round_up(B*sizeof(void*)));
+        auto dn = b.dmem.template as<int>();
+        auto dld = dn + B;
+        auto dnp = dld + B;
+        auto dA = gpu::aligned_ptr<scalar_t*>(dnp + B);
+        auto dP = gpu::aligned_ptr<int*>(dA + B);
+        gpu::copy_host_to_device_async(dn, b.meta.data(), 3*B, s);
+        gpu::copy_host_to_device_async(dA, b.A.data(), B, s);
+        gpu::copy_host_to_device_async(dP, b.P.data(), B, s);
+        gpu::laswp_fwd_vbatched
+          (h, dn, maxn, dA, dld, dP, dnp, (unsigned int)(B));
+      };
+
       B11.create_from_column_major_gpu(A11, temp_col);
       B12.create_from_column_major_gpu(A12, temp_col);
       B21.create_from_column_major_gpu(A21, temp_col);
@@ -1923,6 +2015,21 @@ namespace strumpack {
         if (opts.pivot_threshold() > 0)
           gpu::replace_pivots
             (D.rows(), D.data(), opts.pivot_threshold(), &copy_stream);
+        // Apply the row interchanges of diagonal tile i also to the
+        // (already factored) L tiles left of it, as in the CPU code:
+        // the solve applies the full pivot vector to the right-hand
+        // side, so L must be stored in permuted row order. Same stream
+        // as getrf. These tiles are still on the device: the strictly
+        // lower tiles of B11 are only moved to the host per block row,
+        // after this step (see below).
+        LaswpBatch laswp1, laswp2;
+        {
+          std::vector<BLRTile<scalar_t>*> tl;
+          for (std::size_t jj=0; jj<i; jj++)
+            tl.push_back(&B11.tile(i, jj));
+          batched_laswp(laswp1, tl, dpiv+B11.tileroff(i),
+                        copy_stream, handle2);
+        }
 
         VBatchedARA<scalar_t> ara;
         for (std::size_t j=i+1; j<rb; j++) {
@@ -1935,15 +2042,20 @@ namespace strumpack {
         }
         ara.run(handle, workspace, opts.rel_tol(), opts.abs_tol());
         copy_stream.synchronize(); // stream used for getrf
+        workspace.restore(laswp1.dmem);
 
         VBatchedTRSMLeftRight<scalar_t> batched_trsm;
-        for (std::size_t j=i+1; j<rb; j++) {
-          B11.tile(i, j).laswp(handle, dpiv+B11.tileroff(i), true);
-          batched_trsm.add(D, B11.tile(i, j).U(), B11.tile(j, i).V());
-        }
-        for (std::size_t j=0; j<rb2; j++) {
-          B12.tile(i, j).laswp(handle, dpiv+B11.tileroff(i), true);
-          batched_trsm.add(D, B12.tile(i, j).U(), B21.tile(j, i).V());
+        {
+          std::vector<BLRTile<scalar_t>*> tl;
+          for (std::size_t j=i+1; j<rb; j++) {
+            tl.push_back(&B11.tile(i, j));
+            batched_trsm.add(D, B11.tile(i, j).U(), B11.tile(j, i).V());
+          }
+          for (std::size_t j=0; j<rb2; j++) {
+            tl.push_back(&B12.tile(i, j));
+            batched_trsm.add(D, B12.tile(i, j).U(), B21.tile(j, i).V());
+          }
+          batched_laswp(laswp2, tl, dpiv+B11.tileroff(i), comp_stream, handle);
         }
         batched_trsm.run(handle, workspace);
 
@@ -2007,12 +2119,21 @@ namespace strumpack {
             b3.run(scalar_t(-1.), scalar_t(1.), comp_stream, handle);
           }
           if (i > 0) {
+            // upper and diagonal tiles of block column i-1 are final
 #if defined(STRUMPACK_USE_OPENMP_TASKLOOP)
 #pragma omp taskloop
 #endif
-              for (std::size_t j=0; j<rb; j++)
+              for (std::size_t j=0; j<i; j++)
                 B11.tile(j, i-1).move_to_cpu
                   (copy_stream, pinned+B11.tileroff(j)*B11.tilecols(i-1));
+            // strictly lower tiles of block row i are final now that
+            // the row interchanges of diagonal tile i have been applied
+#if defined(STRUMPACK_USE_OPENMP_TASKLOOP)
+#pragma omp taskloop
+#endif
+              for (std::size_t jj=0; jj<i; jj++)
+                B11.tile(i, jj).move_to_cpu
+                  (copy_stream, pinned+B11.tilecoff(jj)*B11.tilerows(i));
 #if defined(STRUMPACK_USE_OPENMP_TASKLOOP)
 #pragma omp taskloop
 #endif
@@ -2028,6 +2149,7 @@ namespace strumpack {
           }
         }
         comp_stream.synchronize();
+        workspace.restore(laswp2.dmem);
       }
       if (rb > 0) {
 #pragma omp parallel for schedule(static,1)
@@ -2047,6 +2169,10 @@ namespace strumpack {
       for (std::size_t i=0; i<rb; i++)
         for (std::size_t l=B11.tileroff(i); l<B11.tileroff(i+1); l++)
           B11.piv_[l] += B11.tileroff(i);
+      // make sure no work is in flight on either stream that still
+      // uses the buffers before they go back to the shared pool
+      copy_stream.synchronize();
+      comp_stream.synchronize();
       workspace.restore(pinned);
       workspace.restore(d_batch_matrix_mem);
       workspace.restore(dmem);

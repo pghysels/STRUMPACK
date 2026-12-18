@@ -20,7 +20,7 @@ install(FILES
   CSRGraph.hpp
   EliminationTree.hpp
   IndexWindow.hpp
-  DESTINATION include/sparse)
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/sparse)
 
 
 if(STRUMPACK_USE_MPI)
@@ -42,7 +42,7 @@ if(STRUMPACK_USE_MPI)
     EliminationTreeMPI.hpp
     EliminationTreeMPIDist.hpp
     PropMapSparseMatrix.hpp
-    DESTINATION include/sparse)
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/sparse)
 endif()
 
 # TODO AWPMCombBLAS.hpp

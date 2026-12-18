@@ -31,12 +31,17 @@
 #include <fstream>
 #include <cassert>
 #include <stdexcept>
+#include <limits>
+#include <cmath>
 
+#include <type_traits>
+#include <memory>
 #include "FrontDenseMPI.hpp"
 #include "misc/PivotReplacement.hpp"
 #include "FrontDense.hpp"
 #include "FrontBLRMPI.hpp"
 #include "ExtendAdd.hpp"
+#include "dense/DistTrsmNarrow.hpp"
 #include "BLR/BLRExtendAdd.hpp"
 
 namespace strumpack {
@@ -205,10 +210,138 @@ namespace strumpack {
     extend_add();
   }
 
+  // The factors of the front are stored compressed (see compress) and
+  // decompressed in every solve. Such a front is not inverted
+  // (selective inversion): the error of a lossy compressed inverse is
+  // amplified by the condition number of the factor in every solve,
+  // and the solve time is dominated by the decompression.
+  template<typename scalar_t> static bool
+  compressed_storage(const SPOptions<scalar_t>& opts) {
+#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
+    return opts.compression() == CompressionType::LOSSY ||
+      opts.compression() == CompressionType::LOSSLESS ||
+      opts.compression() == CompressionType::ZFP_BLR_HODLR;
+#else
+    return false;
+#endif
+  }
+
+#if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
+  // t = [|L| sL; |U| sU], with L the strictly lower part of A plus the
+  // unit diagonal and U the upper triangle of A, sL, sU and t replicated
+  // on all processes of the grid of A
+  template<typename scalar_t> static std::vector<double>
+  abs_tri_mv(const DistributedMatrix<scalar_t>& A,
+             const std::vector<double>& sL, const std::vector<double>& sU) {
+    const int n = A.rows();
+    std::vector<double> t(2 * std::size_t(n), 0.);
+    for (int c=0; c<A.lcols(); c++) {
+      const int gc = A.coll2g(c);
+      for (int r=0; r<A.lrows(); r++) {
+        const int gr = A.rowl2g(r);
+        const double a = std::abs(A(r,c));
+        if (gr > gc) t[gr] += a * sL[gc];
+        else t[n + gr] += a * sU[gc];
+      }
+    }
+    for (int i=0; i<n; i++)
+      if (A.rowg2p(i) == A.prow() && A.colg2p(i) == A.pcol())
+        t[i] += sL[i];
+    A.grid()->Comm_active().all_reduce(t, MPI_SUM);
+    return t;
+  }
+
+  // the largest entry of t[b, e), a NaN (inverse with a NaN or Inf)
+  // gives infinity
+  static double max_cond(const double* b, const double* e) {
+    double c = 0.;
+    for (auto v=b; v!=e; v++)
+      if (!(*v <= c))
+        c = std::isnan(*v) ? std::numeric_limits<double>::infinity() : *v;
+    return c;
+  }
+
+  template<typename scalar_t,typename integer_t> long long
+  FrontDenseMPI<scalar_t,integer_t>::invert_factors
+  (const SPOptions<scalar_t>& opts, double& condL, double& condU) {
+    // Multiplying by the computed inverse of a triangular factor T has a
+    // backward error of about u || |T^{-1}| |T| ||_inf, compared to u for
+    // the triangular solve. The inverse of L11 (forward solve) and that
+    // of U11 (backward solve) are each kept only if this condition
+    // number is at most opts.selective_inversion_max_cond(), which
+    // bounds the loss of backward accuracy of that solve phase in this
+    // front to about that factor. The two condition numbers can differ
+    // by many orders of magnitude (U11 of a nearly singular front can
+    // be far above the limit when L11 is not), so one factor is often
+    // kept inverted when the other is not. The inverses are computed in
+    // a copy of F11. A limit below 1 (the condition number is at least
+    // 1) skips the inversion.
+    // Row i of |U11^-1| has the diagonal entry 1 / |u_ii| and its other
+    // entries are nonnegative, so the condition number of U11 is at
+    // least max_i (|U11| e)_i / |u_ii|. A pivot that is small compared
+    // to its row makes this lower bound large. If it is already above
+    // the limit, U11 is not inverted, which saves its PxTRTRI, and
+    // condU is this bound.
+    condL = condU = 0.;
+    const double limit = opts.selective_inversion_max_cond();
+    if (limit < 1) return 0;
+    const int n = F11_.rows();
+    std::vector<double> e(n, 1.);
+    // s = [|L11| e; |U11| e], then t = [|L11^-1| sL; |U11^-1| sU]
+    auto s = abs_tri_mv(F11_, e, e);
+    for (int i=0; i<n; i++)
+      if (F11_.is_local_fixed(i, i))
+        condU = std::max(condU, s[n+i] / std::abs(F11_.global_fixed(i, i)));
+    condU = grid()->Comm_active().all_reduce(condU, MPI_MAX);
+    bool invU = condU <= limit;
+    DistM_t Finv(F11_);
+    if (invU && scalapack::ptrtri
+        ('U', 'N', n, Finv.data(), Finv.I(), Finv.J(), Finv.desc())) {
+      invU = false;
+      condU = std::numeric_limits<double>::infinity();
+    }
+    scalapack::ptrtri
+      ('L', 'U', n, Finv.data(), Finv.I(), Finv.J(), Finv.desc());
+    std::vector<double> sL(s.begin(), s.begin() + n),
+      sU(s.begin() + n, s.end());
+    auto t = abs_tri_mv(Finv, sL, sU);
+    condL = max_cond(t.data(), t.data() + n);
+    if (invU) condU = max_cond(t.data() + n, t.data() + 2 * n);
+    // the same choice on all processes of the front
+    std::vector<int> inv = {condL <= limit, condU <= limit};
+    grid()->Comm_active().all_reduce(inv, MPI_MIN);
+    inverted_L_ = inv[0];
+    inverted_U_ = inv[1];
+    if (inverted_L_ && inverted_U_) F11_ = std::move(Finv);
+    else if (inverted_L_ || inverted_U_)
+      for (int c=0; c<F11_.lcols(); c++) {
+        const int gc = F11_.coll2g(c);
+        for (int r=0; r<F11_.lrows(); r++)
+          if ((F11_.rowl2g(r) > gc) ? inverted_L_ : inverted_U_)
+            F11_(r,c) = Finv(r,c);
+      }
+    // PxTRTRI: n^3 / 3 for each triangle
+    return (is_complex<scalar_t>() ? 4 : 1) * (1 + invU) * (long long)n *
+      n * n / 3 / F11_.npactives();
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontDenseMPI<scalar_t,integer_t>::print_inversion
+  (std::ostream& os, double condL, double condU) const {
+    os << ", inversion cond L11=" << condL << ", U11=" << condU << " ("
+       << (inverted_L_ ? (inverted_U_ ? "both" : "L11") :
+           (inverted_U_ ? "U11" : "none")) << " inverted)";
+  }
+#endif
+
   template<typename scalar_t,typename integer_t> ReturnCode
   FrontDenseMPI<scalar_t,integer_t>::partial_factorization
   (const SPOptions<scalar_t>& opts) {
     ReturnCode err_code = ReturnCode::SUCCESS;
+    laswp_plan_ = LaswpPlan(); // pivots change with every factorization
+    trsm_cache_[0].reset();
+    trsm_cache_[1].reset();
+    inverted_L_ = inverted_U_ = false;
     if (!this->dim_sep() || !grid()->active())
       return err_code;
     TaskTimer pf("FrontDenseMPI_factor");
@@ -264,6 +397,12 @@ namespace strumpack {
         trsm_flops(Side::L, scalar_t(1.), F11_, F12_) +
         trsm_flops(Side::R, scalar_t(1.), F11_, F21_);
     }
+#if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
+    double condL = 0., condU = 0.;
+    if (opts.selective_inversion() && !compressed_storage(opts) &&
+        err_code == ReturnCode::SUCCESS)
+      flops += invert_factors(opts, condL, condU);
+#endif
     if (Comm().is_root() && opts.verbose()) {
       auto time = pf.elapsed();
       std::cout << "# DenseMPI factorization complete, "
@@ -277,7 +416,19 @@ namespace strumpack {
                 << flops*F11_.npactives() / 1.e9  << " GFLOPS, "
                 << (float(flops)*F11_.npactives() / time) / 1.e9 << " GFLOP/s, "
                 << " ds=" << this->dim_sep()
-                << ", du=" << this->dim_upd() << std::endl;
+                << ", du=" << this->dim_upd();
+#if defined(STRUMPACK_USE_SLATE_SCALAPACK)
+      if (opts.selective_inversion())
+        std::cout << ", no selective inversion with SLATE";
+#else
+      if (opts.selective_inversion()) {
+        if (compressed_storage(opts))
+          std::cout << ", no selective inversion of a compressed front";
+        else
+          print_inversion(std::cout, condL, condU);
+      }
+#endif
+      std::cout << std::endl;
     }
     STRUMPACK_FULL_RANK_FLOPS(flops);
 #if defined(STRUMPACK_USE_SLATE_SCALAPACK)
@@ -326,6 +477,7 @@ namespace strumpack {
     }
     if (lchild_) lchild_->release_work_memory();
     if (rchild_) rchild_->release_work_memory();
+    if (this->schur_root_) return err_code;
     auto ef = partial_factorization(opts);
     if (ef != ReturnCode::SUCCESS) err_code = ef;
 #if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
@@ -418,9 +570,7 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   FrontDenseMPI<scalar_t,integer_t>::compress
   (const SPOptions<scalar_t>& opts) {
-    if (opts.compression() == CompressionType::LOSSY ||
-        opts.compression() == CompressionType::LOSSLESS ||
-        opts.compression() == CompressionType::ZFP_BLR_HODLR) {
+    if (compressed_storage(opts)) {
       auto prec = opts.lossy_precision();
       auto acc = opts.lossy_accuracy();
       F11c_ = LossyMatrix<scalar_t>(F11_.dense_wrapper(), prec, acc);
@@ -448,6 +598,34 @@ namespace strumpack {
     }
   }
 #endif
+
+  // PDTRSM for the narrow right-hand sides of the solve phase: same
+  // result, fewer and cheaper messages (see dense/DistTrsmNarrow.hpp)
+  template<typename scalar_t> static bool
+  trsm_narrow(UpLo ul, Diag d, const DistributedMatrix<scalar_t>& A,
+              DistributedMatrix<scalar_t>& B,
+              std::shared_ptr<trsmnarrow::Cache>* cache) {
+    if constexpr (std::is_same<scalar_t,double>::value) {
+      const auto g = A.grid();
+      const int m = B.rows(), n = B.cols(), nb = B.MB();
+      if (!g || !g->active() || A.rows() != m || A.cols() != m || n < 1 ||
+          A.ctxt() != B.ctxt() || A.I() != 1 || A.J() != 1 ||
+          B.I() != 1 || B.J() != 1 || A.MB() != nb || A.NB() != nb ||
+          B.NB() != nb || A.desc()[6] || A.desc()[7] || B.desc()[6] ||
+          B.desc()[7] ||
+          !trsmnarrow::applicable(m, n, nb, g->nprows(), g->npcols()))
+        return false;
+      trsmnarrow::Grid tg{g->nprows(), g->npcols(), g->prow(), g->pcol(),
+                          g->ctxt(), g->Comm_active().comm()};
+      trsmnarrow::Solver s(tg, ul == UpLo::U, d == Diag::U);
+      if (cache) {
+        if (!*cache) *cache = std::make_shared<trsmnarrow::Cache>();
+        s.cache_ = cache->get();
+      }
+      s.solve(m, n, nb, A.data(), A.desc()[8], B.data(), B.desc()[8]);
+      return true;
+    } else return false;
+  }
 
   template<typename scalar_t,typename integer_t> void
   FrontDenseMPI<scalar_t,integer_t>::fwd_solve_phase2
@@ -479,15 +657,19 @@ namespace strumpack {
     }
 #else
     if (this->dim_sep()) {
-      b.laswp(piv, true);
-      if (b.cols() == 1)
+      if (!laswp_plan_.ready()) laswp_plan_ = F11.laswp_plan(piv);
+      b.laswp(laswp_plan_);
+      if (inverted_L_)
+        trmm(Side::L, UpLo::L, Trans::N, Diag::U, scalar_t(1.), F11, b);
+      else if (b.cols() == 1)
         trsv(UpLo::L, Trans::N, Diag::U, F11, b);
-      else
+      else if (!trsm_narrow(UpLo::L, Diag::U, F11, b,
+                            &F11 == &F11_ ? &trsm_cache_[0] : nullptr))
         trsm(Side::L, UpLo::L, Trans::N, Diag::U, scalar_t(1.), F11, b);
       if (this->dim_upd()) {
         if (bitcomp_)
           mult_sub_bitcomp(cF21_, this->dim_upd(), this->dim_sep(), b, bupd);
-        else if (b.cols() == 1)
+        else if (b.cols() == 1 && !inverted_L_)
           gemv(Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
         else
           gemm(Trans::N, Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
@@ -522,7 +704,8 @@ namespace strumpack {
       fwd_solve_phase2(F11, F12, F21, b, bupd);
     } else
 #endif
-      fwd_solve_phase2(F11_, F12_, F21_, b, bupd);
+      if (!this->schur_root_)
+        fwd_solve_phase2(F11_, F12_, F21_, b, bupd);
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -553,14 +736,17 @@ namespace strumpack {
       if (this->dim_upd()) {
         if (bitcomp_)
           mult_sub_bitcomp(cF12_, this->dim_sep(), this->dim_upd(), yupd, y);
-        else if (y.cols() == 1)
+        else if (y.cols() == 1 && !inverted_U_)
           gemv(Trans::N, scalar_t(-1.), F12, yupd, scalar_t(1.), y);
         else
           gemm(Trans::N, Trans::N, scalar_t(-1.), F12, yupd, scalar_t(1.), y);
       }
-      if (y.cols() == 1)
+      if (inverted_U_)
+        trmm(Side::L, UpLo::U, Trans::N, Diag::N, scalar_t(1.), F11, y);
+      else if (y.cols() == 1)
         trsv(UpLo::U, Trans::N, Diag::N, F11, y);
-      else
+      else if (!trsm_narrow(UpLo::U, Diag::N, F11, y,
+                            &F11 == &F11_ ? &trsm_cache_[1] : nullptr))
         trsm(Side::L, UpLo::U, Trans::N, Diag::N, scalar_t(1.), F11, y);
     }
 #endif
@@ -581,7 +767,8 @@ namespace strumpack {
       bwd_solve_phase1(F11, F12, F21, y, yupd);
     } else
 #endif
-      bwd_solve_phase1(F11_, F12_, F21_, y, yupd);
+      if (!this->schur_root_)
+        bwd_solve_phase1(F11_, F12_, F21_, y, yupd);
     DistM_t CBl, CBr;
     DenseM_t seqCBl, seqCBr;
     this->extract_b(y, yupd, CBl, CBr, seqCBl, seqCBr);
@@ -660,6 +847,10 @@ namespace strumpack {
   FrontDenseMPI<scalar_t,integer_t>::delete_factors() {
     if (visit(lchild_)) lchild_->delete_factors();
     if (visit(rchild_)) rchild_->delete_factors();
+    laswp_plan_ = LaswpPlan();
+    trsm_cache_[0].reset();
+    trsm_cache_[1].reset();
+    inverted_L_ = inverted_U_ = false;
     F11_ = DistM_t();
     F12_ = DistM_t();
     F21_ = DistM_t();

@@ -157,6 +157,23 @@ namespace strumpack {
     get_sub_graph(const RowPermLookup<integer_t>& perm,
                   const std::vector<std::pair<integer_t,integer_t>>&
                   graph_ranges) const;
+    // a full permutation array (of the global size), as a lookup
+    CSRGraph<integer_t>
+    get_sub_graph(const integer_t* perm,
+                  const std::vector<std::pair<integer_t,integer_t>>&
+                  graph_ranges) const {
+      return get_sub_graph
+        (RowPermLookup<integer_t>(integer_t(0), this->size(), perm,
+                                  std::vector<integer_t>(),
+                                  std::vector<integer_t>()),
+         graph_ranges);
+    }
+    CSRGraph<integer_t>
+    get_sub_graph(const std::vector<integer_t>& perm,
+                  const std::vector<std::pair<integer_t,integer_t>>&
+                  graph_ranges) const {
+      return get_sub_graph(perm.data(), graph_ranges);
+    }
 
     CSRGraph<integer_t>
     extract_graph(int ordering_level,

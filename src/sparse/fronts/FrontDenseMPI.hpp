@@ -45,6 +45,7 @@ namespace strumpack {
   namespace BLR {
     template<typename scalar_t> class BLRMatrixMPI;
   }
+  namespace trsmnarrow { struct Cache; }
 
   template<typename scalar_t,typename integer_t>
   class FrontDenseMPI : public FrontMPI<scalar_t,integer_t> {
@@ -105,6 +106,8 @@ namespace strumpack {
                                int etree_level=0, int task_depth=0)
       override;
 
+    DenseM_t schur_complement() const override { return F11_.gather(); }
+
     void
     forward_multifrontal_solve(DenseM_t& bloc, DistM_t* bdist,
                                DistM_t& bupd, DenseM_t& seqbupd,
@@ -127,6 +130,23 @@ namespace strumpack {
   private:
     DistM_t F11_, F12_, F21_, F22_;
     std::vector<int> piv;
+    // F11_ holds the inverse of L11 (strictly lower part), of U11,
+    // instead of the factor (see SPOptions::enable_selective_inversion)
+    bool inverted_L_ = false, inverted_U_ = false;
+#if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
+    long long invert_factors(const SPOptions<scalar_t>& opts,
+                             double& condL, double& condU);
+    void print_inversion(std::ostream& os, double condL, double condU) const;
+#endif
+
+    // row interchanges (piv) as one permutation, applied to the
+    // right-hand side in the forward solve, built at the first solve
+    // after each factorization
+    mutable LaswpPlan laswp_plan_;
+
+    // Copies of blocks of F11 used by the triangular solves with narrow
+    // right-hand sides (lower, upper), rebuilt after each factorization.
+    mutable std::shared_ptr<trsmnarrow::Cache> trsm_cache_[2];
 
     void build_front(const SpMat_t& A);
     ReturnCode partial_factorization(const SPOptions<scalar_t>& opts);

@@ -18,8 +18,8 @@ option(TPL_ENABLE_COMBBLAS   "Use CombBLAS for weighted matching" OFF)
 option(TPL_ENABLE_BPACK      "Use BPACK (ButterflyPACK) code by Yang Liu" ON)
 option(TPL_ENABLE_ZFP        "Build with support for ZFP compression" ON)
 option(TPL_ENABLE_SZ3        "Build with support for SZ3 compression" OFF)
+option(TPL_ENABLE_MAGMA      "Build with support for MAGMA" ON)
 option(TPL_ENABLE_BITCOMP    "Build with nvCOMP Bitcomp compression of the dense fronts (H2)" ON)
-option(TPL_ENABLE_MAGMA      "Build with support for MAGMA" OFF)
 option(TPL_ENABLE_KBLAS      "Build with support for KBLAS (requires CUDA)" OFF)
 option(TPL_ENABLE_MATLAB     "Build with Matlab interface" OFF)
 
@@ -45,16 +45,16 @@ set(CMAKE_SKIP_BUILD_RPATH FALSE)
 # (but later on when installing)
 set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
 
-set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_LIBDIR}")
+set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_FULL_LIBDIR}")
 
 # add the automatically determined parts of the RPATH
 # which point to directories outside the build tree to the install RPATH
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 
 # the RPATH to be used when installing, but only if it's not a system directory
-list(FIND CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES "${CMAKE_INSTALL_LIBDIR}" isSystemDir)
+list(FIND CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES "${CMAKE_INSTALL_FULL_LIBDIR}" isSystemDir)
 if("${isSystemDir}" STREQUAL "-1")
-    set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_LIBDIR}")
+    set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_FULL_LIBDIR}")
 endif("${isSystemDir}" STREQUAL "-1")
 ##############################################################
 
@@ -66,6 +66,15 @@ FortranCInterface_HEADER(
 FortranCInterface_VERIFY(CXX)
 
 if(STRUMPACK_USE_MPI)
+  if(STRUMPACK_USE_HIP)
+    # When CMAKE_CXX_COMPILER is an MPI wrapper (mpicxx), FindMPI
+    # detects that the C++ compiler supports MPI already, and leaves
+    # the include directories of the MPI:: targets empty. The HIP
+    # sources are compiled with the HIP compiler, not with the wrapper,
+    # and then fail to find mpi.h. Make FindMPI interrogate the wrapper
+    # so the MPI:: targets carry the include directories and flags.
+    set(MPI_ASSUME_NO_BUILTIN_MPI ON)
+  endif()
   find_package(MPI)
   if(NOT MPI_FOUND)
     set(STRUMPACK_USE_MPI OFF)
@@ -132,6 +141,10 @@ if(STRUMPACK_USE_OPENMP)
 else()
   message(STATUS "OpenMP support was not enabled.")
 endif()
+if(TPL_ENABLE_SLATE AND NOT (STRUMPACK_USE_OPENMP AND OpenMP_FOUND))
+  message(STATUS "Disabling SLATE, since it requires OpenMP support.")
+  set(TPL_ENABLE_SLATE OFF)
+endif()
 
 if(STRUMPACK_USE_CUDA)
   enable_language(CUDA)
@@ -193,13 +206,19 @@ endif()
 
 
 if(TPL_ENABLE_KBLAS)
-  if(MAGMA_FOUND)
-    # TODO check for KBLAS
-    message(WARNING "To use KBLAS, set TPL_KBLAS_INCLUDE_DIR and TPL_KBLAS_LIBRARIES.")
+  list(APPEND CMAKE_PREFIX_PATH
+    ${TPL_KBLAS_PREFIX} $ENV{KBLAS_DIR} $ENV{KBLAS_ROOT})
+  find_package(kblasgpu)
+  if(kblasgpu_FOUND)
     option(STRUMPACK_USE_KBLAS "" ON)
-  else()
-    message(STATUS "Disabling KBLAS, MAGMA not found.")
   endif()
+endif()
+
+if((STRUMPACK_USE_HIP OR STRUMPACK_USE_CUDA) AND NOT STRUMPACK_USE_KBLAS)
+  # native HIP/CUDA batched adaptive randomized approximation (ARA)
+  # for BLR compression, replaces the (private) KBLAS library
+  option(STRUMPACK_USE_GPU_ARA
+    "Native HIP/CUDA batched ARA for BLR compression" ON)
 endif()
 
 
@@ -373,9 +392,13 @@ int main(int argc, char* argv[]) { getopt_long(argc, argv, \"\", 0, 0); }"
 
 
 if(STRUMPACK_USE_MPI)
-  # the default blocksize when using ScaLAPACK,
-  # might be changed when using SLATE, see below
-  set(STRUMPACK_PBLAS_BLOCKSIZE "32")
+  # the default blocksize when using ScaLAPACK, might be changed when
+  # using SLATE, see below, unless set on the command line
+  if(DEFINED STRUMPACK_PBLAS_BLOCKSIZE)
+    set(STRUMPACK_PBLAS_BLOCKSIZE_SET ON)
+  else()
+    set(STRUMPACK_PBLAS_BLOCKSIZE "32")
+  endif()
   if(DEFINED TPL_SCALAPACK_LIBRARIES)
     set(SCALAPACK_FOUND TRUE)
     set(SCALAPACK_LIBRARIES ${TPL_SCALAPACK_LIBRARIES})
@@ -540,11 +563,16 @@ if(TPL_ENABLE_SLATE)
     # option(STRUMPACK_USE_SLATE_LAPACK "" ON)
     option(STRUMPACK_USE_SLATE "" ON)
     option(STRUMPACK_USE_SLATE_SCALAPACK "" ON)
-    set(STRUMPACK_PBLAS_BLOCKSIZE "512")
+    if(NOT STRUMPACK_PBLAS_BLOCKSIZE_SET)
+      set(STRUMPACK_PBLAS_BLOCKSIZE "512")
+    endif()
   else()
     message(WARNING "SLATE was not found."
       " SLATE is required for GPU support in the distributed memory code.")
   endif()
+endif()
+if(STRUMPACK_USE_MPI)
+  message(STATUS "PBLAS block size: ${STRUMPACK_PBLAS_BLOCKSIZE}")
 endif()
 
 if(TPL_ENABLE_COMBBLAS)
@@ -619,7 +647,7 @@ if(STRUMPACK_USE_MPI)
   ## adding the MPI::MPI_Fortran target risks adding unwanted compile flags
 endif()
 
-if(OpenMP_FOUND)
+if(STRUMPACK_USE_OPENMP AND OpenMP_FOUND)
   # if(OpenMP_C_FOUND)
   #   target_link_libraries(strumpack PRIVATE OpenMP::OpenMP_C)
   # endif()
@@ -721,9 +749,8 @@ if(MAGMA_FOUND)
   target_link_libraries(strumpack PUBLIC MAGMA::magma)
 endif()
 
-if(TPL_ENABLE_KBLAS)
-  target_include_directories(strumpack PUBLIC ${TPL_KBLAS_INCLUDE_DIR})
-  target_link_libraries(strumpack PUBLIC ${TPL_KBLAS_LIBRARIES})
+if(kblasgpu_FOUND)
+  target_link_libraries(strumpack PUBLIC KBLASGPU::kblasgpu)
 endif()
 
 if(hipblas_FOUND)
@@ -760,11 +787,12 @@ endif()
 # installation
 install(FILES
   ${PROJECT_BINARY_DIR}/StrumpackFortranCInterface.h
-  DESTINATION include)
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 install(TARGETS strumpack EXPORT STRUMPACKTargets
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 
 # export targets and all

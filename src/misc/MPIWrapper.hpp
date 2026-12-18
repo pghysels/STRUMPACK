@@ -35,6 +35,8 @@
 
 #include <list>
 #include <vector>
+#include <algorithm>
+#include <cstdint>
 #include <complex>
 #include <cassert>
 #include <numeric>
@@ -356,6 +358,62 @@ namespace strumpack {
          mpi_type<T>(), root, comm_);
     }
 
+    /**
+     * Like MPI_Gatherv, but with 64-bit counts and displacements, which
+     * are only used on the root. Implemented with send and recv, with
+     * tag 0: the root receives the parts in process order, as the
+     * MPI_Gatherv of Open MPI does.
+     */
+    template<typename T>
+    void gather_v(const T* sbuf, std::int64_t scnt, T* rbuf,
+                  const std::int64_t* rcnts, const std::int64_t* displs,
+                  int root) const {
+      if (rank() != root) {
+        send(sbuf, scnt, root, 0);
+        return;
+      }
+      std::copy(sbuf, sbuf+scnt, rbuf+displs[root]);
+      for (int p=0; p<size(); p++)
+        if (p != root)
+          recv(rbuf+displs[p], rcnts[p], p, 0);
+    }
+
+    /**
+     * Like MPI_Scatterv, but with 64-bit counts and displacements, which
+     * are only used on the root. Implemented with MPI_Isend and recv,
+     * with tag 0: the root posts all its sends before it waits for
+     * them, so that the processes receive their parts concurrently.
+     */
+    template<typename T>
+    void scatter_v(const T* sbuf, const std::int64_t* scnts,
+                   const std::int64_t* displs, T* rbuf, std::int64_t rcnt,
+                   int root) const {
+      if (rank() != root) {
+        recv(rbuf, rcnt, root, 0);
+        return;
+      }
+      // one request per piece, with the pieces of send and recv
+      const std::size_t m = max_message_size<T>();
+      std::size_t nreq = 0;
+      for (int p=0; p<size(); p++)
+        if (p != root)
+          nreq += std::max<std::size_t>(1, (std::size_t(scnts[p])+m-1) / m);
+      std::vector<MPI_Request> reqs(nreq);
+      std::size_t r = 0;
+      for (int p=0; p<size(); p++) {
+        if (p == root) continue;
+        const std::size_t n = scnts[p];
+        std::size_t i = 0;
+        do {
+          // const_cast is necessary for ancient openmpi version used on Travis
+          MPI_Isend(const_cast<T*>(sbuf+displs[p]+i), std::min(m, n-i),
+                    mpi_type<T>(), p, 0, comm_, &reqs[r++]);
+          i += m;
+        } while (i < n);
+      }
+      std::copy(sbuf+displs[root], sbuf+displs[root]+scnts[root], rbuf);
+      wait_all(reqs);
+    }
 
     /**
      * Non-blocking send of a vector to a destination process, with a
@@ -406,10 +464,31 @@ namespace strumpack {
       MPI_Isend(const_cast<T*>(sbuf), ssize, mpi_type<T>(),
                 dest, tag, comm_, req);
     }
+
+    /**
+     * Largest number of elements of type T in one message of send,
+     * recv and scatter_v: the count of an MPI message is an int. Larger
+     * buffers go in pieces of at most 1 GiB, and must be received with
+     * recv, with the same size.
+     */
+    template<typename T> static std::size_t max_message_size() {
+      return std::max(std::size_t(1), (std::size_t(1) << 30) / sizeof(T));
+    }
+
+    /**
+     * Blocking send of ssize elements to a destination process, with a
+     * certain tag, in pieces of at most max_message_size<T>() elements.
+     */
     template<typename T>
     void send(const T* sbuf, std::size_t ssize, int dest, int tag) const {
-      // const_cast is necessary for ancient openmpi version used on Travis
-      MPI_Send(const_cast<T*>(sbuf), ssize, mpi_type<T>(), dest, tag, comm_);
+      const auto m = max_message_size<T>();
+      std::size_t i = 0;
+      do {
+        // const_cast is necessary for ancient openmpi version used on Travis
+        MPI_Send(const_cast<T*>(sbuf+i), std::min(m, ssize-i),
+                 mpi_type<T>(), dest, tag, comm_);
+        i += m;
+      } while (i < ssize);
     }
 
     template<typename T>
@@ -489,12 +568,21 @@ namespace strumpack {
                 src, tag, comm_, req);
     }
 
+    /**
+     * Blocking receive of rsize elements from process src, with tag, in
+     * pieces of at most max_message_size<T>() elements, as send sends
+     * them.
+     */
     template<typename T>
     void recv(const T* rbuf, std::size_t rsize, int src, int tag) const {
-      // const_cast is necessary for ancient openmpi version used on Travis
-      MPI_Status stat;
-      MPI_Recv(const_cast<T*>(rbuf), rsize, mpi_type<T>(),
-               src, tag, comm_, &stat);
+      const auto m = max_message_size<T>();
+      std::size_t i = 0;
+      do {
+        // const_cast is necessary for ancient openmpi version used on Travis
+        MPI_Recv(const_cast<T*>(rbuf+i), std::min(m, rsize-i),
+                 mpi_type<T>(), src, tag, comm_, MPI_STATUS_IGNORE);
+        i += m;
+      } while (i < rsize);
     }
 
     /**
@@ -609,6 +697,49 @@ namespace strumpack {
     }
 
     /**
+     * Same as all_to_allv, but for sparse communication patterns,
+     * where each rank sends to and receives from few other ranks:
+     * only the non-empty messages are exchanged, with point-to-point
+     * messages (the counts must be known on both sides), while
+     * MPI_Alltoallv implementations take O(P) steps.
+     */
+    template<typename T, typename A=std::allocator<T>> std::vector<T,A>
+    all_to_allv_sparse(const T* sbuf, const int* scnts, const int* sdispls,
+                       const int* rcnts, const int* rdispls) const {
+      std::size_t rsize = 0;
+      for (int p=0; p<size(); p++)
+        rsize += rcnts[p];
+      std::vector<T,A> rbuf(rsize);
+      all_to_allv_sparse(sbuf, scnts, sdispls, rbuf.data(), rcnts, rdispls);
+      return rbuf;
+    }
+
+    template<typename T> void
+    all_to_allv_sparse(const T* sbuf, const int* scnts, const int* sdispls,
+                       T* rbuf, const int* rcnts, const int* rdispls) const {
+      // Unlike the collective, the point-to-point messages share the
+      // matching space of the communicator: use a tag of their own,
+      // and all messages are completed before returning.
+      constexpr int tag = 30217;
+      auto P = size();
+      int r = rank(), nreqs = 0;
+      std::unique_ptr<MPI_Request[]> reqs(new MPI_Request[2*P]);
+      for (int p=0; p<P; p++) {
+        auto src = (r + p) % P;
+        if (rcnts[src])
+          MPI_Irecv(rbuf + rdispls[src], rcnts[src], mpi_type<T>(), src, tag,
+                    comm_, reqs.get()+nreqs++);
+      }
+      for (int p=0; p<P; p++) {
+        auto dst = (r + p) % P;
+        if (scnts[dst])
+          MPI_Isend(sbuf + sdispls[dst], scnts[dst], mpi_type<T>(), dst, tag,
+                    comm_, reqs.get()+nreqs++);
+      }
+      MPI_Waitall(nreqs, reqs.get(), MPI_STATUSES_IGNORE);
+    }
+
+    /**
      * Perform an MPI_Alltoallv. Each rank sends sbuf[i] to process
      * i. The results are received in a single contiguous vector
      * rbuf. pbuf has pointers into rbuf, with pbuf[i] pointing to the
@@ -629,6 +760,22 @@ namespace strumpack {
     all_to_all_v(std::vector<std::vector<T>>& sbuf, std::vector<T,A>& rbuf,
                  std::vector<T*>& pbuf) const {
       all_to_all_v(sbuf, rbuf, pbuf, mpi_type<T>());
+    }
+
+    /**
+     * Same as above, but the receive sizes are taken from rsizes if
+     * rsizes.size() == size(). Otherwise they are computed (with an
+     * MPI_Alltoall) and stored in rsizes, so they can be reused when
+     * the same communication pattern is repeated. The caller must
+     * guarantee that the send sizes are unchanged whenever the cache
+     * is used, and all ranks must have the same cache state (else the
+     * MPI_Alltoall hangs): the caches are owned by the fronts and
+     * trees whose structure determines the sizes.
+     */
+    template<typename T, typename A=std::allocator<T>> void
+    all_to_all_v(std::vector<std::vector<T>>& sbuf, std::vector<T,A>& rbuf,
+                 std::vector<T*>& pbuf, std::vector<int>& rsizes) const {
+      all_to_all_v(sbuf, rbuf, pbuf, mpi_type<T>(), &rsizes);
     }
 
     /**
@@ -671,7 +818,8 @@ namespace strumpack {
      */
     template<typename T, typename A=std::allocator<T>> void
     all_to_all_v(std::vector<std::vector<T>>& sbuf, std::vector<T,A>& rbuf,
-                 std::vector<T*>& pbuf, const MPI_Datatype Ttype) const {
+                 std::vector<T*>& pbuf, const MPI_Datatype Ttype,
+                 std::vector<int>* rsizes_cache=nullptr) const {
       assert(sbuf.size() == std::size_t(size()));
       auto P = size();
       std::unique_ptr<int[]> iwork(new int[4*P]);
@@ -688,8 +836,13 @@ namespace strumpack {
         }
         ssizes[p] = sbuf[p].size();
       }
-      MPI_Alltoall
-        (ssizes, 1, mpi_type<int>(), rsizes, 1, mpi_type<int>(), comm_);
+      if (rsizes_cache && rsizes_cache->size() == std::size_t(P))
+        std::copy(rsizes_cache->begin(), rsizes_cache->end(), rsizes);
+      else {
+        MPI_Alltoall
+          (ssizes, 1, mpi_type<int>(), rsizes, 1, mpi_type<int>(), comm_);
+        if (rsizes_cache) rsizes_cache->assign(rsizes, rsizes+P);
+      }
       std::size_t totssize = std::accumulate(ssizes, ssizes+P, std::size_t(0)),
         totrsize = std::accumulate(rsizes, rsizes+P, std::size_t(0));
 #if 1
@@ -715,19 +868,26 @@ namespace strumpack {
         std::unique_ptr<MPI_Request[]> reqs(new MPI_Request[2*P]);
         std::size_t displ = 0;
         pbuf.resize(P);
-        int r = rank();
+        int r = rank(), nreqs = 0;
+        // Only post messages that carry data: the sizes are known on
+        // both sides after the MPI_Alltoall above, so empty messages
+        // are skipped (avoids O(P^2) zero-byte messages on large
+        // communicators).
         for (int p=0; p<P; p++) {
           auto dst = (r + p) % P;
           pbuf[dst] = rbuf.data() + displ;
-          MPI_Irecv(pbuf[dst], rsizes[dst], Ttype, dst, 0, comm_, reqs.get()+dst);
+          if (rsizes[dst])
+            MPI_Irecv(pbuf[dst], rsizes[dst], Ttype, dst, 0, comm_,
+                      reqs.get()+nreqs++);
           displ += rsizes[dst];
         }
         for (int p=0; p<P; p++) {
           auto dst = (r + p) % P;
-          MPI_Isend
-            (sbuf[dst].data(), ssizes[dst], Ttype, dst, 0, comm_, reqs.get()+P+dst);
+          if (ssizes[dst])
+            MPI_Isend(sbuf[dst].data(), ssizes[dst], Ttype, dst, 0, comm_,
+                      reqs.get()+nreqs++);
         }
-        MPI_Waitall(2*P, reqs.get(), MPI_STATUSES_IGNORE);
+        MPI_Waitall(nreqs, reqs.get(), MPI_STATUSES_IGNORE);
         std::vector<std::vector<T>>().swap(sbuf);
       } else {
         std::unique_ptr<T[]> sendbuf_(new T[totssize]);

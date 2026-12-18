@@ -29,8 +29,11 @@
 #ifndef ELIMINATION_TREE_MPI_DIST_HPP
 #define ELIMINATION_TREE_MPI_DIST_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <algorithm>
+#include <functional>
+#include <map>
 
 #include "EliminationTreeMPI.hpp"
 #include "PropMapSparseMatrix.hpp"
@@ -70,6 +73,13 @@ namespace strumpack {
 
     void multifrontal_solve_dist(DenseM_t& x,
                                  const std::vector<integer_t>& dist) override;
+
+    /**
+     * The solves with Schur variables (Front::schur_solve), for x in
+     * the row distribution dist of the input matrix.
+     */
+    void schur_solve_dist(DenseM_t& x, const std::vector<integer_t>& dist,
+                          bool expand);
 
     std::tuple<int,int,int>
     get_sparse_mapped_destination(const CSRMPI_t& A,
@@ -130,6 +140,36 @@ namespace strumpack {
       if (f < 0) return {-f-1, -f};
       return {all_pfronts_[f].P0, all_pfronts_[f].P0 + all_pfronts_[f].P};
     }
+
+    /**
+     * Communication pattern for the redistribution of the
+     * right-hand side to/from the tree layout in
+     * multifrontal_solve_dist, per number of right-hand sides.
+     */
+    struct SolvePerm {
+      bool ready = false;
+      integer_t m = 0;
+      std::vector<int> scnts, sdispls, rcnts, rdispls;
+      // source (row,col) in x of each value sent to the tree layout
+      std::vector<integer_t> in_src_r;
+      std::vector<int> in_src_c;
+      // destination of each value received in the tree layout:
+      // local front index (-1: local subtree) and offset
+      std::vector<int> in_dst_f;
+      std::vector<std::size_t> in_dst_off;
+      // source of each value sent back, same encoding as in_dst_*
+      std::vector<int> out_src_f;
+      std::vector<std::size_t> out_src_off;
+      // destination (row,col) in x of each value received back
+      std::vector<integer_t> out_dst_r;
+      std::vector<int> out_dst_c;
+    };
+    std::map<int,SolvePerm> solve_perm_;
+    using TreeSolve = std::function<void(DenseM_t&,DistM_t*)>;
+    void solve_dist(DenseM_t& x, const std::vector<integer_t>& dist,
+                    const TreeSolve& solve);
+    void multifrontal_solve_dist_cached(DenseM_t& x, const SolvePerm& sp,
+                                        const TreeSolve& solve);
 
     struct ParallelFront {
       ParallelFront() {}

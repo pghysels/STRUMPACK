@@ -191,6 +191,11 @@ namespace strumpack {
        {"sp_synthetic_coords_alpha",    required_argument, 0, 55},
        {"sp_enable_equil",              no_argument, 0, 56},
        {"sp_disable_equil",             no_argument, 0, 57},
+       {"sp_enable_shared_permutation", no_argument, 0, 58},
+       {"sp_disable_shared_permutation", no_argument, 0, 59},
+       {"sp_enable_selective_inversion",  no_argument, 0, 60},
+       {"sp_disable_selective_inversion", no_argument, 0, 61},
+       {"sp_selective_inversion_max_cond", required_argument, 0, 62},
        {"sp_verbose",                   no_argument, 0, 'v'},
        {"sp_quiet",                     no_argument, 0, 'q'},
        {"help",                         no_argument, 0, 'h'},
@@ -454,6 +459,16 @@ namespace strumpack {
       } break;
       case 56: enable_equilibration(); break;
       case 57: disable_equilibration(); break;
+      case 58: enable_shared_permutation(); break;
+      case 59: disable_shared_permutation(); break;
+      case 60: enable_selective_inversion(); break;
+      case 61: disable_selective_inversion(); break;
+      case 62: {
+        std::istringstream iss(optarg);
+        double c;
+        iss >> c;
+        set_selective_inversion_max_cond(c);
+      } break;
       case 'h': { describe_options(); } break;
       case 'v': set_verbose(true); break;
       case 'q': set_verbose(false); break;
@@ -610,6 +625,23 @@ namespace strumpack {
               << std::boolalpha << !use_openmp_tree_ << ")" << std::endl
               << "#          uses less more memory, but scales worse with OpenMP threads"
               << std::endl;
+    std::cout << "#   --sp_enable_shared_permutation (default "
+              << std::boolalpha << shared_perm_ << ")" << std::endl
+              << "#          deprecated, has no effect"
+              << std::endl;
+    std::cout << "#   --sp_disable_shared_permutation (default "
+              << std::boolalpha << !shared_perm_ << ")" << std::endl;
+    std::cout << "#   --sp_enable_selective_inversion (default "
+              << std::boolalpha << selective_inversion_ << ")" << std::endl
+              << "#          invert the triangular factors of the distributed fronts:"
+              << std::endl
+              << "#          faster solves, slower factorization" << std::endl;
+    std::cout << "#   --sp_disable_selective_inversion (default "
+              << std::boolalpha << !selective_inversion_ << ")" << std::endl;
+    std::cout << "#   --sp_selective_inversion_max_cond (default "
+              << si_max_cond_ << ")" << std::endl
+              << "#          invert only the triangular factors T with"
+              << " a condition number || |T^-1| |T| || below this" << std::endl;
     std::cout << "#   --sp_lossy_precision [1-64] (default "
               << lossy_precision() << ")" << std::endl
               << "#          lossy compression precision" << std::endl

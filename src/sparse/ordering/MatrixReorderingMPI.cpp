@@ -104,12 +104,14 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t>
   MatrixReorderingMPI<scalar_t,integer_t>::MatrixReorderingMPI
-  (integer_t, const MPIComm& c)
-    : MatrixReordering<scalar_t,integer_t>(0), comm_(&c), dsep_leaf_(-1) {
+  (integer_t n, const MPIComm& c)
+    : MatrixReordering<scalar_t,integer_t>(0), comm_(&c), n_(n),
+      dsep_leaf_(-1) {
   }
 
   template<typename scalar_t,typename integer_t>
-  MatrixReorderingMPI<scalar_t,integer_t>::~MatrixReorderingMPI() {}
+  MatrixReorderingMPI<scalar_t,integer_t>::~MatrixReorderingMPI() {
+  }
 
   template<typename scalar_t,typename integer_t> int
   MatrixReorderingMPI<scalar_t,integer_t>::nested_dissection
@@ -125,9 +127,13 @@ namespace strumpack {
       // the whole permutation, only on the root, which orders the
       // gathered graph
       std::vector<integer_t> perm, iperm;
+      // with Schur variables, order the graph of the other variables
+      std::vector<integer_t> other;
+      if (Aseq && !this->schur_.empty())
+        *Aseq = this->schur_free_graph(*Aseq, other);
       if (Aseq) { // only root
-        perm.resize(A.size());
-        iperm.resize(A.size());
+        perm.resize(Aseq->size());
+        iperm.resize(Aseq->size());
         switch (opts.reordering_method()) {
         case ReorderingStrategy::NATURAL: {
           std::iota(perm.begin(), perm.end(), 0);
@@ -181,6 +187,7 @@ namespace strumpack {
         default: assert(true);
         }
         Aseq.reset();
+        this->add_schur_root(global_sep_tree, other, perm, iperm);
         global_sep_tree.check();
       }
       scatter_perm(perm);
@@ -529,7 +536,7 @@ namespace strumpack {
       integer_t max_level = comm_->all_reduce(local_levels, MPI_MAX);
       if (comm_->is_root())
         MatrixReordering<scalar_t,integer_t>::nested_dissection_print
-          (opts, nnz, max_level, total_separators, true);
+          (opts, n_, nnz, max_level, total_separators, true);
     }
   }
 

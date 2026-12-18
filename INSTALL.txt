@@ -243,8 +243,8 @@ to the appropriate directories for your setup.
 
 
 
-ButterflyPACK (optional, needs >= 1.2.0)
-========================================
+ButterflyPACK (optional, TODO update minimum required version for H2)
+=====================================================================
 See: https://github.com/liuyangzhuan/ButterflyPACK
 
 ButterflyPACK provides support for Hierarchically Off-Diagonal
@@ -265,6 +265,27 @@ This will find the required libraries and include directories.
 Alternatively, add the following to the CMake invocation:
     -DTPL_BPACK_INCLUDE_DIRS="$BPACKHOME/SRC_DOUBLE/;$BPACKHOME/SRC_DOUBLECOMPLEX" \
     -DTPL_BPACK_LIBRARIES="$BPACKHOME/build/SRC_DOUBLE/libdbutterflypack.a;$BPACKHOME/build/SRC_DOUBLECOMPLEX/libzbutterflypack.a"
+
+
+KBLAS (Optional, needs >= 4.0.0)
+================================
+See: https://github.com/ecrc/kblas-gpu
+
+KBLAS can be used in the BLR compression on GPU, but is optional. BLR
+compression will still work on GPU without KBLAS. KBLAS provides
+batched adaptive randomized approximation (ARA), low rank compression
+routines. KBLAS requires MAGMA and is for now only supported on CUDA
+(not HIP or SYCL).
+
+Enable/disable support for ButterflyPACK using:
+    -DTPL_ENABLE_KBLAS=ON
+ or
+    -DTPL_ENABLE_KBLAS=OFF
+
+And then set
+> export KBLAS_DIR=/path/to/kblas/
+or
+> export kblasgpu_DIR=/path/to/kblas/
 
 
 Usage Instructions
