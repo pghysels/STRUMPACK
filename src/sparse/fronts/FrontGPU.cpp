@@ -51,9 +51,9 @@
 #include "ExtendAdd.hpp"
 #include "FrontMPI.hpp"
 #include "FrontBLRMPI.hpp"
+#endif
 #if defined(STRUMPACK_USE_CUDA)
 #include "dense/CUDAWrapper.hpp"
-#endif
 #endif
 
 
