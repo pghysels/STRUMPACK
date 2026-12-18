@@ -442,7 +442,8 @@ namespace strumpack {
                     << number_format_with_commas(fc.HODLR) << std::endl;
           std::cout << "#   - nr of BLR Frontal matrices = "
                     << number_format_with_commas(fc.BLR) << std::endl;
-          std::cout << "#   - nr of ZFP Frontal matrices = "
+          std::cout << "#   - nr of " << get_name(opts_.lossy_codec())
+                    << " Frontal matrices = "
                     << number_format_with_commas(fc.lossy) << std::endl;
           break;
         case CompressionType::LOSSLESS:
@@ -469,15 +470,15 @@ namespace strumpack {
                     << std::endl;
         }
 #endif
-#if !defined(STRUMPACK_USE_ZFP)
-        if (opts_.compression() == CompressionType::ZFP_BLR_HODLR ||
-            opts_.compression() == CompressionType::LOSSLESS ||
-            opts_.compression() == CompressionType::LOSSY) {
-          std::cerr << "WARNING: Compression type requires ZFP, "
-            "but STRUMPACK was not configured with ZFP support!"
-                    << std::endl;
+        if (!lossy_codec_available(opts_.lossy_codec()) &&
+            (opts_.compression() == CompressionType::ZFP_BLR_HODLR ||
+             opts_.compression() == CompressionType::LOSSLESS ||
+             opts_.compression() == CompressionType::LOSSY)) {
+          const auto codec = get_name(opts_.lossy_codec());
+          std::cerr << "WARNING: Compression type requires " << codec
+                    << ", but STRUMPACK was not configured with " << codec
+                    << " support!" << std::endl;
         }
-#endif
       }
       perf_counters_start();
       // TODO also broadcast this?? is computed with metis
@@ -831,7 +832,6 @@ namespace strumpack {
           }
 #endif
 #if defined(STRUMPACK_USE_BPACK)
-#if defined(STRUMPACK_USE_ZFP)
           if (opts_.compression() == CompressionType::ZFP_BLR_HODLR) {
             std::cout << "#   - maximum HODLR rank = " << max_rank << std::endl;
             std::cout << "#   - HODLR relative compression tolerance = "
@@ -844,14 +844,14 @@ namespace strumpack {
                       << opts_.BLR_options().abs_tol() << std::endl;
           }
 #endif
-#endif
-#if defined(STRUMPACK_USE_ZFP)
-          if (opts_.compression() == CompressionType::LOSSY)
-            std::cout << "#   - lossy compression precision = "
+          if (opts_.compression() == CompressionType::LOSSY &&
+              lossy_codec_available(opts_.lossy_codec()))
+            std::cout << "#   - lossy compression codec = "
+                      << get_name(opts_.lossy_codec()) << std::endl
+                      << "#   - lossy compression precision = "
                       << opts_.lossy_precision() << " bitplanes" << std::endl
                       << "#   - lossy compression accuracy = "
                       << opts_.lossy_accuracy() << std::endl;
-#endif
         }
       }
     }

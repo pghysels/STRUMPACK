@@ -27,7 +27,6 @@
  *
  */
 
-#include <mutex>
 #include <array>
 
 #include "FrontDense.hpp"
@@ -293,59 +292,7 @@ namespace strumpack {
        gemm_flops(Trans::N, Trans::N, scalar_t(-1.), F21_, F12_, scalar_t(1.)) +
        trsm_flops(Side::L, scalar_t(1.), F11_, F12_) +
        trsm_flops(Side::R, scalar_t(1.), F11_, F21_));
-    // the Schur update has read them: only the solve does now
-    const double ctol = bitcomp_tol(opts, etree_level);
-    if (ctol > 0 && dim_sep() && dim_upd()) {
-      cF12_ = BitcompPanel<scalar_t>(F12_, ctol);
-      cF21_ = BitcompPanel<scalar_t>(F21_, ctol);
-      F12_ = DenseM_t();
-      F21_ = DenseM_t();
-    }
     return err_code;
-  }
-
-  template<typename scalar_t,typename integer_t> double
-  FrontDense<scalar_t,integer_t>::bitcomp_tol
-  (const Opts_t& opts, int etree_level) {
-    // Bitcomp compresses the DENSE fronts, the ones sitting below the
-    // compressed ones, so which hierarchical format compresses the large
-    // fronts does not matter: both families offer it, as
-    // --h2_compress_factors and --hodlr_compress_factors, and each reads
-    // its own BPACKOptions -- so the tolerance below must follow that
-    // family's rel_tol, not always the H2 one.
-    const auto comp = opts.compression();
-    const bool h2 = comp == CompressionType::H2;
-    if (!h2 && comp != CompressionType::HODLR) return 0.;
-    const auto& bopts = h2 ? opts.H2_options() : opts.HODLR_options();
-    const int c = bopts.H2_compress_factors();
-    if (c != 1 && c != 2) return 0.;
-    if (!BitcompPanel<scalar_t>::available()) {
-      static std::once_flag warned;
-      std::call_once(warned, [&]() {
-        int rank = 0;
-#if defined(STRUMPACK_USE_MPI)
-        int init = 0;
-        MPI_Initialized(&init);
-        if (init) MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-#endif
-        if (!rank)
-          std::cerr << "# WARNING: --" << (h2 ? "h2" : "hodlr")
-                    << "_compress_factors " << c
-                    << ": STRUMPACK was built without Bitcomp, the dense"
-                    << " fronts stay uncompressed" << std::endl;
-      });
-      return 0.;
-    }
-    return 0.2 * bopts.rel_tol() / (etree_level + 1);
-  }
-
-  template<typename scalar_t,typename integer_t> long long
-  FrontDense<scalar_t,integer_t>::node_factor_nonzeros() const {
-    if (!cF12_.active() && !cF21_.active())
-      return F_t::node_factor_nonzeros();
-    // F11 and the compressed bytes, as entries
-    const long long dsep = dim_sep(), s = sizeof(scalar_t);
-    return dsep * dsep + (cF12_.memory() + cF21_.memory() + s - 1) / s;
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -356,19 +303,15 @@ namespace strumpack {
       bloc.laswp(piv_, true);
       if (b.cols() == 1) {
         trsv(UpLo::L, Trans::N, Diag::U, F11_, bloc, task_depth);
-        if (dim_upd()) {
-          if (cF21_.active()) cF21_.mult_sub(bloc, bupd);
-          else gemv(Trans::N, scalar_t(-1.), F21_, bloc,
-                    scalar_t(1.), bupd, task_depth);
-        }
+        if (dim_upd())
+          gemv(Trans::N, scalar_t(-1.), F21_, bloc,
+               scalar_t(1.), bupd, task_depth);
       } else {
         trsm(Side::L, UpLo::L, Trans::N, Diag::U,
              scalar_t(1.), F11_, bloc, task_depth);
-        if (dim_upd()) {
-          if (cF21_.active()) cF21_.mult_sub(bloc, bupd);
-          else gemm(Trans::N, Trans::N, scalar_t(-1.), F21_, bloc,
-                    scalar_t(1.), bupd, task_depth);
-        }
+        if (dim_upd())
+          gemm(Trans::N, Trans::N, scalar_t(-1.), F21_, bloc,
+               scalar_t(1.), bupd, task_depth);
       }
     }
   }
@@ -379,18 +322,14 @@ namespace strumpack {
     if (dim_sep()) {
       DenseMW_t yloc(dim_sep(), y.cols(), y, this->sep_begin_, 0);
       if (y.cols() == 1) {
-        if (dim_upd()) {
-          if (cF12_.active()) cF12_.mult_sub(yupd, yloc);
-          else gemv(Trans::N, scalar_t(-1.), F12_, yupd,
-                    scalar_t(1.), yloc, task_depth);
-        }
+        if (dim_upd())
+          gemv(Trans::N, scalar_t(-1.), F12_, yupd,
+               scalar_t(1.), yloc, task_depth);
         trsv(UpLo::U, Trans::N, Diag::N, F11_, yloc, task_depth);
       } else {
-        if (dim_upd()) {
-          if (cF12_.active()) cF12_.mult_sub(yupd, yloc);
-          else gemm(Trans::N, Trans::N, scalar_t(-1.), F12_, yupd,
-                    scalar_t(1.), yloc, task_depth);
-        }
+        if (dim_upd())
+          gemm(Trans::N, Trans::N, scalar_t(-1.), F12_, yupd,
+               scalar_t(1.), yloc, task_depth);
         trsm(Side::L, UpLo::U, Trans::N, Diag::N, scalar_t(1.),
              F11_, yloc, task_depth);
       }
@@ -682,8 +621,6 @@ namespace strumpack {
     F11_ = DenseM_t();
     F12_ = DenseM_t();
     F21_ = DenseM_t();
-    cF12_ = BitcompPanel<scalar_t>();
-    cF21_ = BitcompPanel<scalar_t>();
     F22_ = DenseMW_t();
     piv_ = std::vector<int>();
   }

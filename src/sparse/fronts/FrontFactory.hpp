@@ -149,15 +149,12 @@ namespace strumpack {
 
   template<typename scalar_t> bool is_lossy
   (int dsep, int dupd, const SPOptions<scalar_t>& opts, int l=0) {
-#if defined(STRUMPACK_USE_ZFP)
-    return (opts.compression() == CompressionType::LOSSY ||
-            opts.compression() == CompressionType::LOSSLESS ||
-            opts.compression() == CompressionType::ZFP_BLR_HODLR) &&
+    return lossy_codec_available(opts.lossy_codec()) &&
+      (opts.compression() == CompressionType::LOSSY ||
+       opts.compression() == CompressionType::LOSSLESS ||
+       opts.compression() == CompressionType::ZFP_BLR_HODLR) &&
       (dsep >= opts.compression_min_sep_size(l) ||
        dsep + dupd >= opts.compression_min_front_size(l));
-#else
-    return false;
-#endif
   }
 
   template<typename scalar_t> bool is_compressed

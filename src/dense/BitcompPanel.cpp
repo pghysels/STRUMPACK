@@ -313,6 +313,30 @@ namespace strumpack {
 #endif
   }
 
+  template<typename scalar_t> void
+  BitcompPanel<scalar_t>::decompress(DenseMatrix<scalar_t>& A) const {
+#if defined(STRUMPACK_USE_BITCOMP)
+    using real_t = typename Parts<scalar_t>::real_t;
+    assert(A.rows() == rows_ && A.cols() == cols_);
+    if (!rows_ || !cols_) return;
+    for_tasks(off_.size() - 1, [&](std::size_t c) {
+      const std::size_t j0 = c * ccols_, nc = std::min(ccols_, cols_ - j0);
+      const bool packed = A.ld() == rows_;
+      scalar_t* out = packed ? A.ptr(0, j0) :
+        scratch<scalar_t>(nc * rows_).data();
+      check(bitcompHostUncompress(plan<real_t>(nc * rows_ * sizeof(scalar_t)),
+                                  data_.data() + off_[c], out), "uncompress");
+      if (!packed)
+        for (std::size_t j=0; j<nc; j++)
+          std::copy(out + j*rows_, out + (j+1)*rows_, A.ptr(0, j0+j));
+    });
+#else
+    (void)A;
+    throw std::logic_error
+      ("BitcompPanel: STRUMPACK was built without Bitcomp (nvCOMP)");
+#endif
+  }
+
   // explicit template instantiations
   template class BitcompPanel<float>;
   template class BitcompPanel<double>;

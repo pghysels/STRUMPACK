@@ -29,7 +29,7 @@
 #ifndef FRONTAL_MATRIX_GPU_HPP
 #define FRONTAL_MATRIX_GPU_HPP
 
-#include "FrontDense.hpp"
+#include "FrontLossy.hpp"
 #include "dense/GPUWrapper.hpp"
 
 // The solve of a subtree on the device needs MAGMA's variable-size
@@ -154,7 +154,7 @@ namespace strumpack {
 
   private:
     std::unique_ptr<scalar_t[]> host_factors_;
-    // --h2_compress_factors (FrontDense::bitcomp_tol): F12 and F21 on the
+    // --h2_compress_factors (bitcomp_tolerance): F12 and F21 on the
     // host compressed, then F12_ and F21_ are empty and host_factors_
     // holds F11 alone (of the whole level, on the level's first front)
     BitcompPanel<scalar_t> cF12_, cF21_;

@@ -30,10 +30,7 @@
 #define FRONTAL_MATRIX_DENSE_MPI_HPP
 
 #include "FrontMPI.hpp"
-#include "dense/BitcompPanel.hpp"
-#if defined(STRUMPACK_USE_ZFP)
 #include "FrontLossy.hpp"
-#endif
 #if defined(STRUMPACK_USE_SLATE_SCALAPACK)
 #define LAPACK_COMPLEX_CPP
 #include <slate/slate.hh>
@@ -165,24 +162,19 @@ namespace strumpack {
     slate::Matrix<scalar_t> slate_matrix(const DistM_t& M) const;
 #endif
 
-    // --h2_compress_factors (FrontDense::bitcomp_tol): this rank's blocks
-    // of F12 and F21 compressed, then F12_ and F21_ are empty and the
-    // solve's products are mult_sub_bitcomp's (not with SLATE)
-    BitcompPanel<scalar_t> cF12_, cF21_;
-    bool bitcomp_ = false;
-    void compress_bitcomp(const SPOptions<scalar_t>& opts, int etree_level);
+    // This rank's blocks of the factors stored compressed, as FrontLossy
+    // stores them. compressed_: F11, F12 and F21, which every solve
+    // decompresses. bitcomp_ (bitcomp_tolerance): F12 and F21, the
+    // solve's products are mult_sub_bitcomp's (not with SLATE).
+    LossyMatrix<scalar_t> F11c_, F12c_, F21c_;
+    bool compressed_ = false, bitcomp_ = false;
+
+    void compress(const SPOptions<scalar_t>& opts, int etree_level);
+    void decompress(DistM_t& F11, DistM_t& F12, DistM_t& F21) const;
     // y -= A x, A (m x n, the default blocks on grid()) as this rank's
     // block cA, x (n x k) and y (m x k) on grid() at the default blocks
-    void mult_sub_bitcomp(const BitcompPanel<scalar_t>& cA, int m, int n,
+    void mult_sub_bitcomp(const LossyMatrix<scalar_t>& cA, int m, int n,
                           const DistM_t& x, DistM_t& y) const;
-
-#if defined(STRUMPACK_USE_ZFP)
-    LossyMatrix<scalar_t> F11c_, F12c_, F21c_;
-    bool compressed_ = false;
-
-    void compress(const SPOptions<scalar_t>& opts);
-    void decompress(DistM_t& F11, DistM_t& F12, DistM_t& F21) const;
-#endif
 
     ReturnCode matrix_inertia(const DistM_t& F,
                               integer_t& neg,

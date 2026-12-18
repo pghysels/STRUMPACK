@@ -1424,8 +1424,8 @@ namespace strumpack {
     (void)level_flops;
     STRUMPACK_FULL_RANK_FLOPS(level_flops);
     // --h2_compress_factors: as compress_level, for this front's own copy
-    if (const double ctol = FrontDense<scalar_t,integer_t>::bitcomp_tol
-        (opts, etree_level); ctol > 0 && dsep && dupd) {
+    if (const double ctol = bitcomp_tolerance(opts, etree_level);
+        ctol > 0 && dsep && dupd) {
       compress_panels(ctol);
       std::unique_ptr<scalar_t[]> f11(new scalar_t[dsep*dsep]);
       std::copy(F11_.data(), F11_.data() + dsep*dsep, f11.get());
@@ -1512,8 +1512,7 @@ namespace strumpack {
     // compression's staging); never the raw one
     std::size_t keep_est = 0;
 #if defined(STRUMPACK_USE_BITCOMP)
-    const bool compress = FrontDense<scalar_t,integer_t>::bitcomp_tol
-      (opts, etree_level) > 0;
+    const bool compress = bitcomp_tolerance(opts, etree_level) > 0;
     if (compress) {
       for (auto& L : ldata) {
         for (auto F : L.f) {
@@ -1674,8 +1673,7 @@ namespace strumpack {
         // where only F11 and the compressed bytes leave it
         // (compress_level_device); the level comes to the host whole only
         // when that cannot run
-        const double ctol = FrontDense<scalar_t,integer_t>::bitcomp_tol
-          (opts, etree_level + l);
+        const double ctol = bitcomp_tolerance(opts, etree_level + l);
         bool on_device = false;
 #if defined(STRUMPACK_USE_CUDA) && defined(STRUMPACK_USE_BITCOMP)
         on_device = ctol > 0;

@@ -89,6 +89,15 @@ namespace strumpack {
     return "UNKNOWN";
   }
 
+  std::string get_name(LossyCodec codec) {
+    switch (codec) {
+    case LossyCodec::ZFP: return "ZFP";
+    case LossyCodec::SZ3: return "SZ3";
+    case LossyCodec::BITCOMP: return "Bitcomp";
+    }
+    return "UNKNOWN";
+  }
+
   MatchingJob get_matching(int job) {
     if (job < 0 || job > 6)
       std::cerr << "ERROR: Matching job not recognized!!" << std::endl;
@@ -196,6 +205,8 @@ namespace strumpack {
        {"sp_enable_selective_inversion",  no_argument, 0, 60},
        {"sp_disable_selective_inversion", no_argument, 0, 61},
        {"sp_selective_inversion_max_cond", required_argument, 0, 62},
+       // (not 63: that is '?', what getopt returns for another parser's option)
+       {"sp_lossy_codec",               required_argument, 0, 64},
        {"sp_verbose",                   no_argument, 0, 'v'},
        {"sp_quiet",                     no_argument, 0, 'q'},
        {"help",                         no_argument, 0, 'h'},
@@ -469,6 +480,15 @@ namespace strumpack {
         iss >> c;
         set_selective_inversion_max_cond(c);
       } break;
+      case 64: {
+        std::string s; std::istringstream iss(optarg); iss >> s;
+        for (auto& c : s) c = std::toupper(c);
+        if (s == "ZFP") set_lossy_codec(LossyCodec::ZFP);
+        else if (s == "SZ3") set_lossy_codec(LossyCodec::SZ3);
+        else if (s == "BITCOMP") set_lossy_codec(LossyCodec::BITCOMP);
+        else std::cerr << "# WARNING: lossy codec not recognized,"
+               " use 'zfp', 'sz3' or 'bitcomp'" << std::endl;
+      } break;
       case 'h': { describe_options(); } break;
       case 'v': set_verbose(true); break;
       case 'q': set_verbose(false); break;
@@ -650,6 +670,9 @@ namespace strumpack {
               << lossy_accuracy() << ")" << std::endl
               << "#          lossy compression accuracy" << std::endl
               << "#          (for precision mode, set < 0)" << std::endl;
+    std::cout << "#   --sp_lossy_codec [zfp|sz3|bitcomp] (default "
+              << get_name(lossy_codec()) << ")" << std::endl
+              << "#          codec for lossy compression" << std::endl;
     std::cout << "#   --sp_hss_min_sep_size (default "
               << hss_min_sep_size() << ")" << std::endl
               << "#          minimum separator size for hss compression"

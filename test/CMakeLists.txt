@@ -738,6 +738,12 @@ if(STRUMPACK_USE_ZFP)
   set_property(TEST ${test_name} PROPERTY ENVIRONMENT "OMP_NUM_THREADS=8")
 endif()
 
+if(STRUMPACK_USE_BITCOMP)
+  set(test_name "SPARSE_seq_lossy_bitcomp")
+  strumpack_add_test(${test_name} ${CMAKE_CURRENT_BINARY_DIR}/test_sparse_seq ${PROJECT_SOURCE_DIR}/examples/sparse/data/pde900.mtx --sp_compression LOSSY --sp_lossy_codec BITCOMP --sp_maxit 10)
+  set_property(TEST ${test_name} PROPERTY ENVIRONMENT "OMP_NUM_THREADS=8")
+endif()
+
 
 if(STRUMPACK_USE_MPI)
   set(test_name "SPARSE_HSS_mpi_1")

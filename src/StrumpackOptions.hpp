@@ -111,6 +111,51 @@ namespace strumpack {
   };
 
   /**
+   * Codecs for the fronts stored compressed (CompressionType::LOSSY,
+   * LOSSLESS and the small fronts of ZFP_BLR_HODLR), each available
+   * when STRUMPACK was configured with it. In a build with SZ3, SZ3
+   * takes the place of ZFP.
+   */
+  enum class LossyCodec {
+    ZFP,       /*!< ZFP, lossy or lossless                */
+    SZ3,       /*!< SZ3                                   */
+    BITCOMP    /*!< nvCOMP's Bitcomp, lossy only          */
+  };
+
+  /**
+   * Whether STRUMPACK was configured with this codec.
+   */
+  inline bool lossy_codec_available(LossyCodec codec) {
+    switch (codec) {
+#if defined(STRUMPACK_USE_SZ3)
+    case LossyCodec::SZ3: return true;
+#elif defined(STRUMPACK_USE_ZFP)
+    case LossyCodec::ZFP: return true;
+#endif
+#if defined(STRUMPACK_USE_BITCOMP)
+    case LossyCodec::BITCOMP: return true;
+#endif
+    default: return false;
+    }
+  }
+
+  /**
+   * The codec used unless another one is selected: SZ3, else ZFP, else
+   * Bitcomp, the first one STRUMPACK was configured with (ZFP when
+   * there is none).
+   */
+  inline LossyCodec default_lossy_codec() {
+    for (auto c : {LossyCodec::SZ3, LossyCodec::ZFP, LossyCodec::BITCOMP})
+      if (lossy_codec_available(c)) return c;
+    return LossyCodec::ZFP;
+  }
+
+  /**
+   * Return a name/string for the LossyCodec.
+   */
+  std::string get_name(LossyCodec codec);
+
+  /**
    * Return a name/string for the CompressionType.
    */
   std::string get_name(CompressionType comp);
@@ -910,6 +955,27 @@ namespace strumpack {
     void set_lossy_accuracy(double a) { lossy_accuracy_ = a; }
 
     /**
+     * Select the codec for lossy compression, for
+     * CompressionType::LOSSY and the small fronts of ZFP_BLR_HODLR.
+     * With LossyCodec::BITCOMP the accuracy is relative to the largest
+     * entry of each compressed block (in precision mode: 2 to the
+     * power -precision). Bitcomp is lossy only: lossless compression
+     * keeps using ZFP or SZ3. A codec STRUMPACK was not configured with
+     * is refused with a warning. The compression of the dense fronts
+     * below H2 and HODLR fronts always uses Bitcomp, see
+     * BPACKOptions::set_H2_compress_factors.
+     *
+     * \see set_lossy_accuracy, set_lossy_precision
+     */
+    void set_lossy_codec(LossyCodec codec) {
+      if (lossy_codec_available(codec)) lossy_codec_ = codec;
+      else
+        std::cerr << "# WARNING: STRUMPACK was not configured with "
+                  << get_name(codec) << ", the lossy codec is not changed"
+                  << std::endl;
+    }
+
+    /**
      * Print statistics, about ranks, memory etc, for the root front
      * only.
      */
@@ -1422,6 +1488,21 @@ namespace strumpack {
     }
 
     /**
+     * Returns the codec for lossy (or lossless) compression.
+     *
+     * \see set_lossy_codec
+     */
+    LossyCodec lossy_codec() const {
+      // Bitcomp is lossy only
+      if (lossy_codec_ == LossyCodec::BITCOMP &&
+          (lossy_accuracy() == 0. ||
+           (lossy_accuracy() < 0. && lossy_precision() <= 0)))
+        return lossy_codec_available(LossyCodec::SZ3) ?
+          LossyCodec::SZ3 : LossyCodec::ZFP;
+      return lossy_codec_;
+    }
+
+    /**
      * Info about the stats of the root front will be printed to
      * std::cout
      */
@@ -1600,6 +1681,7 @@ namespace strumpack {
     int lossy_min_sep_size_ = 8;
     int lossy_precision_ = 16;
     double lossy_accuracy_ = 1e-3;
+    LossyCodec lossy_codec_ = default_lossy_codec();
 
     // ordering::NDOptions nd_opts_;
 

@@ -58,9 +58,7 @@
 #if defined(STRUMPACK_USE_CUDA)
 #include "FrontGPUSPD.hpp"
 #endif
-#if defined(STRUMPACK_USE_ZFP)
 #include "FrontLossy.hpp"
-#endif
 
 namespace strumpack {
 
@@ -172,23 +170,21 @@ namespace strumpack {
           (new FrontBLR<scalar_t,integer_t>(s, sbegin, send, upd));
         if (root) fc.BLR++;
       }
-#if defined(STRUMPACK_USE_ZFP)
-      if (!front && (force_compress || is_lossy(dsep, dupd, opts, 2))) {
+      if (!front && lossy_codec_available(opts.lossy_codec()) &&
+          (force_compress || is_lossy(dsep, dupd, opts, 2))) {
         front = std::make_unique<FrontLossy<scalar_t,integer_t>>
           (s, sbegin, send, upd);
         if (root) fc.lossy++;
       }
-#endif
     } break;
     case CompressionType::LOSSLESS:
     case CompressionType::LOSSY: {
-#if defined(STRUMPACK_USE_ZFP)
-      if (force_compress || is_lossy(dsep, dupd, opts)) {
+      if (lossy_codec_available(opts.lossy_codec()) &&
+          (force_compress || is_lossy(dsep, dupd, opts))) {
         front = std::make_unique<FrontLossy<scalar_t,integer_t>>
           (s, sbegin, send, upd);
         if (root) fc.lossy++;
       }
-#endif
     } break;
     };
     if (front) return front;
@@ -221,9 +217,18 @@ namespace strumpack {
       if (root && front) fc.dense++;
     }
     if (front) return front;
-    // fallback in case support for cublas/zfp/hodlr is missing
-    front = std::make_unique<FrontDense<scalar_t,integer_t>>
-      (s, sbegin, send, upd);
+    // the dense fronts below HODLR and H2 ones, with their factors
+    // stored compressed by Bitcomp (--h2_compress_factors); on the GPU
+    // FrontGPU compresses them itself
+    if ((opts.compression() == CompressionType::HODLR ||
+         opts.compression() == CompressionType::H2) &&
+        bitcomp_tolerance(opts, level) > 0)
+      front = std::make_unique<FrontLossy<scalar_t,integer_t>>
+        (s, sbegin, send, upd);
+    else
+      // fallback in case support for cublas/zfp/hodlr is missing
+      front = std::make_unique<FrontDense<scalar_t,integer_t>>
+        (s, sbegin, send, upd);
     if (root) fc.dense++;
     return front;
   }

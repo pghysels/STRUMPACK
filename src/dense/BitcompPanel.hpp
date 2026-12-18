@@ -35,16 +35,17 @@ namespace strumpack {
 
   /**
    * A dense block kept lossy-compressed with nvCOMP's Bitcomp (its host
-   * codec), for the off-diagonal factors of the dense fronts under H2
-   * compression (--h2_compress_factors 1 or 2, a build with
-   * STRUMPACK_USE_BITCOMP).
+   * codec, a build with STRUMPACK_USE_BITCOMP): the Bitcomp codec of
+   * LossyMatrix (sparse/fronts/FrontLossy.hpp), for the off-diagonal
+   * factors of the fronts stored compressed, and the host copy of what
+   * FrontGPU compresses on the device.
    *
    * The block is cut into chunks of whole columns, about 128 KB each
    * (the device decompresses a batch in parallel across its chunks),
    * every one quantized so that no entry moves by more than tol times the
-   * block's largest entry.  The only use is the triangular solve's
-   * y -= A x, which decompresses a run of chunks at a time (up to 512 KB)
-   * into a small scratch and multiplies it there, so the block is never
+   * block's largest entry.  Its main use is the triangular solve's
+   * y -= A x (mult_sub), which decompresses a run of chunks at a time (up to 512 KB)
+   * into a small scratch and multiplies it there, so the block is not
    * decompressed whole and each chunk is read from memory compressed (the
    * dense factors compress 13-24x at tol 2e-4, Poisson 200^3).
    */
@@ -83,6 +84,9 @@ namespace strumpack {
      */
     void mult_sub(const DenseMatrix<scalar_t>& x,
                   DenseMatrix<scalar_t>& y) const;
+
+    /** The whole block into A, rows() x cols(). */
+    void decompress(DenseMatrix<scalar_t>& A) const;
 
     /** Whether the build has Bitcomp. */
     static bool available();

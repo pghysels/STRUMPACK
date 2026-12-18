@@ -105,15 +105,12 @@ namespace strumpack {
       // compressed bytes, as entries
       const long long dsep = this->dim_sep(), s = sizeof(scalar_t);
       return (Comm().is_root() ? dsep * dsep : 0) +
-        (cF12_.memory() + cF21_.memory() + s - 1) / s;
+        (F12c_.compressed_size() + F21c_.compressed_size() + s - 1) / s;
     }
-#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
     if (compressed_)
       return (F11c_.compressed_size() + F12c_.compressed_size() +
               F21c_.compressed_size()) / sizeof(scalar_t);
-    else
-#endif
-      return FMPI_t::node_factor_nonzeros();
+    return FMPI_t::node_factor_nonzeros();
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -155,14 +152,15 @@ namespace strumpack {
        * compressed one) while the invariant was in fact intact, and it only
        * appeared past 64 ranks because the finer partition turns these
        * children from FrontDenseMPI, which does contain "Dense", into
-       * sequential FrontGPU, which does not.
+       * sequential FrontGPU, which does not.  FrontLossy is not one of
+       * them either: it compresses its factors, its contribution block
+       * is dense.
        */
       auto compressed_child = [](const std::string& t) {
         return t.find("H2") != std::string::npos ||
                t.find("HODLR") != std::string::npos ||
                t.find("HSS") != std::string::npos ||
-               t.find("BLR") != std::string::npos ||
-               t.find("Lossy") != std::string::npos;
+               t.find("BLR") != std::string::npos;
       };
       static std::atomic<int> said{0};
       if (compressed_child(ch->type()) &&
@@ -217,13 +215,10 @@ namespace strumpack {
   // and the solve time is dominated by the decompression.
   template<typename scalar_t> static bool
   compressed_storage(const SPOptions<scalar_t>& opts) {
-#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
-    return opts.compression() == CompressionType::LOSSY ||
-      opts.compression() == CompressionType::LOSSLESS ||
-      opts.compression() == CompressionType::ZFP_BLR_HODLR;
-#else
-    return false;
-#endif
+    return lossy_codec_available(opts.lossy_codec()) &&
+      (opts.compression() == CompressionType::LOSSY ||
+       opts.compression() == CompressionType::LOSSLESS ||
+       opts.compression() == CompressionType::ZFP_BLR_HODLR);
   }
 
 #if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
@@ -480,34 +475,54 @@ namespace strumpack {
     if (this->schur_root_) return err_code;
     auto ef = partial_factorization(opts);
     if (ef != ReturnCode::SUCCESS) err_code = ef;
-#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
-    compress(opts);
-#endif
-    compress_bitcomp(opts, etree_level);
+    compress(opts, etree_level);
     return err_code;
   }
 
   template<typename scalar_t,typename integer_t> void
-  FrontDenseMPI<scalar_t,integer_t>::compress_bitcomp
+  FrontDenseMPI<scalar_t,integer_t>::compress
   (const SPOptions<scalar_t>& opts, int etree_level) {
+    const double btol = bitcomp_tolerance(opts, etree_level);
+    if (btol > 0) {
 #if defined(STRUMPACK_USE_SLATE_SCALAPACK)
-    (void)opts; (void)etree_level;  // (the solve's products are SLATE's)
-#else
-    const double tol = FrontDense<scalar_t,integer_t>::bitcomp_tol
-      (opts, etree_level);
-    if (tol <= 0 || !this->dim_sep() || !this->dim_upd() ||
-        !grid()->active())
-      return;
-    // each rank's blocks, each within tol of its own largest entry (no
-    // looser than of the whole panel's)
-    if (F12_.lrows() && F12_.lcols())
-      cF12_ = BitcompPanel<scalar_t>(F12_.dense_wrapper(), tol);
-    if (F21_.lrows() && F21_.lcols())
-      cF21_ = BitcompPanel<scalar_t>(F21_.dense_wrapper(), tol);
+      return;  // (the solve's products are SLATE's)
+#endif
+      if (!this->dim_sep() || !this->dim_upd() || !grid()->active())
+        return;
+      // each rank's blocks, each within btol of its own largest entry (no
+      // looser than of the whole panel's)
+      F12c_ = LossyMatrix<scalar_t>
+        (F12_.dense_wrapper(), 0, btol, LossyCodec::BITCOMP);
+      F21c_ = LossyMatrix<scalar_t>
+        (F21_.dense_wrapper(), 0, btol, LossyCodec::BITCOMP);
+      bitcomp_ = true;
+    } else if (compressed_storage(opts)) {
+      auto prec = opts.lossy_precision();
+      auto acc = opts.lossy_accuracy();
+      auto codec = opts.lossy_codec();
+      F11c_ = LossyMatrix<scalar_t>(F11_.dense_wrapper(), prec, acc, codec);
+      F12c_ = LossyMatrix<scalar_t>(F12_.dense_wrapper(), prec, acc, codec);
+      F21c_ = LossyMatrix<scalar_t>(F21_.dense_wrapper(), prec, acc, codec);
+      F11_.clear();
+      compressed_ = true;
+    } else return;
     F12_.clear();
     F21_.clear();
-    bitcomp_ = true;
-#endif
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  FrontDenseMPI<scalar_t,integer_t>::decompress
+  (DistM_t& F11, DistM_t& F12, DistM_t& F21) const {
+    if (this->dim_sep()) {
+      auto wF11 = F11.dense_wrapper();
+      F11c_.decompress(wF11);
+      if (this->dim_upd()) {
+        auto wF12 = F12.dense_wrapper();
+        F12c_.decompress(wF12);
+        auto wF21 = F21.dense_wrapper();
+        F21c_.decompress(wF21);
+      }
+    }
   }
 
   namespace {
@@ -526,7 +541,7 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> void
   FrontDenseMPI<scalar_t,integer_t>::mult_sub_bitcomp
-  (const BitcompPanel<scalar_t>& cA, int m, int n,
+  (const LossyMatrix<scalar_t>& cA, int m, int n,
    const DistM_t& x, DistM_t& y) const {
     if (!x.fixed() || !y.fixed())
       throw std::logic_error
@@ -550,7 +565,7 @@ namespace strumpack {
       lc = scalapack::numroc(n, NB, pc, 0, npc);
     DenseM_t s(lr, k);
     s.zero();
-    if (lr && lc && cA.active()) {
+    if (lr && lc) {
       DenseM_t xJ(lc, k);
       for (int c=0; c<k; c++)
         for (int j=0; j<lc; j++)
@@ -565,39 +580,6 @@ namespace strumpack {
         y(r, c) += s(r, gc);
     }
   }
-
-#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
-  template<typename scalar_t,typename integer_t> void
-  FrontDenseMPI<scalar_t,integer_t>::compress
-  (const SPOptions<scalar_t>& opts) {
-    if (compressed_storage(opts)) {
-      auto prec = opts.lossy_precision();
-      auto acc = opts.lossy_accuracy();
-      F11c_ = LossyMatrix<scalar_t>(F11_.dense_wrapper(), prec, acc);
-      F12c_ = LossyMatrix<scalar_t>(F12_.dense_wrapper(), prec, acc);
-      F21c_ = LossyMatrix<scalar_t>(F21_.dense_wrapper(), prec, acc);
-      F11_.clear();
-      F12_.clear();
-      F21_.clear();
-      compressed_ = true;
-    }
-  }
-
-  template<typename scalar_t,typename integer_t> void
-  FrontDenseMPI<scalar_t,integer_t>::decompress
-  (DistM_t& F11, DistM_t& F12, DistM_t& F21) const {
-    if (this->dim_sep()) {
-      auto wF11 = F11.dense_wrapper();
-      F11c_.decompress(wF11);
-      if (this->dim_upd()) {
-        auto wF12 = F12.dense_wrapper();
-        F12c_.decompress(wF12);
-        auto wF21 = F21.dense_wrapper();
-        F21c_.decompress(wF21);
-      }
-    }
-  }
-#endif
 
   // PDTRSM for the narrow right-hand sides of the solve phase: same
   // result, fewer and cheaper messages (see dense/DistTrsmNarrow.hpp)
@@ -668,7 +650,7 @@ namespace strumpack {
         trsm(Side::L, UpLo::L, Trans::N, Diag::U, scalar_t(1.), F11, b);
       if (this->dim_upd()) {
         if (bitcomp_)
-          mult_sub_bitcomp(cF21_, this->dim_upd(), this->dim_sep(), b, bupd);
+          mult_sub_bitcomp(F21c_, this->dim_upd(), this->dim_sep(), b, bupd);
         else if (b.cols() == 1 && !inverted_L_)
           gemv(Trans::N, scalar_t(-1.), F21, b, scalar_t(1.), bupd);
         else
@@ -694,7 +676,6 @@ namespace strumpack {
     bupd = DistM_t(grid(), this->dim_upd(), b.cols());
     bupd.zero();
     this->extend_add_b(b, bupd, CBl, CBr, seqCBl, seqCBr);
-#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
     if (compressed_) {
       const auto dupd = this->dim_upd();
       const auto dsep = this->dim_sep();
@@ -702,10 +683,8 @@ namespace strumpack {
         F21(grid(), dupd, dsep);
       decompress(F11, F12, F21);
       fwd_solve_phase2(F11, F12, F21, b, bupd);
-    } else
-#endif
-      if (!this->schur_root_)
-        fwd_solve_phase2(F11_, F12_, F21_, b, bupd);
+    } else if (!this->schur_root_)
+      fwd_solve_phase2(F11_, F12_, F21_, b, bupd);
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -735,7 +714,7 @@ namespace strumpack {
       TIMER_TIME(TaskType::SOLVE_UPPER, 0, t_s);
       if (this->dim_upd()) {
         if (bitcomp_)
-          mult_sub_bitcomp(cF12_, this->dim_sep(), this->dim_upd(), yupd, y);
+          mult_sub_bitcomp(F12c_, this->dim_sep(), this->dim_upd(), yupd, y);
         else if (y.cols() == 1 && !inverted_U_)
           gemv(Trans::N, scalar_t(-1.), F12, yupd, scalar_t(1.), y);
         else
@@ -757,7 +736,6 @@ namespace strumpack {
   (DenseM_t& yloc, DistM_t* ydist, DistM_t& yupd, DenseM_t&,
    int etree_level) const {
     DistM_t& y = ydist[this->sep_];
-#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
     if (compressed_) {
       const auto dupd = this->dim_upd();
       const auto dsep = this->dim_sep();
@@ -765,10 +743,8 @@ namespace strumpack {
         F21(grid(), dupd, dsep);
       decompress(F11, F12, F21);
       bwd_solve_phase1(F11, F12, F21, y, yupd);
-    } else
-#endif
-      if (!this->schur_root_)
-        bwd_solve_phase1(F11_, F12_, F21_, y, yupd);
+    } else if (!this->schur_root_)
+      bwd_solve_phase1(F11_, F12_, F21_, y, yupd);
     DistM_t CBl, CBr;
     DenseM_t seqCBl, seqCBr;
     this->extract_b(y, yupd, CBl, CBr, seqCBl, seqCBr);
@@ -855,9 +831,10 @@ namespace strumpack {
     F12_ = DistM_t();
     F21_ = DistM_t();
     F22_ = DistM_t();
-    cF12_ = BitcompPanel<scalar_t>();
-    cF21_ = BitcompPanel<scalar_t>();
-    bitcomp_ = false;
+    F11c_ = LossyMatrix<scalar_t>();
+    F12c_ = LossyMatrix<scalar_t>();
+    F21c_ = LossyMatrix<scalar_t>();
+    compressed_ = bitcomp_ = false;
     piv = std::vector<int>();
   }
 
@@ -887,14 +864,12 @@ namespace strumpack {
   (integer_t& neg, integer_t& zero, integer_t& pos) const {
     if (!this->dim_sep() || !grid()->active())
       return ReturnCode::SUCCESS;
-#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
     if (compressed_) {
       DistM_t F11(grid(), this->dim_sep(), this->dim_sep());
       auto f = F11.dense_wrapper();
       F11c_.decompress(f);
       return matrix_inertia(F11, neg, zero, pos);
     }
-#endif
     return matrix_inertia(F11_, neg, zero, pos);
   }
 
@@ -904,7 +879,6 @@ namespace strumpack {
     const auto dsep = this->dim_sep();
     if (!dsep || !grid()->active())
       return ReturnCode::SUCCESS;
-#if defined(STRUMPACK_USE_ZFP) || defined(STRUMPACK_USE_SZ3)
     if (compressed_) {
       if (dsep) {
         DistM_t F11(grid(), dsep, dsep);
@@ -925,7 +899,6 @@ namespace strumpack {
       }
       return ReturnCode::SUCCESS;
     }
-#endif
     ns += F11_.subnormals() + F12_.subnormals() + F21_.subnormals();
     nz += F11_.zeros() + F12_.zeros() + F21_.zeros();
     return ReturnCode::SUCCESS;
