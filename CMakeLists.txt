@@ -547,9 +547,14 @@ if(TPL_ENABLE_BPACK)
   list(APPEND CMAKE_PREFIX_PATH ${TPL_BUTTERFLYPACK_PREFIX}
     $ENV{ButterflyPACK_DIR} $ENV{ButterflyPACK_ROOT}
     $ENV{BUTTERFLYPACK_DIR} $ENV{BUTTERFLYPACK_ROOT})
-  find_package(ButterflyPACK)
+  find_package(ButterflyPACK 5.1.0)
   if(ButterflyPACK_FOUND)
+    message(STATUS "Found ButterflyPACK ${ButterflyPACK_VERSION}")
     option(STRUMPACK_USE_BPACK "" ON)
+  else()
+    message(STATUS "ButterflyPACK >= 5.1.0 not found, "
+      "configuring without ButterflyPACK support "
+      "(set TPL_BUTTERFLYPACK_PREFIX to the ButterflyPACK install)")
   endif()
 endif()
 
