@@ -150,7 +150,7 @@ namespace strumpack {
 
       const ProcessorGrid2D* grid() const { return grid_; }
 
-      bool active() const { return grid_->active(); }
+      bool active() const { return grid_ && grid_->active(); }
 
       void fill(scalar_t v);
       void fill_col(scalar_t v, std::size_t k, std::size_t CP);
