@@ -70,14 +70,15 @@ module strumpack
   enumerator :: STRUMPACK_HSS = 1
   enumerator :: STRUMPACK_BLR = 2
   enumerator :: STRUMPACK_HODLR = 3
-  enumerator :: STRUMPACK_BLR_HODLR = 4
-  enumerator :: STRUMPACK_ZFP_BLR_HODLR = 5
-  enumerator :: STRUMPACK_LOSSLESS = 6
-  enumerator :: STRUMPACK_LOSSY = 7
+  enumerator :: STRUMPACK_H2 = 4
+  enumerator :: STRUMPACK_BLR_HODLR = 5
+  enumerator :: STRUMPACK_ZFP_BLR_HODLR = 6
+  enumerator :: STRUMPACK_LOSSLESS = 7
+  enumerator :: STRUMPACK_LOSSY = 8
  end enum
  integer, parameter, public :: STRUMPACK_COMPRESSION_TYPE = kind(STRUMPACK_NONE)
  public :: STRUMPACK_NONE, STRUMPACK_HSS, STRUMPACK_BLR, STRUMPACK_HODLR, STRUMPACK_BLR_HODLR, STRUMPACK_ZFP_BLR_HODLR, &
-    STRUMPACK_LOSSLESS, STRUMPACK_LOSSY
+    STRUMPACK_LOSSLESS, STRUMPACK_LOSSY, STRUMPACK_H2
  ! typedef enum STRUMPACK_MATCHING_JOB
  enum, bind(c)
   enumerator :: STRUMPACK_MATCHING_NONE = 0

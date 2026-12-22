@@ -30,8 +30,9 @@
 #define FRONTAL_MATRIX_HODLR_MPI_HPP
 
 #include "FrontMPI.hpp"
-#include "HODLR/HODLRMatrix.hpp"
-#include "HODLR/ButterflyMatrix.hpp"
+#include "FrontHODLR.hpp"
+#include "BPACK/BPACKMatrix.hpp"
+#include "BPACK/ButterflyMatrix.hpp"
 
 // #define STRUMPACK_PERMUTE_CB
 
@@ -108,16 +109,73 @@ namespace strumpack {
     integer_t front_rank(int task_depth=0) const override;
     std::string type() const override { return "FrontHODLRMPI"; }
 
+    // F11's points and F22's (FrontH2OnlyMPI: the whole front's), under
+    // H2; every rank of the front builds with all of them
+    void coordinate_indices(const Opts_t& opts,
+                            std::vector<integer_t>& idx) const override {
+      if (opts.compression() == CompressionType::H2)
+        this->append_front_indices(idx);
+      FMPI_t::coordinate_indices(opts, idx);
+    }
+
     void extract_CB_sub_matrix_2d(const VecVec_t& I, const VecVec_t& J,
                                   std::vector<DistM_t>& B) const override;
 
-    void partition(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+    // F22 an H2 (--sp_compression h2 with element extraction; set by the
+    // factory, so on every rank storing this front, where a parent asks
+    // CB_parts): the parts of a parent's blocks are then served whole onto
+    // one rank each (extract_CB_parts) instead of over this front's grid
+    void set_H2_F22(bool h2) { H2_F22_ = h2; }
+    bool CB_parts() const override { return H2_F22_ && dim_upd() > 0; }
+    void extract_CB_parts(const VecVec_t& I, const VecVec_t& J,
+                          const std::vector<int>& lands,
+                          std::vector<DenseM_t>& B) const override;
+
+    // This front's part of a parent's sketch W[k] A(I[k], J[k]) (or with
+    // transposed W[k] A(J[k], I[k])^T), whole on one of its ranks.
+    using CBSketch = strumpack::CBSketch<scalar_t>;
+    // As a child of a front whose H2 asks for sketches, the sketches of
+    // its contribution block computed where it is (sketches holds this
+    // rank's), never forming the blocks.  Collective over this front's
+    // ranks.  False: not served so (the parent sketches the tiles of
+    // get_submatrix_2d).
+    virtual bool CB_sketches(const VecVec_t& I, const VecVec_t& J,
+                             const std::vector<bpack::SketchOmega>& W,
+                             bool transposed,
+                             std::vector<CBSketch>& sketches) const {
+      return false;
+    }
+
+    void partition(const Opts_t& opts, const SpMat_t& A, SepEntries<integer_t> sorder,
                    bool is_root=true, int task_depth=0) override;
 
-  private:
-    HODLR::HODLRMatrix<scalar_t> F11_;
-    HODLR::ButterflyMatrix<scalar_t> F12_, F21_;
-    std::unique_ptr<HODLR::HODLRMatrix<scalar_t>> F22_;
+  protected:
+    bpack::BPACKMatrix<scalar_t> F11_;
+    bpack::ButterflyMatrix<scalar_t> F12_, F21_;
+    std::unique_ptr<bpack::BPACKMatrix<scalar_t>> F22_;
+    bool F22_gpu_ = false;  // F22 built by the GPU HODLR
+    bool H2_F22_ = false;   // F22 an H2 (set_H2_F22)
+    // seconds spent by compress_extraction in the compression of F11,
+    // its factorization, F12, F21, the Schur update and F22
+    // 0-5: F11 compress/factor, F12, F21, Schur, F22; 6-7: the parts of
+    // the F22 entry callback (sparse + children's blocks; the Schur's
+    // entries), so F22 minus them is the H2's own compression work
+    double step_time_[8] = {0., 0., 0., 0., 0., 0., 0., 0.};
+    // the Schur butterfly's own timers, captured before it goes out of
+    // scope: construction, then the serving breakdown its
+    // extract_add_elements accumulates inside BF_ExtractElement
+    // (traverse = intersections mapped to blocks and sorted, BF = the
+    // butterfly entry evaluation, comm = the all-to-all)
+    double schur_bf_[16] = {0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.};
+    // Flop_C_Extract is reset per call inside ButterflyPACK, so the
+    // Schur's serving flops are accumulated here, call by call
+    double schur_xflops_ = 0.;
+    // F11's inverse inside sample_Schur: ButterflyPACK sets Time_C_Mult
+    // per call rather than accumulating, so it is summed here, to tell
+    // S's own randomized algebra from the inverse it samples through
+    double f11_inv_time_ = 0.;
+    double f11_inv_calls_ = 0.;
+
     structured::ClusterTree sep_tree_;
 #if defined(STRUMPACK_PERMUTE_CB)
     std::vector<integer_t> CB_perm_, CB_iperm_;
@@ -131,7 +189,32 @@ namespace strumpack {
     void compress_flops_F22();
     void compress_flops_Schur(long long int invf11_mult_flops);
 
-    DistM_t get_dense_CB() const;
+    // Every path that hands this front's contribution block to the parent
+    // goes through these three -- the extend-adds and get_dense_CB, the CB
+    // samples, the CB extractions -- so a front that stores the block
+    // differently (FrontH2OnlyMPI holds it inside one partially factored
+    // H2) overrides them instead of every caller.
+    virtual void CB_mult(Trans op, const DistM_t& R, DistM_t& S) const;
+    virtual void CB_extract(const VecVec_t& I, const VecVec_t& J,
+                            std::vector<DistM_t>& B) const;
+
+    virtual DistM_t get_dense_CB() const;
+
+    // The sketched blocks of an H2 over this front's entries (BPACKMatrix's
+    // delem_sketch_t; I and J global indices): Y[k] = W[k] A(I[k], J[k]),
+    // or with transposed W[k] A(J[k], I[k])^T, on rank owner[k].  The
+    // blocks' pieces are those extract_2d gathers, each sketched where it
+    // lies; only the sketched columns travel, to the owner, which adds
+    // them up.
+    void extract_sketch_2d(const SpMat_t& A, const VecVec_t& I,
+                           const VecVec_t& J,
+                           const std::vector<bpack::SketchOmega>& W,
+                           std::vector<DistMW_t>& Y,
+                           const std::vector<int>& owner,
+                           bool transposed) const;
+    // (the sketches' part of extract2d_profile, summed and maxed over
+    // comm, for the root's stats; empty except on comm's root)
+    static std::string sketch_profile(const MPIComm& comm);
 
     using F_t::lchild_;
     using F_t::rchild_;

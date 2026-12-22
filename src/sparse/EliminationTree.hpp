@@ -98,7 +98,7 @@ namespace strumpack {
     setup_tree(const SPOptions<scalar_t>& opts, const SpMat_t& A,
                SeparatorTree<integer_t>& sep_tree,
                std::vector<std::vector<integer_t>>& upd,
-               integer_t sep, int level);
+               integer_t sep, int level, const std::vector<char>& force);
 
     void
     symbolic_factorization(const SpMat_t& A,

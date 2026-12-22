@@ -29,6 +29,7 @@
 #include <stack>
 #include <cassert>
 #include <tuple>
+#include <stdexcept>
 
 #include "EliminationTreeMPIDist.hpp"
 #include "Redistribute.hpp"
@@ -57,9 +58,11 @@ namespace strumpack {
       dtree_work(nd_.tree().separators());
 
     float dsep_work, dleaf_work;
+    char dleaf_comp = 0, dsep_comp = 0;
     MPIComm::control_start("symbolic_factorization");
     prop_map_ = opts.proportional_mapping();
-    symb_fact(lupd, ltree_work, dist_upd, dsep_work, dleaf_upd, dleaf_work);
+    symb_fact(opts, lupd, ltree_work, dist_upd, dsep_work, dleaf_upd,
+              dleaf_work, dleaf_comp, dsep_comp);
     MPIComm::control_stop("symbolic_factorization");
 
     {
@@ -78,11 +81,60 @@ namespace strumpack {
       }
     }
 
+    /*
+     * THE INVARIANT, on the distributed tree: a compressed front's parent is
+     * compressed too.  See EliminationTree.cpp's compressed_closure for why
+     * it does not hold by itself -- in short, a separator tree carries nodes
+     * that eliminate (almost) nothing, those can never pass a size gate, and
+     * a dense parent forces its compressed child to expand its whole Schur
+     * complement densely (get_dense_CB), which is dim_upd^2 on the child's
+     * own grid.
+     *
+     * Each rank owns one distributed leaf and one distributed separator, so
+     * their two gate bits ride the same all-gather shape that dtree_work
+     * already uses, and nd_.tree() is replicated -- so the upward closure is
+     * then pure local arithmetic, no further communication.  A leaf's bit is
+     * the OR over its whole local subtree (symb_fact), which is what makes a
+     * compressed front deep inside a subtree still force every distributed
+     * ancestor.
+     */
+    std::vector<char> dtree_comp(nd_.tree().separators(), 0);
+    // (opts is the same on every rank, so all ranks skip the all-gather
+    // below together)
+    if (needs_compressed_closure(opts)) {
+      auto ndseps = nd_.tree().separators();
+      std::vector<int> cbuf(2*P_, 0);
+      for (integer_t dsep=0; dsep<ndseps; dsep++)
+        if (rank_ == nd_.proc_dist_sep[dsep]) {
+          cbuf[2*rank_] = dleaf_comp;
+          cbuf[2*rank_+1] = dsep_comp;
+        }
+      comm_.all_gather(cbuf.data(), 2);
+      for (integer_t dsep=0; dsep<ndseps; dsep++) {
+        auto i = 2 * nd_.proc_dist_sep[dsep];
+        dtree_comp[dsep] =
+          (nd_.tree().is_leaf(dsep) ? cbuf[i] : cbuf[i+1]) ? 1 : 0;
+      }
+      // upward sweep, driven by the parent array so it does not depend on
+      // how the separators are numbered; bounded by the tree's depth
+      for (integer_t it=0; it<ndseps; it++) {
+        bool changed = false;
+        for (integer_t dsep=0; dsep<ndseps; dsep++)
+          if (dtree_comp[dsep] && !nd_.tree().is_root(dsep)) {
+            auto pa = nd_.tree().parent[dsep];
+            if (pa >= 0 && pa < ndseps && !dtree_comp[pa]) {
+              dtree_comp[pa] = 1; changed = true;
+            }
+          }
+        if (!changed) break;
+      }
+    }
+
     local_range_ = {A.size(), 0};
     MPIComm::control_start("proportional_mapping");
     this->root_ = prop_map
       (opts, lupd, ltree_work, dist_upd, dleaf_upd, dtree_work,
-       nd_.tree().root(), 0, P_, 0, 0, comm_, 0);
+       nd_.tree().root(), 0, P_, 0, 0, comm_, 0, dtree_comp);
     MPIComm::control_stop("proportional_mapping");
 
     MPIComm::control_start("block_row_A_to_prop_A");
@@ -96,6 +148,8 @@ namespace strumpack {
     find_row_front(A);
     find_row_owner(A);
     Aprop_.setup(A, nd_, *this, opts.compression() != CompressionType::NONE);
+    nd_.set_local_iperm
+      (work_ranges(), [this](integer_t i) { return holders(i); });
     MPIComm::control_stop("block_row_A_to_prop_A");
   }
 
@@ -108,7 +162,9 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> void
   EliminationTreeMPIDist<scalar_t,integer_t>::separator_reordering
   (const Opts_t& opts, const CSRMPI_t& A) {
-    nd_.separator_reordering(opts, Aprop_, this->root());
+    nd_.separator_reordering
+      (opts, Aprop_, this->root(),
+       [this](integer_t i) { return holders(i).first; });
     // the permutation vector has changed, so reconstruct the
     // distributed sparse matrix
     // TODO avoid this, instead just locally permute Aprop_
@@ -208,10 +264,15 @@ namespace strumpack {
     std::size_t lo = A.begin_row(), hi = A.end_row();
     std::size_t n_loc = hi - lo;
     const std::size_t B = DistM_t::default_MB;
+    if (A.begin_row() != nd_.dist()[rank_] || A.end_row() != nd_.dist()[rank_+1])
+      throw std::logic_error
+        ("EliminationTreeMPIDist: a matrix with other rows on this rank "
+         "than the one reordered");
+    const auto& perm = nd_.local_perm();
     row_owner_.assign(n_loc, -1);
 #pragma omp parallel for
     for (std::size_t r=0; r<n_loc; r++) {
-      std::size_t pr = nd_.perm_data()[r+lo];
+      std::size_t pr = perm[r];
       auto rf = row_pfront(pr);
       if (rf < 0)
         row_owner_[r] = -rf-1;
@@ -222,39 +283,45 @@ namespace strumpack {
     }
   }
 
+  /**
+   * The rows' fronts as ranges, with what a vector of one entry a row
+   * would hold: rank p's subtree -p-1 (a later rank over an earlier
+   * one), then each parallel front's separator over those, and 0 for a
+   * row in none of them.
+   */
   template<typename scalar_t,typename integer_t> void
   EliminationTreeMPIDist<scalar_t,integer_t>::find_row_front
   (const CSRMPI_t& A) {
-    // the local subtrees and the separators of the distributed fronts
-    // are disjoint ranges; rows in none of them map to 0
-    std::vector<std::tuple<integer_t,integer_t,int>> iv;
-    for (int p=0; p<P_; p++) // local separators
-      if (subtree_ranges_[p].first < subtree_ranges_[p].second)
-        iv.emplace_back
-          (subtree_ranges_[p].first, subtree_ranges_[p].second, -p-1);
-    for (std::size_t i=0; i<all_pfronts_.size(); i++) {
-      auto& f = all_pfronts_[i];
-      if (f.sep_begin < f.sep_end)
-        iv.emplace_back(f.sep_begin, f.sep_end, int(i));
-    }
-    std::sort(iv.begin(), iv.end());
-    rpf_lo_.clear();
-    rpf_val_.clear();
-    integer_t end = 0;
-    for (auto& t : iv) {
-      assert(std::get<0>(t) >= end);
-      if (std::get<0>(t) > end) {
-        rpf_lo_.push_back(end);
-        rpf_val_.push_back(0);
+    // (begin, end, front), in the order they are applied
+    std::vector<std::tuple<integer_t,integer_t,int>> fr;
+    for (int p=0; p<P_; p++)
+      fr.emplace_back(subtree_ranges_[p].first, subtree_ranges_[p].second,
+                      -p-1);
+    for (std::size_t i=0; i<all_pfronts_.size(); i++)
+      fr.emplace_back(all_pfronts_[i].sep_begin, all_pfronts_[i].sep_end,
+                      int(i));
+    // the segments between consecutive range boundaries
+    std::vector<integer_t> b = {0, A.size()};
+    for (auto& t : fr)
+      if (std::get<0>(t) < std::get<1>(t)) {
+        b.push_back(std::get<0>(t));
+        b.push_back(std::get<1>(t));
       }
-      rpf_lo_.push_back(std::get<0>(t));
-      rpf_val_.push_back(std::get<2>(t));
-      end = std::get<1>(t);
-    }
-    if (end < A.size() || rpf_lo_.empty()) {
-      rpf_lo_.push_back(end);
-      rpf_val_.push_back(0);
-    }
+    std::sort(b.begin(), b.end());
+    b.erase(std::unique(b.begin(), b.end()), b.end());
+    b.pop_back(); // A.size() starts no segment
+    std::vector<int> code(b.size(), 0);
+    for (auto& t : fr)
+      for (auto s = std::lower_bound(b.begin(), b.end(), std::get<0>(t));
+           s != b.end() && *s < std::get<1>(t); s++)
+        code[s - b.begin()] = std::get<2>(t);
+    pf_begin_.clear();
+    pf_code_.clear();
+    for (std::size_t s=0; s<b.size(); s++)
+      if (!s || code[s] != code[s-1]) {
+        pf_begin_.push_back(b[s]);
+        pf_code_.push_back(code[s]);
+      }
   }
 
   template<typename scalar_t,typename integer_t> ReturnCode
@@ -284,6 +351,11 @@ namespace strumpack {
     integer_t B = DistM_t::default_MB;
     integer_t lo = dist[rank_];
     integer_t m = dist[rank_+1] - lo, n = x.cols();
+    if (lo != nd_.dist()[rank_] || dist[rank_+1] != nd_.dist()[rank_+1])
+      throw std::logic_error
+        ("EliminationTreeMPIDist: a solve with other rows on this rank "
+         "than the matrix reordered");
+    const auto& lperm = nd_.local_perm();
 
     // The redistribution of the right-hand side to/from the
     // elimination tree layout only depends on the tree, the row
@@ -316,7 +388,7 @@ namespace strumpack {
         scnts[row_owner_[r]]++;
     else {
       for (integer_t r=0; r<m; r++) {
-        int pf = row_pfront(nd_.perm_data()[r+lo]);
+        int pf = row_pfront(lperm[r]);
         if (pf < 0) scnts[row_owner_[r]] += n;
         else {
           auto& f = all_pfronts_[pf];
@@ -331,7 +403,7 @@ namespace strumpack {
     for (int p=1; p<P_; p++)
       pp[p] = sdispls[p] = sdispls[p-1] + scnts[p-1];
     if (n == 1) {
-      const auto perm = nd_.perm_data() + lo;
+      const auto perm = lperm.data();
       for (integer_t r=0; r<m; r++) {
         auto k = pp[row_owner_[r]]++;
         sbuf[k] = {perm[r], 0, x(r,0)};
@@ -341,7 +413,7 @@ namespace strumpack {
     } else {
       for (integer_t r=0; r<m; r++) {
         auto destr = row_owner_[r];
-        auto permr = nd_.perm_data()[r+lo];
+        auto permr = lperm[r];
         int pf = row_pfront(permr);
         if (pf < 0)
           for (integer_t c=0; c<n; c++) {
@@ -415,12 +487,14 @@ namespace strumpack {
     sdispls = ibuf + 3*P_;
     for (int p=0; p<P_; p++)
       pp[p] = sdispls[p];
+    const auto& ip = nd_.local_iperm();
+    const integer_t* ipl = ip.span(local_range_.first, local_range_.second);
     sp.out_src_f.resize(rsize);
     sp.out_src_off.resize(rsize);
     for (integer_t r=local_range_.first; r<local_range_.second; r++) {
+      auto permgr = ipl[r - local_range_.first];
       auto dest = std::upper_bound
-        (dist.begin(), dist.end(), nd_.iperm_data()[r])-dist.begin()-1;
-      auto permgr = nd_.iperm_data()[r];
+        (dist.begin(), dist.end(), permgr)-dist.begin()-1;
       for (integer_t c=0; c<n; c++) {
         auto k = pp[dest]++;
         auto& xrc = Xloc(r,c);
@@ -431,9 +505,10 @@ namespace strumpack {
     }
     for (std::size_t i=0; i<local_pfronts_.size(); i++) {
       if (xdist[i].lcols() == 0) continue;
-      auto slo = local_pfronts_[i].sep_begin;
+      const integer_t* ips = ip.span
+        (local_pfronts_[i].sep_begin, local_pfronts_[i].sep_end);
       for (int r=0; r<xdist[i].lrows(); r++) {
-        auto permgr = nd_.iperm_data()[xdist[i].rowl2g(r) + slo];
+        auto permgr = ips[xdist[i].rowl2g(r)];
         auto dest = std::upper_bound
           (dist.begin(), dist.end(), permgr)-dist.begin()-1;
         for (int c=0; c<xdist[i].lcols(); c++) {
@@ -509,9 +584,32 @@ namespace strumpack {
     out.erase(std::unique(out.begin(), out.end()), out.end());
   }
 
+  /**
+   * The FLOPS mapping's work for one front: the flops of its dense LU,
+   * or, for a front compressed as an H2 matrix, its cost in those same
+   * flops.  An H2 front's time grows about linearly with its dimension,
+   * 1.0e-4 s a row on the GPU and 1.7e-4 on the CPU (Poisson 400^3 on 64
+   * Perlmutter ranks, 960 sequential fronts of 8,000 to 60,000 rows, 27%
+   * and 10% rms), while the dense fronts there ran at 0.70 TFlop/s on the
+   * GPU and 0.24 on the CPU.  Counted by their dense flops instead, the
+   * compressed separators made sibling subtrees look several times
+   * apart, and the mapping gave some ranks four times the work of others.
+   */
+  template<typename scalar_t,typename integer_t> float
+  EliminationTreeMPIDist<scalar_t,integer_t>::front_flops
+  (const Opts_t& opts, float d1, float d2) const {
+    if (opts.compression() == CompressionType::H2 &&
+        is_HODLR(int(d1), int(d2), opts))
+      return (is_GPU(opts) ? 1.0e-4f * 0.70e12f : 1.7e-4f * 0.24e12f)
+        * (d1 + d2);
+    //     getrf            + 2 * trsm     + gemm
+    return 2.0/3.0*d1*d1*d1 + 2.0*d1*d1*d2 + 2.0*d2*d2*d1;
+  }
+
   template<typename scalar_t,typename integer_t> float
   EliminationTreeMPIDist<scalar_t,integer_t>::symb_fact_loc
-  (integer_t sep, std::vector<std::vector<integer_t>>& upd,
+  (const Opts_t& opts, integer_t sep,
+   std::vector<std::vector<integer_t>>& upd,
    std::vector<float>& work, int depth) {
     auto chl = nd_.ltree().lch[sep];
     auto chr = nd_.ltree().rch[sep];
@@ -521,18 +619,18 @@ namespace strumpack {
       if (chl != -1)
 #pragma omp task untied default(shared)                                 \
   final(depth >= params::task_recursion_cutoff_level-1) mergeable
-        fl = symb_fact_loc(chl, upd, work, depth+1);
+        fl = symb_fact_loc(opts, chl, upd, work, depth+1);
       if (chr != -1)
 #pragma omp task untied default(shared)                                 \
   final(depth >= params::task_recursion_cutoff_level-1) mergeable
-        fr = symb_fact_loc(chr, upd, work, depth+1);
+        fr = symb_fact_loc(opts, chr, upd, work, depth+1);
 #pragma omp taskwait
       fs += fl + fr;
     } else {
       if (chl != -1)
-        fs += symb_fact_loc(chl, upd, work, depth);
+        fs += symb_fact_loc(opts, chl, upd, work, depth);
       if (chr != -1)
-        fs += symb_fact_loc(chr, upd, work, depth);
+        fs += symb_fact_loc(opts, chr, upd, work, depth);
     }
     auto sep_begin = nd_.ltree().sizes[sep] +
       nd_.sub_graph_range.first;
@@ -561,8 +659,7 @@ namespace strumpack {
     fs += d1*(d1 + 2.*d2); // factor size up to and including this node
     switch (prop_map_) {
     case ProportionalMapping::FLOPS: {
-      //          getrf            + 2 * trsm     + gemm
-      work[sep] = 2.0/3.0*d1*d1*d1 + 2.0*d1*d1*d2 + 2.0*d2*d2*d1;
+      work[sep] = front_flops(opts, d1, d2);
       if (chl != -1) work[sep] += work[chl];
       if (chr != -1) work[sep] += work[chr];
     } break;
@@ -603,10 +700,11 @@ namespace strumpack {
    */
   template<typename scalar_t,typename integer_t> void
   EliminationTreeMPIDist<scalar_t,integer_t>::symb_fact
-  (std::vector<std::vector<integer_t>>& local_upd,
+  (const Opts_t& opts, std::vector<std::vector<integer_t>>& local_upd,
    std::vector<float>& local_subtree_work,
    std::vector<integer_t>& dist_upd, float& dsep_work,
-   std::vector<integer_t>& dleaf_upd, float& dleaf_work) {
+   std::vector<integer_t>& dleaf_upd, float& dleaf_work,
+   char& dleaf_comp, char& dsep_comp) {
     nd_.my_sub_graph.sort_rows();
 
     float fs = 0.;
@@ -614,10 +712,24 @@ namespace strumpack {
 #pragma omp parallel
 #pragma omp single
       fs = symb_fact_loc
-        (nd_.ltree().root(), local_upd, local_subtree_work, 0);
+        (opts, nd_.ltree().root(), local_upd, local_subtree_work, 0);
     }
 
     dsep_work = dleaf_work = 0.;
+    dleaf_comp = dsep_comp = 0;
+    /*
+     * Does my local subtree hold a compressed front?  If it does, every
+     * distributed ancestor must be compressed too, or the first dense one
+     * above it expands the compressed child's whole Schur complement
+     * densely.  symb_fact_loc has just filled local_upd for every local
+     * separator, so the gate can simply be asked of each of them; only the
+     * OR travels upward, so one char is enough.
+     */
+    if (!nd_.ltree().is_empty())
+      for (integer_t i=0; i<nd_.ltree().separators() && !dleaf_comp; i++)
+        if (is_compressed(int(nd_.ltree().sizes[i+1] - nd_.ltree().sizes[i]),
+                          int(local_upd[i].size()), opts))
+          dleaf_comp = 1;
     nd_.my_dist_sep.sort_rows();
     std::vector<MPI_Request> sreq;
     for (integer_t dsep=0; dsep<nd_.tree().separators(); dsep++) {
@@ -643,9 +755,13 @@ namespace strumpack {
                dleaf_upd, sep_end);
           float d1 = sep_end - sep_begin, d2 = dist_upd.size();
           fs = d1*(d1 + 2.0*d2);
+          // no local tree: this leaf is the raw subgraph, gate it as it is
+          if (is_compressed(int(sep_end-sep_begin),
+                            int(dleaf_upd.size()), opts))
+            dleaf_comp = 1;
           switch (prop_map_) {
           case ProportionalMapping::FLOPS: {
-            dleaf_work = 2.0/3.0*d1*d1*d1 + 2.0*d1*d1*d2 + 2.0*d2*d2*d1;
+            dleaf_work = front_flops(opts, d1, d2);
           } break;
           case ProportionalMapping::FACTOR_MEMORY: {
             dleaf_work = fs;
@@ -687,11 +803,14 @@ namespace strumpack {
           fs += comm_.template recv_one<float>(du.first, 3);
         }
         float d1 = sep_end - sep_begin, d2 = dist_upd.size();
+        // this distributed separator's own gate; the closure in the
+        // constructor ORs it with everything below it
+        if (is_compressed(int(sep_end-sep_begin), int(dist_upd.size()), opts))
+          dsep_comp = 1;
         fs += d1*(d1 + 2.*d2);   // factor size up to and including this node
         switch (prop_map_) {
         case ProportionalMapping::FLOPS: {
-          //          getrf            + 2 * trsm     + gemm
-          dsep_work = 2.0/3.0*d1*d1*d1 + 2.0*d1*d1*d2 + 2.0*d2*d2*d1;
+          dsep_work = front_flops(opts, d1, d2);
           for (int i=0; i<nr_children; i++)
             dsep_work += wch[i];
         } break;
@@ -768,7 +887,8 @@ namespace strumpack {
    std::vector<float>& local_subtree_work,
    std::vector<integer_t>& dist_upd, std::vector<integer_t>& dleaf_upd,
    std::vector<float>& dist_subtree_work, integer_t dsep,
-   int P0, int P, int P0_sib, int P_sib, const MPIComm& fcomm, int level) {
+   int P0, int P, int P0_sib, int P_sib, const MPIComm& fcomm, int level,
+   const std::vector<char>& dcomp) {
     auto owner = nd_.proc_dist_sep[dsep];
     if (nd_.tree().is_leaf(dsep)) {
       RedistSubTree<integer_t> sub_tree
@@ -777,14 +897,25 @@ namespace strumpack {
          P0, P, P0_sib, P_sib, owner, comm_);
       if (!sub_tree.nr_sep) return nullptr;
       return prop_map_sub_graphs
-        (opts, sub_tree, P0, P, P0_sib, P_sib, fcomm, level);
+        (opts, sub_tree, P0, P, P0_sib, P_sib, fcomm, level,
+         dsep < integer_t(dcomp.size()) ? dcomp[dsep] != 0 : false);
     }
     std::vector<integer_t> dsep_upd;
     integer_t dsep_begin = nd_.dist_sep_range.first,
       dsep_end = nd_.dist_sep_range.second;
     comm_dist_sep(dsep, dist_upd, dsep_begin, dsep_end, dsep_upd,
                   P0, P, P0_sib, P_sib, owner);
+    // the same dim_sep==0 range fixup as in prop_map_sub_graphs below: a
+    // front that eliminates nothing is compressed now, and a compressed
+    // front reads its own range out of A
+    if (dsep_begin == dsep_end) {
+      const auto& t = nd_.tree();
+      if (dsep < t.separators() && t.lch[dsep] != -1 && t.rch[dsep] != -1)
+        dsep_begin = dsep_end = t.sizes[t.rch[dsep]+1];
+    }
     std::unique_ptr<F_t> front;
+    const bool force_comp =
+      dsep < integer_t(dcomp.size()) ? dcomp[dsep] != 0 : false;
     // only store fronts you work on and their siblings (needed for
     // extend-add operation)
     if ((rank_ >= P0 && rank_ < P0+P) ||
@@ -792,12 +923,12 @@ namespace strumpack {
       if (P == 1) {
         front = create_frontal_matrix<scalar_t,integer_t>
           (opts, dsep, dsep_begin, dsep_end, dsep_upd,
-           level, this->nr_fronts_, rank_ == P0);
+           level, this->nr_fronts_, rank_ == P0, force_comp);
         if (P0 == rank_) this->update_local_ranges(dsep_begin, dsep_end);
       } else {
         auto fmpi = create_frontal_matrix<scalar_t,integer_t>
           (opts, local_pfronts_.size(), dsep_begin, dsep_end, dsep_upd,
-           level, this->nr_fronts_, fcomm, P, rank_ == P0);
+           level, this->nr_fronts_, fcomm, P, rank_ == P0, force_comp);
         if (rank_ >= P0 && rank_ < P0+P)
           local_pfronts_.emplace_back
             (dsep_begin, dsep_end, P0, P, fmpi->grid());
@@ -816,10 +947,10 @@ namespace strumpack {
     auto cr = fcomm.sub(P-Pr, Pr);
     auto lch = prop_map
       (opts, local_upd, local_subtree_work, dist_upd, dleaf_upd,
-       dist_subtree_work, chl, P0, Pl, P0+P-Pr, Pr, cl, level+1);
+       dist_subtree_work, chl, P0, Pl, P0+P-Pr, Pr, cl, level+1, dcomp);
     auto rch = prop_map
       (opts, local_upd, local_subtree_work, dist_upd, dleaf_upd,
-       dist_subtree_work, chr, P0+P-Pr, Pr, P0, Pl, cr, level+1);
+       dist_subtree_work, chr, P0+P-Pr, Pr, P0, Pl, cr, level+1, dcomp);
     if (front) {
       front->set_lchild(std::move(lch));
       front->set_rchild(std::move(rch));
@@ -836,7 +967,7 @@ namespace strumpack {
   std::unique_ptr<Front<scalar_t,integer_t>>
   EliminationTreeMPIDist<scalar_t,integer_t>::prop_map_sub_graphs
   (const Opts_t& opts, const RedistSubTree<integer_t>& tree,
-   int P0, int P, int P0_sib, int P_sib, const MPIComm& fcomm, int level) {
+   int P0, int P, int P0_sib, int P_sib, const MPIComm& fcomm, int level, bool force_root) {
     struct MapData {
       integer_t sep;
       int P0, P, P0_sib, P_sib;
@@ -846,6 +977,46 @@ namespace strumpack {
       F_t* parent;
       bool left;
     };
+    /*
+     * THE INVARIANT inside a local subtree (EliminationTree.cpp's
+     * compressed_closure explains why it is not free): compress a node if it
+     * or any descendant does.
+     *
+     * Two different sources, deliberately.  RedistSubTree sends the WHOLE
+     * subtree only to [P0,P0+P) -- the sibling range gets just the root --
+     * and only ranks in [P0,P0+P) ever descend past the root here.  So the
+     * closure below is computed where the full tree exists and used for the
+     * interior, while the ROOT takes `force_root`, the bit that already went
+     * through the constructor's all-gather and is therefore identical on the
+     * owning AND the sibling ranks.  Deriving the root locally instead would
+     * have the two disagree whenever a descendant compresses but the root's
+     * own size does not, and they would then build DIFFERENT front types for
+     * the same front.  On the owning ranks the two agree by construction:
+     * both are the OR over the whole subtree.
+     */
+    std::vector<char> scomp(std::max(tree.nr_sep, integer_t(0)), 0);
+    if (needs_compressed_closure(opts) && tree.nr_sep > 0) {
+      // the child indices come out of a redistributed buffer, so bound them
+      // before using them as subscripts rather than trusting the message
+      std::vector<integer_t> sparent(tree.nr_sep, -1);
+      auto in_tree = [&](integer_t c) {
+        return c >= 0 && c < tree.nr_sep;
+      };
+      for (integer_t i=0; i<tree.nr_sep; i++) {
+        if (in_tree(tree.lchild[i])) sparent[tree.lchild[i]] = i;
+        if (in_tree(tree.rchild[i])) sparent[tree.rchild[i]] = i;
+        scomp[i] = is_compressed(int(tree.sep_ptr[i+1] - tree.sep_ptr[i]),
+                                 int(tree.dim_upd[i]), opts) ? 1 : 0;
+      }
+      for (integer_t it=0; it<tree.nr_sep; it++) {
+        bool changed = false;
+        for (integer_t i=0; i<tree.nr_sep; i++)
+          if (scomp[i] && in_tree(sparent[i]) && !scomp[sparent[i]]) {
+            scomp[sparent[i]] = 1; changed = true;
+          }
+        if (!changed) break;
+      }
+    }
     std::stack<MapData> fstack;
     fstack.emplace
       (MapData{tree.root, P0, P, P0_sib, P_sib,
@@ -857,20 +1028,43 @@ namespace strumpack {
       auto sep_beg = tree.sep_ptr[m.sep];
       auto sep_end = tree.sep_ptr[m.sep+1];
       auto dim_upd = tree.dim_upd[m.sep];
+      /*
+       * The dummy nodes at the end of a separator tree have dim_sep==0 but
+       * carry sep_begin=sep_end=N, which is wrong -- the sequential builder
+       * says so in as many words and fixes it (EliminationTree::setup_tree);
+       * this builder never did, because nothing read the range of a front
+       * that eliminates nothing.  The compressed-parent closure changed
+       * that: such a front is now COMPRESSED, and a compressed front
+       * assembles itself from A through CSRMatrix::extract_separator, which
+       * gates on sep_end --
+       *   if (c >= cmin && c <= cmax && (r < sep_end || c < sep_end))
+       * -- so with sep_end=N every entry of A qualifies and the front would
+       * add A's (upd,upd) block on top of the children's contribution
+       * blocks, which already carry it.  Pin the range where the sequential
+       * builder pins it: just past the right child's separator, so the
+       * empty range sits at the correct place in the ordering.
+       */
+      if (sep_beg == sep_end && tree.lchild[m.sep] != -1 &&
+          tree.rchild[m.sep] != -1)
+        sep_beg = sep_end = tree.sep_ptr[tree.rchild[m.sep]+1];
       std::unique_ptr<F_t> front;
       const MPIComm* pcomm = m.pfcomm ? m.pfcomm : &m.fcomm;
       if ((rank_ >= m.P0 && rank_ < m.P0+m.P) ||
           (rank_ >= m.P0_sib && rank_ < m.P0_sib+m.P_sib)) {
         std::vector<integer_t> upd(tree.upd[m.sep], tree.upd[m.sep]+dim_upd);
+        const bool fc = (m.sep == tree.root)
+          ? force_root
+          : (m.sep >= 0 && m.sep < integer_t(scomp.size())
+             ? scomp[m.sep] != 0 : false);
         if (m.P == 1) {
           front = create_frontal_matrix<scalar_t,integer_t>
             (opts, m.sep, sep_beg, sep_end, upd,
-             m.level, this->nr_fronts_, rank_ == m.P0);
+             m.level, this->nr_fronts_, rank_ == m.P0, fc);
           if (m.P0 == rank_) this->update_local_ranges(sep_beg, sep_end);
         } else {
           auto fmpi = create_frontal_matrix<scalar_t,integer_t>
             (opts, local_pfronts_.size(), sep_beg, sep_end, upd,
-             m.level, this->nr_fronts_, *pcomm, m.P, rank_ == m.P0);
+             m.level, this->nr_fronts_, *pcomm, m.P, rank_ == m.P0, fc);
           if (rank_ >= m.P0 && rank_ < m.P0+m.P)
             local_pfronts_.emplace_back
               (sep_beg, sep_end, m.P0, m.P, fmpi->grid());

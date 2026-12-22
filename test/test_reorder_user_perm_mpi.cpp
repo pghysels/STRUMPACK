@@ -93,13 +93,28 @@ int main(int argc, char* argv[]) {
         opts.set_verbose(false);
         MatrixReorderingMPI<double,int> nd(n, world);
         nd.set_permutation(opts, Adist, p.data(), 0);
-        auto perm0 = nd.perm();
-        world.broadcast(perm0);
-        if (world.all_reduce(int(perm0 != nd.perm()), MPI_MAX)) {
+        // the permutation is distributed: gather the ranks' parts, the
+        // result must be a permutation of 0..n-1 (the ranks' parts
+        // come from one permutation, postordered on the root)
+        const auto& lp = nd.local_perm();
+        const auto& dd = nd.dist();
+        std::vector<int> cnt(world.size()), dsp(world.size()), gp(n);
+        for (int q=0; q<world.size(); q++) {
+          cnt[q] = dd[q+1] - dd[q];
+          dsp[q] = dd[q];
+        }
+        MPI_Allgatherv(lp.data(), int(lp.size()), MPI_INT, gp.data(),
+                       cnt.data(), dsp.data(), MPI_INT, world.comm());
+        std::vector<char> seen(n, 0);
+        int bad = 0;
+        for (auto v : gp) {
+          if (v < 0 || v >= n || seen[v]) bad = 1;
+          else seen[v] = 1;
+        }
+        if (world.all_reduce(bad, MPI_MAX)) {
           if (world.is_root())
             cout << "# permutation " << name << ": set_permutation gives"
-                 << " different permutations on the processes  FAILED"
-                 << endl;
+                 << " an invalid permutation  FAILED" << endl;
           nfail++;
           continue; // the factorization would use inconsistent orderings
         }

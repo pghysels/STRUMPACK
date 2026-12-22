@@ -42,7 +42,7 @@
 #if defined(STRUMPACK_USE_MPI)
 #include "dense/DistributedMatrix.hpp"
 #if defined(STRUMPACK_USE_BPACK)
-#include "HODLR/HODLROptions.hpp"
+#include "BPACK/BPACKOptions.hpp"
 #endif
 #endif
 
@@ -263,7 +263,7 @@ namespace strumpack {
        */
       DenseM_t fit_HODLR
       (const MPIComm& c, std::vector<scalar_t>& labels,
-       const HODLR::HODLROptions<scalar_t>& opts);
+       const bpack::BPACKOptions<scalar_t>& opts);
 #endif
 #endif
 

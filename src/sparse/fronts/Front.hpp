@@ -29,6 +29,7 @@
 #ifndef FRONT_HPP
 #define FRONT_HPP
 
+#include <cstdint>
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -38,6 +39,7 @@
 #include "misc/TaskTimer.hpp"
 #include "dense/DenseMatrix.hpp"
 #include "sparse/CompressedSparseMatrix.hpp"
+#include "sparse/IndexWindow.hpp"
 #include "BLR/BLRMatrix.hpp"
 #if defined(_OPENMP)
 #include "omp.h"
@@ -52,6 +54,33 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> class FrontMPI;
   template<typename scalar_t,typename integer_t> class FrontBLRMPI;
 
+  struct FrontGraph;    // SyntheticCoords.hpp
+
+
+  // A dense child's part in one sketch request of an H2 parent
+  // (FrontH2Only::extract_sketch, Front::sketch_device_CB): the output's
+  // columns and the side W is over, as positions in the child's
+  // contribution block, and W's entries by their row of the sketch
+  // (wptr: d+1 starts; witem: the W-side position each multiplies).
+  struct CBSketchPart {
+    int d = 0;
+    std::vector<int> yidx, widx, wptr, witem;
+    std::vector<double> wval;
+  };
+  // Where such a part's sketch goes when the parent keeps its sketch on
+  // the device: column y added into column cols[y] of the d x n block at p
+  // (column major, leading dimension ld).
+  struct CBSketchTarget {
+    void* p = nullptr;
+    std::int64_t ld = 0;
+    std::vector<int> cols;
+  };
+  // Where a parent's block kept on the device is (column major at p,
+  // leading dimension ld): a child adds its entries there.
+  struct CBBlockTarget {
+    void* p = nullptr;
+    std::int64_t ld = 0;
+  };
 
   template<typename scalar_t,typename integer_t> class Front {
     using DenseM_t = DenseMatrix<scalar_t>;
@@ -285,6 +314,43 @@ namespace strumpack {
     extract_CB_sub_matrix_blocks(const std::vector<std::vector<std::size_t>>& I,
                                  const std::vector<std::vector<std::size_t>>& J,
                                  std::vector<DenseMW_t>& Bseq, int task_depth) const;
+    // the contribution block as a dense matrix on the host, its rows and
+    // columns in the order of upd(), for a parent to read in place; null
+    // when the front holds it otherwise
+    virtual const DenseM_t* host_CB() const { return nullptr; }
+    // A GPU front may leave its contribution block on the device for a
+    // parent that reads it there (an H2 parent on the GPU), asked before
+    // its factorization; has_device_CB() says whether it did.  Its other
+    // readers bring it to the host first.
+    virtual void keep_CB_on_device(bool) {}
+    virtual bool has_device_CB() const { return false; }
+    // With the CB on the device: part q's sketch (d x yidx.size(), column
+    // major) into out from off[q] (CBSketchPart; transposed: W over the
+    // CB's columns, the output's columns its rows); false without one.
+    virtual bool sketch_device_CB(bool transposed,
+                                  const std::vector<CBSketchPart>& parts,
+                                  std::vector<scalar_t>& out,
+                                  std::vector<std::size_t>& off) const {
+      return false;
+    }
+    // The same with part q's sketch added into its device place
+    // targets[q] instead (CBSketchTarget), complete on return; false
+    // without the CB on the device or the memory for it (nothing written).
+    virtual bool sketch_device_CB_into
+    (bool transposed, const std::vector<CBSketchPart>& parts,
+     const std::vector<CBSketchTarget>& targets) const {
+      return false;
+    }
+    // The blocks CB(I[k], J[k]) (I, J: the parent's indices, as
+    // extract_CB_sub_matrix_blocks) added into device blocks targets[k]
+    // from a CB on the device, complete on return; false without one or
+    // the memory for it (nothing written).
+    virtual bool extract_CB_sub_matrix_blocks_into
+    (const std::vector<std::vector<std::size_t>>& I,
+     const std::vector<std::vector<std::size_t>>& J,
+     const std::vector<CBBlockTarget>& targets) const {
+      return false;
+    }
 
     void extend_add_b(DenseM_t& b, DenseM_t& bupd,
                       const DenseM_t& CB, const F_t* pa) const;
@@ -302,10 +368,61 @@ namespace strumpack {
     virtual void print_rank_statistics(std::ostream &out) const {}
     virtual std::string type() const { return "Front"; }
 
+    /**
+     * Append to idx the indices, in the reordered matrix, whose
+     * coordinates (SPOptions::coordinates) the fronts of this subtree
+     * that this rank works on will ask for, which is an H2 front's
+     * separator and update set: the distributed solver fetches just
+     * these from the ranks holding them.
+     */
+    virtual void coordinate_indices(const Opts_t& opts,
+                                    std::vector<integer_t>& idx) const {
+      if (lchild_) lchild_->coordinate_indices(opts, idx);
+      if (rchild_) rchild_->coordinate_indices(opts, idx);
+    }
+    void append_front_indices(std::vector<integer_t>& idx) const {
+      for (integer_t i=sep_begin_; i<sep_end_; i++) idx.push_back(i);
+      idx.insert(idx.end(), upd_.begin(), upd_.end());
+    }
+
+    /**
+     * This front's graph, over the front's own index space (the separator
+     * first, then the update set), from which an H2 front computes
+     * synthetic coordinates when the ordering carries no geometry
+     * (SyntheticCoords.hpp).
+     *
+     * The mesh's graph, restricted to those indices: A over the separator
+     * with the paths of length up to level+1 that run through the indices
+     * this front has already eliminated, which is what connects an update
+     * index that reaches the front only through the subtree's interior.
+     * Not the elimination fill -- SyntheticCoords.hpp says why the fill is
+     * the wrong metric even though it is the right nonzero pattern.  The
+     * children's update sets are carried along, but only so that the
+     * embedding can report when it has placed two sets apart that a
+     * contribution block couples.
+     */
+    void front_graph(const SpMat_t& A, FrontGraph& g, int level=1) const;
+
+    /**
+     * The two halves of front_graph, so that a distributed front can put
+     * the halves of the graph its ranks can see together.  front_edges
+     * gives the directed edges whose row this rank holds -- the
+     * proportional mapping does not promise one rank the whole front, and
+     * a rank that assembled the graph from its own rows alone would get a
+     * graph in pieces and never know (measured: the root front of 100^3
+     * under METIS on 64 ranks came out as 2630 components instead of one).
+     * assemble_front_graph turns a complete edge list into the graph.
+     */
+    void front_edges(const SpMat_t& A,
+                     std::vector<std::pair<int,int>>& e, int level=1) const;
+    void assemble_front_graph(std::vector<std::pair<int,int>>& e,
+                              FrontGraph& g) const;
+
     virtual void
-    partition_fronts(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+    partition_fronts(const Opts_t& opts, const SpMat_t& A,
+                     IndexWindow<integer_t>& sorder,
                      bool is_root=true, int task_depth=0);
-    void permute_CB(const integer_t* perm, int task_depth=0);
+    void permute_CB(const IndexWindow<integer_t>& perm, int task_depth=0);
 
     int levels() const {
       int ll = 0, lr = 0;
@@ -457,6 +574,20 @@ namespace strumpack {
                      std::vector<DistM_t>& Bdist,
                      std::vector<DenseM_t>& Bseq) const;
 
+    // As a child of a distributed front whose blocks each lie whole on one
+    // rank (FrontMPI::extract_2d): this front's part of block k, at the
+    // update set's indices of I[k] and J[k] (find_upd_indices, both
+    // nonempty), whole on this front's rank lands[k], B[k] there (empty on
+    // the other ranks and for the other blocks), the rest of the block
+    // neither formed nor sent.  Collective over this front's ranks.  Only
+    // fronts with CB_parts(), which holds on every rank storing this front.
+    virtual bool CB_parts() const { return false; }
+    virtual void
+    extract_CB_parts(const std::vector<std::vector<std::size_t>>& I,
+                     const std::vector<std::vector<std::size_t>>& J,
+                     const std::vector<int>& lands,
+                     std::vector<DenseM_t>& B) const {}
+
     virtual BLACSGrid* grid() { return nullptr; }
     virtual const BLACSGrid* grid() const { return nullptr; }
 #endif
@@ -485,7 +616,7 @@ namespace strumpack {
     }
 
     virtual void partition(const Opts_t& opts, const SpMat_t& A,
-                           integer_t* sorder,
+                           SepEntries<integer_t> sorder,
                            bool is_root=true, int task_depth=0);
 
     virtual ReturnCode node_inertia(integer_t& neg,

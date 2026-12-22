@@ -19,6 +19,7 @@ option(TPL_ENABLE_BPACK      "Use BPACK (ButterflyPACK) code by Yang Liu" ON)
 option(TPL_ENABLE_ZFP        "Build with support for ZFP compression" ON)
 option(TPL_ENABLE_SZ3        "Build with support for SZ3 compression" OFF)
 option(TPL_ENABLE_MAGMA      "Build with support for MAGMA" ON)
+option(TPL_ENABLE_BITCOMP    "Build with nvCOMP Bitcomp lossy compression of the dense fronts" ON)
 option(TPL_ENABLE_KBLAS      "Build with support for KBLAS (requires CUDA)" OFF)
 option(TPL_ENABLE_MATLAB     "Build with Matlab interface" OFF)
 
@@ -513,6 +514,26 @@ if(TPL_ENABLE_ZFP)
   endif()
 endif()
 
+# nvCOMP's Bitcomp, a codec for the fronts stored compressed (FrontLossy),
+# next to ZFP and SZ3: with --sp_lossy_codec bitcomp for --sp_compression
+# lossy and zfp_blr_hodlr, and for the dense fronts below H2 and HODLR ones
+# (--h2_compress_factors, --hodlr_compress_factors 1 or 2), the GPU fronts'
+# with its batched device codec, the CPU and distributed fronts' with its
+# host codec (src/dense/BitcompPanel.hpp).  TPL_BITCOMP_PREFIX is the nvCOMP install
+# (the directory with lib/cmake/nvcomp).
+if(TPL_ENABLE_BITCOMP)
+  list(APPEND CMAKE_PREFIX_PATH ${TPL_BITCOMP_PREFIX}
+    $ENV{NVCOMP_ROOT} $ENV{nvcomp_DIR})
+  find_package(nvcomp CONFIG QUIET)
+  if(nvcomp_FOUND)
+    message(STATUS "Found nvCOMP for Bitcomp: ${nvcomp_DIR}")
+    option(STRUMPACK_USE_BITCOMP "" ON)
+  else()
+    message(STATUS "nvCOMP not found: no Bitcomp compression of fronts "
+      "(set TPL_BITCOMP_PREFIX to the nvCOMP install)")
+  endif()
+endif()
+
 if(TPL_ENABLE_SZ3)
   list(APPEND CMAKE_PREFIX_PATH ${TPL_SZ3_PREFIX}
     $ENV{SZ3_ROOT} $ENV{SZ3_DIR})
@@ -526,9 +547,14 @@ if(TPL_ENABLE_BPACK)
   list(APPEND CMAKE_PREFIX_PATH ${TPL_BUTTERFLYPACK_PREFIX}
     $ENV{ButterflyPACK_DIR} $ENV{ButterflyPACK_ROOT}
     $ENV{BUTTERFLYPACK_DIR} $ENV{BUTTERFLYPACK_ROOT})
-  find_package(ButterflyPACK)
+  find_package(ButterflyPACK 5.1.0)
   if(ButterflyPACK_FOUND)
+    message(STATUS "Found ButterflyPACK ${ButterflyPACK_VERSION}")
     option(STRUMPACK_USE_BPACK "" ON)
+  else()
+    message(STATUS "ButterflyPACK >= 5.1.0 not found, "
+      "configuring without ButterflyPACK support "
+      "(set TPL_BUTTERFLYPACK_PREFIX to the ButterflyPACK install)")
   endif()
 endif()
 
@@ -700,12 +726,21 @@ if(SZ3_FOUND)
   target_link_libraries(strumpack PUBLIC SZ3::SZ3)
 endif()
 
+if(nvcomp_FOUND)
+  target_link_libraries(strumpack PUBLIC nvcomp::nvcomp)
+endif()
+
 if(ButterflyPACK_FOUND)
-  target_link_libraries(strumpack PUBLIC
-    ButterflyPACK::sbutterflypack
-    ButterflyPACK::dbutterflypack
-    ButterflyPACK::cbutterflypack
-    ButterflyPACK::zbutterflypack)
+  if(TARGET ButterflyPACK::butterflypack)
+    # (ButterflyPACK built as one library of all precisions)
+    target_link_libraries(strumpack PUBLIC ButterflyPACK::butterflypack)
+  else()
+    target_link_libraries(strumpack PUBLIC
+      ButterflyPACK::sbutterflypack
+      ButterflyPACK::dbutterflypack
+      ButterflyPACK::cbutterflypack
+      ButterflyPACK::zbutterflypack)
+  endif()
 endif()
 
 if(slate_FOUND)

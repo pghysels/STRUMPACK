@@ -34,11 +34,13 @@
 
 #include <limits>
 #include <cstdlib>
+#include <functional>
+#include <vector>
 
 #include "dense/BLASLAPACKWrapper.hpp"
 #include "HSS/HSSOptions.hpp"
 #include "BLR/BLROptions.hpp"
-#include "HODLR/HODLROptions.hpp"
+#include "BPACK/BPACKOptions.hpp"
 // #include "sparse/ordering/spectral/NDOptions.hpp"
 
 namespace strumpack {
@@ -95,6 +97,8 @@ namespace strumpack {
     BLR,       /*!< Block low-rank compression of fronts  */
     HODLR,     /*!< Hierarchically Off-diagonal Low-Rank
                     compression of frontal matrices       */
+    H2,        /*!< H2 compression of frontal matrices,
+                    through ButterflyPACK's format 7      */
     BLR_HODLR, /*!< Block low-rank compression of medium
                     fronts and Hierarchically Off-diagonal
                     Low-Rank compression of large fronts  */
@@ -105,6 +109,51 @@ namespace strumpack {
     LOSSLESS,  /*!< Lossless cmpresssion                  */
     LOSSY      /*!< Lossy cmpresssion                     */
   };
+
+  /**
+   * Codecs for the fronts stored compressed (CompressionType::LOSSY,
+   * LOSSLESS and the small fronts of ZFP_BLR_HODLR), each available
+   * when STRUMPACK was configured with it. In a build with SZ3, SZ3
+   * takes the place of ZFP.
+   */
+  enum class LossyCodec {
+    ZFP,       /*!< ZFP, lossy or lossless                */
+    SZ3,       /*!< SZ3                                   */
+    BITCOMP    /*!< nvCOMP's Bitcomp, lossy only          */
+  };
+
+  /**
+   * Whether STRUMPACK was configured with this codec.
+   */
+  inline bool lossy_codec_available(LossyCodec codec) {
+    switch (codec) {
+#if defined(STRUMPACK_USE_SZ3)
+    case LossyCodec::SZ3: return true;
+#elif defined(STRUMPACK_USE_ZFP)
+    case LossyCodec::ZFP: return true;
+#endif
+#if defined(STRUMPACK_USE_BITCOMP)
+    case LossyCodec::BITCOMP: return true;
+#endif
+    default: return false;
+    }
+  }
+
+  /**
+   * The codec used unless another one is selected: SZ3, else ZFP, else
+   * Bitcomp, the first one STRUMPACK was configured with (ZFP when
+   * there is none).
+   */
+  inline LossyCodec default_lossy_codec() {
+    for (auto c : {LossyCodec::SZ3, LossyCodec::ZFP, LossyCodec::BITCOMP})
+      if (lossy_codec_available(c)) return c;
+    return LossyCodec::ZFP;
+  }
+
+  /**
+   * Return a name/string for the LossyCodec.
+   */
+  std::string get_name(LossyCodec codec);
 
   /**
    * Return a name/string for the CompressionType.
@@ -230,6 +279,7 @@ namespace strumpack {
       hss_opts_.set_verbose(false);
       blr_opts_.set_verbose(false);
       hodlr_opts_.set_verbose(false);
+      h2_opts_.set_verbose(false);
     }
 
     /**
@@ -247,6 +297,7 @@ namespace strumpack {
       hss_opts_.set_verbose(false);
       blr_opts_.set_verbose(false);
       hodlr_opts_.set_verbose(false);
+      h2_opts_.set_verbose(false);
       // nd_opts_.set_verbose(false);
     }
 
@@ -567,6 +618,7 @@ namespace strumpack {
       hss_opts_.set_rel_tol(rtol);
       blr_opts_.set_rel_tol(rtol);
       hodlr_opts_.set_rel_tol(rtol);
+      h2_opts_.set_rel_tol(rtol);
     }
 
     /**
@@ -586,6 +638,7 @@ namespace strumpack {
       hss_opts_.set_abs_tol(atol);
       blr_opts_.set_abs_tol(atol);
       hodlr_opts_.set_abs_tol(atol);
+      h2_opts_.set_abs_tol(atol);
     }
 
     /**
@@ -664,6 +717,7 @@ namespace strumpack {
       hss_opts_.set_leaf_size(s);
       blr_opts_.set_leaf_size(s);
       hodlr_opts_.set_leaf_size(s);
+      h2_opts_.set_leaf_size(s);
     }
 
     /**
@@ -716,6 +770,25 @@ namespace strumpack {
     void disable_replace_tiny_pivots() { replace_tiny_pivots_ = false; }
 
     /**
+     * Enable matrix equilibration (row and column scaling) before the
+     * factorization. Enabled by default.
+     *
+     * \see disable_equilibration(), use_equilibration()
+     */
+    void enable_equilibration() { equilibration_ = true; }
+
+    /**
+     * Disable matrix equilibration. In the distributed solver the
+     * column scaling vector is held at the full matrix dimension on
+     * every rank (8 bytes per unknown per rank, 13.8 GB at 1200^3), so
+     * very large problems may not fit with it on; a matrix that needs
+     * no scaling loses nothing by turning it off.
+     *
+     * \see enable_equilibration()
+     */
+    void disable_equilibration() { equilibration_ = false; }
+
+    /**
      * Set the minimum pivot value. If the option replace_tiny_pivots
      * is enabled (using enable_replace_tiny_pivots()), the all pivots
      * smaller than this threshold value will be replaced by this
@@ -729,6 +802,7 @@ namespace strumpack {
       hss_opts_.set_pivot_threshold(thresh);
       blr_opts_.set_pivot_threshold(thresh);
       hodlr_opts_.set_pivot_threshold(thresh);
+      h2_opts_.set_pivot_threshold(thresh);
     }
 
     /**
@@ -790,29 +864,17 @@ namespace strumpack {
     void disable_openmp_tree() { use_openmp_tree_ = false; }
 
     /**
-     * Store the fill-reducing permutation and its inverse once per
-     * node, in an MPI-3 shared memory window, instead of on every
-     * process. Only used by the distributed solver
-     * (SparseSolverMPIDist), with a sequential reordering (METIS,
-     * Scotch, AMD, ...) and without compression; the other cases keep
-     * a copy per process. This saves 2 integers per matrix row on
-     * every process but one per node. The window needs shared memory
-     * (usually /dev/shm) of 2 integers per matrix row on every node.
-     * If MPI cannot allocate it, or /dev/shm does not have this much
-     * free space plus a margin (10% and 1 MB), all processes keep a
-     * copy, and the root prints a warning on stderr. The destructor
-     * of the solver frees the window: like a collective MPI call, it
-     * then waits until the other processes of the node call it too.
+     * Deprecated, has no effect. The distributed solver no longer
+     * keeps the whole permutation on every process: each process
+     * stores only the part of the permutation it needs. The option is
+     * kept so existing code and command lines keep working.
      *
      * \see disable_shared_permutation()
      */
     void enable_shared_permutation() { shared_perm_ = true; }
 
     /**
-     * Keep a copy of the fill-reducing permutation on every process
-     * (the default).
-     *
-     * \see enable_shared_permutation()
+     * Deprecated, has no effect, see enable_shared_permutation().
      */
     void disable_shared_permutation() { shared_perm_ = false; }
 
@@ -893,6 +955,27 @@ namespace strumpack {
     void set_lossy_accuracy(double a) { lossy_accuracy_ = a; }
 
     /**
+     * Select the codec for lossy compression, for
+     * CompressionType::LOSSY and the small fronts of ZFP_BLR_HODLR.
+     * With LossyCodec::BITCOMP the accuracy is relative to the largest
+     * entry of each compressed block (in precision mode: 2 to the
+     * power -precision). Bitcomp is lossy only: lossless compression
+     * keeps using ZFP or SZ3. A codec STRUMPACK was not configured with
+     * is refused with a warning. The compression of the dense fronts
+     * below H2 and HODLR fronts always uses Bitcomp, see
+     * BPACKOptions::set_H2_compress_factors.
+     *
+     * \see set_lossy_accuracy, set_lossy_precision
+     */
+    void set_lossy_codec(LossyCodec codec) {
+      if (lossy_codec_available(codec)) lossy_codec_ = codec;
+      else
+        std::cerr << "# WARNING: STRUMPACK was not configured with "
+                  << get_name(codec) << ", the lossy codec is not changed"
+                  << std::endl;
+    }
+
+    /**
      * Print statistics, about ranks, memory etc, for the root front
      * only.
      */
@@ -970,6 +1053,80 @@ namespace strumpack {
      * \see set_nx()
      */
     int nx() const { return nx_; }
+
+    /**
+     * Coordinates of degrees of freedom, by their index in the reordered
+     * matrix: the callback writes dim doubles per index, point-major, into
+     * xyz.  An H2 front needs geometry, which the frontal matrices
+     * otherwise never see.  The sparse solver installs this itself, from
+     * the coordinates an application passes to
+     * SparseSolverBase::set_coordinates (in its own numbering), or after a
+     * GEOMETRIC reordering from the grid.  Setting it here, by reordered
+     * index, takes precedence over both.
+     */
+    using coordinate_t =
+      std::function<void(std::size_t n, const std::size_t* idx, double* xyz)>;
+
+    /**
+     * \see coordinate_t
+     */
+    void set_coordinates(coordinate_t c, int dim) {
+      coordinates_ = std::move(c);
+      coordinate_dim_ = dim;
+    }
+
+    /**
+     * \see coordinate_t
+     */
+    const coordinate_t& coordinates() const { return coordinates_; }
+
+    /**
+     * Spatial dimension of the coordinates, 0 when none are set.
+     * \see coordinate_t
+     */
+    int coordinate_dim() const { return coordinates_ ? coordinate_dim_ : 0; }
+
+    /**
+     * Synthetic coordinates: when an H2 front has no coordinates to cluster
+     * by, compute them from the front's own graph instead (the lowest
+     * nonzero eigenvectors of its normalized Laplacian, scaled to diffusion
+     * coordinates).  0 off, so that a front with no coordinates is an
+     * error, as it was; 1 whenever none are set, which is what METIS and a
+     * general sparse matrix need; 2 always, ignoring the coordinates there
+     * are, which is how the two are compared on a problem that has both.
+     */
+    void set_synthetic_coordinates(int s) { synthetic_coords_ = s; }
+
+    /** \see set_synthetic_coordinates() */
+    int synthetic_coordinates() const { return synthetic_coords_; }
+
+    /**
+     * Dimension of the synthetic coordinates.  3 for the union of a
+     * separator and an update set; a flat separator is intrinsically 2D and
+     * spends its third coordinate on a harmonic of the first two.
+     */
+    void set_synthetic_coordinate_dim(int d) { synthetic_coord_dim_ = d; }
+
+    /** \see set_synthetic_coordinate_dim() */
+    int synthetic_coordinate_dim() const { return synthetic_coord_dim_; }
+
+    /**
+     * How much of the per-axis rank transform to blend into the synthetic
+     * coordinates, 0 to 1.  A graph Laplacian crowds points at the boundary
+     * of the cloud -- on a structured axis by a factor of order 2m/pi --
+     * and ranking undoes that exactly; on an irregular mesh the same
+     * transform equalizes real density differences and can declare two
+     * strongly coupled clusters admissible, which is silent accuracy loss,
+     * so it is damped and off by default.
+     */
+    void set_synthetic_coordinate_alpha(real_t a) {
+      synthetic_coord_alpha_ = a;
+    }
+
+    /** \see set_synthetic_coordinate_alpha() */
+    real_t synthetic_coordinate_alpha() const {
+      return synthetic_coord_alpha_;
+    }
 
     /**
      * Get the specified ny mesh dimension.
@@ -1065,6 +1222,8 @@ namespace strumpack {
         return hss_opts_.rel_tol();
       case CompressionType::BLR:
         return blr_opts_.rel_tol();
+      case CompressionType::H2:
+        return h2_opts_.rel_tol();
       case CompressionType::HODLR:
         return hodlr_opts_.rel_tol();
       case CompressionType::BLR_HODLR:
@@ -1094,6 +1253,8 @@ namespace strumpack {
         return hss_opts_.abs_tol();
       case CompressionType::BLR:
         return blr_opts_.abs_tol();
+      case CompressionType::H2:
+        return h2_opts_.abs_tol();
       case CompressionType::HODLR:
         return hodlr_opts_.abs_tol();
       case CompressionType::BLR_HODLR:
@@ -1122,6 +1283,7 @@ namespace strumpack {
         return hss_min_sep_size_;
       case CompressionType::BLR:
         return blr_min_sep_size_;
+      case CompressionType::H2:
       case CompressionType::HODLR:
         return hodlr_min_sep_size_;
       case CompressionType::BLR_HODLR:
@@ -1165,6 +1327,7 @@ namespace strumpack {
         return hss_min_front_size_;
       case CompressionType::BLR:
         return blr_min_front_size_;
+      case CompressionType::H2:
       case CompressionType::HODLR:
         return hodlr_min_front_size_;
       case CompressionType::BLR_HODLR:
@@ -1209,6 +1372,8 @@ namespace strumpack {
         return hss_opts_.leaf_size();
       case CompressionType::BLR:
         return blr_opts_.leaf_size();
+      case CompressionType::H2:
+        return h2_opts_.leaf_size();
       case CompressionType::HODLR:
         return hodlr_opts_.leaf_size();
       case CompressionType::BLR_HODLR:
@@ -1247,6 +1412,13 @@ namespace strumpack {
     bool replace_tiny_pivots() const { return replace_tiny_pivots_; }
 
     /**
+     * Check whether matrix equilibration is enabled.
+     *
+     * \see enable_equilibration()
+     */
+    bool use_equilibration() const { return equilibration_; }
+
+    /**
      * Get the minimum pivot value. If the option replace_tiny_pivots
      * is enabled (using enable_replace_tiny_pivots()), the all pivots
      * smaller than this threshold value will be replaced by this
@@ -1283,8 +1455,7 @@ namespace strumpack {
     bool use_openmp_tree() const { return use_openmp_tree_; }
 
     /**
-     * Check whether the distributed solver stores the permutation
-     * once per node.
+     * Deprecated, has no effect (see enable_shared_permutation()).
      *
      * \see enable_shared_permutation()
      */
@@ -1314,6 +1485,21 @@ namespace strumpack {
     double lossy_accuracy() const {
       return (compression() == CompressionType::LOSSLESS) ?
         -1 : lossy_accuracy_;
+    }
+
+    /**
+     * Returns the codec for lossy (or lossless) compression.
+     *
+     * \see set_lossy_codec
+     */
+    LossyCodec lossy_codec() const {
+      // Bitcomp is lossy only
+      if (lossy_codec_ == LossyCodec::BITCOMP &&
+          (lossy_accuracy() == 0. ||
+           (lossy_accuracy() < 0. && lossy_precision() <= 0)))
+        return lossy_codec_available(LossyCodec::SZ3) ?
+          LossyCodec::SZ3 : LossyCodec::ZFP;
+      return lossy_codec_;
     }
 
     /**
@@ -1355,13 +1541,30 @@ namespace strumpack {
      * Get a (const) reference to an object holding various options
      * pertaining to the HODLR code, and data structures.
      */
-    const HODLR::HODLROptions<scalar_t>& HODLR_options() const { return hodlr_opts_; }
+    const bpack::BPACKOptions<scalar_t>& HODLR_options() const { return hodlr_opts_; }
 
     /**
      * Get a reference to an object holding various options pertaining
      * to the HODLR code, and data structures.
      */
-    HODLR::HODLROptions<scalar_t>& HODLR_options() { return hodlr_opts_; }
+    bpack::BPACKOptions<scalar_t>& HODLR_options() { return hodlr_opts_; }
+
+    /**
+     * Get a (const) reference to an object holding various options
+     * pertaining to the H2 code (ButterflyPACK's format 7), and data
+     * structures.  These are a separate set from HODLR_options(), with
+     * their own \c --h2_* command line family: the H2 fronts of
+     * --sp_compression h2 read only these.
+     */
+    const bpack::BPACKOptions<scalar_t>& H2_options() const { return h2_opts_; }
+
+    /**
+     * Get a reference to an object holding various options pertaining
+     * to the H2 code (ButterflyPACK's format 7), and data structures.
+     *
+     * \see H2_options() const
+     */
+    bpack::BPACKOptions<scalar_t>& H2_options() { return h2_opts_; }
 
     // /**
     //  * Get a (const) reference to an object holding various options
@@ -1386,7 +1589,7 @@ namespace strumpack {
      * Parse command line options. These options will not be
      * modified. The options can also contain HSS, BLR or HODLR
      * specific options, they will be parsed by the HSS::HSSOptions
-     * and BLR::BLROptions, HODLR::HODLROptions objects returned by
+     * and BLR::BLROptions, bpack::BPACKOptions objects returned by
      * HSS_options(), BLR_options() and HODLR_options()
      * respectively. Run the code with -h or --help and call this
      * routine to see a list of supported options.
@@ -1415,6 +1618,11 @@ namespace strumpack {
     ReorderingStrategy reordering_method_ = ReorderingStrategy::METIS;
     int nd_planar_levels_ = 0;
     int nd_param_ = 8;
+    coordinate_t coordinates_;
+    int coordinate_dim_ = 0;
+    int synthetic_coords_ = 1;
+    int synthetic_coord_dim_ = 3;
+    real_t synthetic_coord_alpha_ = 0.;
     int nx_ = 1;
     int ny_ = 1;
     int nz_ = 1;
@@ -1426,6 +1634,7 @@ namespace strumpack {
     MatchingJob matching_job_ = MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING;
     bool log_assembly_tree_ = false;
     bool replace_tiny_pivots_ = false;
+    bool equilibration_ = true;
     real_t pivot_ = std::sqrt(blas::lamch<real_t>('E'));
     bool write_root_front_ = false;
     bool print_comp_front_stats_ = false;
@@ -1462,7 +1671,8 @@ namespace strumpack {
     int blr_min_sep_size_ = 512;
 
     /** HODLR options */
-    HODLR::HODLROptions<scalar_t> hodlr_opts_;
+    bpack::BPACKOptions<scalar_t> hodlr_opts_;
+    bpack::BPACKOptions<scalar_t> h2_opts_{7};
     int hodlr_min_front_size_ = 100000;
     int hodlr_min_sep_size_ = 5000;
 
@@ -1471,6 +1681,7 @@ namespace strumpack {
     int lossy_min_sep_size_ = 8;
     int lossy_precision_ = 16;
     double lossy_accuracy_ = 1e-3;
+    LossyCodec lossy_codec_ = default_lossy_codec();
 
     // ordering::NDOptions nd_opts_;
 
