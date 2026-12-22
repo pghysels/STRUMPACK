@@ -83,7 +83,8 @@ namespace strumpack {
      * go wrong, and knowing its dsep/dupd is the difference between a fix
      * and a guess.
      */
-    if (force_compress && opts.compression() != CompressionType::NONE &&
+    if (opts.verbose() && force_compress &&
+        opts.compression() != CompressionType::NONE &&
         !is_compressed(int(dsep), int(dupd), opts)) {
       static std::atomic<int> said{0};
       if (said.fetch_add(1) < 12)
@@ -306,7 +307,8 @@ namespace strumpack {
      * go wrong, and knowing its dsep/dupd is the difference between a fix
      * and a guess.
      */
-    if (force_compress && opts.compression() != CompressionType::NONE &&
+    if (opts.verbose() && force_compress &&
+        opts.compression() != CompressionType::NONE &&
         !is_compressed(int(dsep), int(dupd), opts)) {
       static std::atomic<int> said{0};
       if (said.fetch_add(1) < 12)
