@@ -569,13 +569,22 @@ namespace strumpack {
       std::vector<int> k, i, q;
       std::vector<scalar_t> v;
     };
-    std::vector<Adds> adds(ydev ? omp_get_max_threads() : 0);
+#if defined(_OPENMP)
+    const int nthreads = omp_get_max_threads();
+#else
+    const int nthreads = 1;
+#endif
+    std::vector<Adds> adds(ydev ? nthreads : 0);
     auto addY = [&](std::size_t k, int i, int q, scalar_t x) {
       if (!ydev) {
         Y[k](i, q) += x;
         return;
       }
+#if defined(_OPENMP)
       auto& a = adds[omp_get_thread_num()];
+#else
+      auto& a = adds[0];
+#endif
       a.k.push_back(int(k));
       a.i.push_back(i);
       a.q.push_back(q);
