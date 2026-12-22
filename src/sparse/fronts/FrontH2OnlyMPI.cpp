@@ -100,34 +100,6 @@ namespace strumpack {
     // serving path is altered (a globally CPU run already has use_gpu false
     // here, so this is a no-op there).
     if (cb_whole && h2opts.use_gpu()) h2opts.set_use_gpu(false);
-    if (cb_whole) {
-      // TEMPORARY (2026-11-10): is a dim_sep==0 node a pass-through?  Its CB
-      // is the extend-add of its children's, so if exactly ONE child has any
-      // rows and its update set is IDENTICAL to this front's, then this
-      // front's CB *is* that child's and compressing a dupd x dupd H2 here is
-      // pure waste -- on NSTX order 3 that is 34866^2, and it is what
-      // exhausted the GPU heap in job 61081848.  If instead two children must
-      // be merged, the compression is necessary.  Measure, do not guess.
-      std::ostringstream pr;
-      pr << "[cb_whole-probe] dsep= 0 dupd= " << dupd
-         << " level= " << etree_level << " children:";
-      int nonempty = 0; bool identical = false;
-      for (auto* ch : {lchild_.get(), rchild_.get()}) {
-        if (!ch) { pr << " (none)"; continue; }
-        pr << " {" << ch->type() << " dsep= " << ch->dim_sep()
-           << " dupd= " << ch->dim_upd() << "}";
-        if (ch->dim_blk() > 0) {
-          nonempty++;
-          if (ch->upd() == this->upd()) identical = true;
-        }
-      }
-      pr << "  nonempty_children= " << nonempty
-         << "  one_child_upd_identical= " << (nonempty == 1 && identical)
-         << (nonempty == 1 && identical ? "  => PASS-THROUGH (could forward)"
-                                        : "  => must merge/compress");
-      std::cout << pr.str() << std::endl;
-    }
-
     const bool synth = use_synthetic_points(opts);
     if (!synth && !opts.coordinates())
       throw std::invalid_argument
@@ -189,14 +161,7 @@ namespace strumpack {
       this->extract_sketch_2d(A, I, J, W, Y, owner, transposed);
     };
     { TIMER_TIME(TaskType::HSS_COMPRESS, 0, t_compress);
-      if (cb_whole) std::cout << "[cb_whole] front dsep= " << dsep
-        << " dupd= " << dupd << " level= " << etree_level
-        << ": compressing (not factored; H2 serves as the CB)"
-        << std::endl;
       H_->compress(Aelem, Asketch); }
-      if (cb_whole) std::cout << "[cb_whole] front dupd= " << dupd
-        << " level= " << etree_level << ": compressed OK"
-        << std::endl;
     { TIMER_TIME(TaskType::HSS_FACTOR, 0, t_fact);
       // nothing to eliminate, and factoring would destroy the entries the
       // parent still has to read

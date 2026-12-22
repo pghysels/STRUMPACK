@@ -63,22 +63,6 @@ namespace strumpack {
     const int dsep = this->dim_sep(), dupd = this->dim_upd();
     const int n = dsep + dupd;
 
-    // TEMPORARY (crash hunt, job 61077808): the compressed-parent closure
-    // compresses fronts the size gate declined, and one of them segfaults
-    // inside z_c_bpack_getstats.  The library carries no usable DWARF, so
-    // gdb cannot name the step; these breadcrumbs do.  Only fronts the gate
-    // would have declined print, and to stderr, which is unbuffered -- the
-    // last line out is the step that died.  REMOVE once the bug is fixed.
-    const bool crumb = dsep < opts.compression_min_sep_size(etree_level);
-    auto step = [&](const char* what) {
-      if (crumb)
-        std::fprintf(stderr, "[crumb] dsep= %d dupd= %d level= %d"
-                     " sep_begin= %lld sep_end= %lld : %s\n", dsep, dupd,
-                     etree_level, (long long)this->sep_begin(),
-                     (long long)this->sep_end(), what);
-    };
-    step("entering");
-
     auto h2opts = opts.H2_options();
     // as FrontHODLR does, the tolerance tightens with the level
     h2opts.set_rel_tol(h2opts.rel_tol() / (etree_level + 1));
@@ -123,34 +107,6 @@ namespace strumpack {
       h2opts.set_use_gpu(false);
       cb_host_ = true;
     }
-    if (cb_whole) {
-      // TEMPORARY (2026-11-10): is a dim_sep==0 node a pass-through?  Its CB
-      // is the extend-add of its children's, so if exactly ONE child has any
-      // rows and its update set is IDENTICAL to this front's, then this
-      // front's CB *is* that child's and compressing a dupd x dupd H2 here is
-      // pure waste -- on NSTX order 3 that is 34866^2, and it is what
-      // exhausted the GPU heap in job 61081848.  If instead two children must
-      // be merged, the compression is necessary.  Measure, do not guess.
-      std::ostringstream pr;
-      pr << "[cb_whole-probe] dsep= 0 dupd= " << dupd
-         << " level= " << etree_level << " children:";
-      int nonempty = 0; bool identical = false;
-      for (auto* ch : {lchild_.get(), rchild_.get()}) {
-        if (!ch) { pr << " (none)"; continue; }
-        pr << " {" << ch->type() << " dsep= " << ch->dim_sep()
-           << " dupd= " << ch->dim_upd() << "}";
-        if (ch->dim_blk() > 0) {
-          nonempty++;
-          if (ch->upd() == this->upd()) identical = true;
-        }
-      }
-      pr << "  nonempty_children= " << nonempty
-         << "  one_child_upd_identical= " << (nonempty == 1 && identical)
-         << (nonempty == 1 && identical ? "  => PASS-THROUGH (could forward)"
-                                        : "  => must merge/compress");
-      std::cout << pr.str() << std::endl;
-    }
-
     const bool synth = use_synthetic_points(opts);
     if (!synth && !opts.coordinates())
       throw std::invalid_argument
@@ -210,17 +166,9 @@ namespace strumpack {
     // of the device path's host time.  On the CPU the H2 children's own
     // sketches cost more than that host sketching saves (Poisson 200^3, 16
     // ranks, sequential fronts: GPU 279 -> 212 rank-s, CPU 301 -> 323).
-    // (the [cb_whole] trace used to sit in this branch only, so a GPU run
-    // printed nothing and looked as though no such front was ever reached)
-    if (cb_whole) std::cout << "[cb_whole] front dsep= " << dsep
-      << " dupd= " << dupd << " level= " << etree_level
-      << ": compressing (not factored; H2 serves as the CB)"
-      << std::endl;
     if (!h2opts.use_gpu()) {
-      step("compress (host)");
       H_->compress(Aelem_seq);
-      step("compressed");
-      if (!cb_whole) { step("factor"); H_->factor(); }   // nothing to elim.
+      if (!cb_whole) H_->factor();   // (a cb_whole front eliminates nothing)
     } else {
       using DistMW_t = DistributedMatrixWrapper<scalar_t>;
       auto local = [](std::vector<DistMW_t>& B) {
@@ -277,15 +225,10 @@ namespace strumpack {
         t_entries += t.elapsed() - t0;
         return done;
       };
-      step("compress (device)");
       H_->compress(Aelem, Asketch, Asketch_device, Aelem_device);
-      step("compressed");
-      if (!cb_whole) { step("factor"); H_->factor(); }   // nothing to elim.
+      if (!cb_whole) H_->factor();   // (a cb_whole front eliminates nothing)
     }
-    if (cb_whole) std::cout << "[cb_whole] front dupd= " << dupd
-      << " level= " << etree_level << ": compressed OK" << std::endl;
 
-    step("get_stat(Mem_Peak)");
 #if defined(STRUMPACK_COUNT_FLOPS)
     auto peak_mem = H_->get_stat("Mem_Peak");
     STRUMPACK_ADD_MEMORY(peak_mem*1.e6);
@@ -293,7 +236,6 @@ namespace strumpack {
     STRUMPACK_ADD_MEMORY((H_->get_stat("Mem_Fill") +
                           H_->get_stat("Mem_Factor")) * 1.e6);
 #endif
-    step("get_stat done");
     if (opts.print_compressed_front_stats()) {
       // as FrontH2OnlyMPI prints, with the share of the entry and sketch
       // callbacks
@@ -313,12 +255,9 @@ namespace strumpack {
     }
 
     // on the GPU, the first solve's setup now, in the factorization
-    step("prepare_solve");
     if (H_ && !cb_whole) H_->prepare_solve();
-    step("release children");
     if (lchild_) lchild_->release_work_memory();
     if (rchild_) rchild_->release_work_memory();
-    step("done");
     return err_code;
   }
 

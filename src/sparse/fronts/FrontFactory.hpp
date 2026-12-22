@@ -166,6 +166,22 @@ namespace strumpack {
        is_lossy(dsep, dupd, opts, 2));
   }
 
+  /*
+   * Whether the tree builders must enforce "a compressed front's parent is
+   * compressed too" (EliminationTree.cpp's compressed_closure).  Not with
+   * no compression, and not with right-looking BLR (the default BLR
+   * algorithm): it keeps the contribution block dense, so a dense parent
+   * reads it as is.  The other BLR algorithms, e.g. left-looking, do not.
+   */
+  template<typename scalar_t> bool needs_compressed_closure
+  (const SPOptions<scalar_t>& opts) {
+    if (opts.compression() == CompressionType::NONE) return false;
+    if (opts.compression() == CompressionType::BLR &&
+        opts.BLR_options().BLR_factor_algorithm() ==
+        BLR::BLRFactorAlgorithm::RL) return false;
+    return true;
+  }
+
   // forward definition
   template<typename scalar_t,typename integer_t> class Front;
   template<typename scalar_t,typename integer_t> class FrontMPI;

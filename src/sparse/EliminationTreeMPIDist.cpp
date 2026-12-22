@@ -99,7 +99,9 @@ namespace strumpack {
      * ancestor.
      */
     std::vector<char> dtree_comp(nd_.tree().separators(), 0);
-    if (opts.compression() != CompressionType::NONE) {
+    // (opts is the same on every rank, so all ranks skip the all-gather
+    // below together)
+    if (needs_compressed_closure(opts)) {
       auto ndseps = nd_.tree().separators();
       std::vector<int> cbuf(2*P_, 0);
       for (integer_t dsep=0; dsep<ndseps; dsep++)
@@ -993,7 +995,7 @@ namespace strumpack {
      * both are the OR over the whole subtree.
      */
     std::vector<char> scomp(std::max(tree.nr_sep, integer_t(0)), 0);
-    if (opts.compression() != CompressionType::NONE && tree.nr_sep > 0) {
+    if (needs_compressed_closure(opts) && tree.nr_sep > 0) {
       // the child indices come out of a redistributed buffer, so bound them
       // before using them as subscripts rather than trusting the message
       std::vector<integer_t> sparent(tree.nr_sep, -1);

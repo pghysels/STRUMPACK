@@ -66,7 +66,7 @@ namespace strumpack {
                      const std::vector<std::vector<integer_t>>& upd) {
     const integer_t n = tree.separators();
     std::vector<char> c(n, 0);
-    if (opts.compression() == CompressionType::NONE) return c;
+    if (!needs_compressed_closure(opts)) return c;
     for (integer_t i=0; i<n; i++)
       c[i] = is_compressed(int(tree.sizes[i+1] - tree.sizes[i]),
                            int(upd[i].size()), opts) ? 1 : 0;
