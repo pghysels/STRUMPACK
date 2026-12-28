@@ -39,9 +39,8 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t>
   FrontDense<scalar_t,integer_t>::FrontDense
   (integer_t sep, integer_t sep_begin, integer_t sep_end,
-   std::vector<integer_t>& upd, bool positive_definite)
-    : F_t(nullptr, nullptr, sep, sep_begin, sep_end, upd),
-      positive_definite_(positive_definite) {}
+   std::vector<integer_t>& upd)
+    : F_t(nullptr, nullptr, sep, sep_begin, sep_end, upd) {}
 
   template<typename scalar_t,typename integer_t> void
   FrontDense<scalar_t,integer_t>::release_work_memory
@@ -122,17 +121,10 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> long long
   FrontDense<scalar_t,integer_t>::node_factor_nonzeros() const {
-    if (!positive_definite_) return F_t::node_factor_nonzeros();
+    if (!this->try_cholesky_) return F_t::node_factor_nonzeros();
     // the blocks as stored: L, F21 L^-H and no F12 after Cholesky,
     // also F12 after LU if the pivot block was not positive definite
     return F11_.nonzeros() + F12_.nonzeros() + F21_.nonzeros();
-  }
-
-  template<typename scalar_t,typename integer_t> long long
-  FrontDense<scalar_t,integer_t>::dense_node_factor_nonzeros() const {
-    // the estimate before the factorization: no F12 with Cholesky
-    long long dsep = dim_sep(), dupd = dim_upd();
-    return dsep * (dsep + (positive_definite_ ? 1 : 2) * dupd);
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -141,7 +133,7 @@ namespace strumpack {
     // F11_ is empty in a front this process did not factor (in a
     // distributed tree it also stores the siblings of its fronts);
     // the root of a Schur complement is not factored
-    if (!positive_definite_ || this->schur_root_ || !this->dim_sep() ||
+    if (!this->try_cholesky_ || this->schur_root_ || !this->dim_sep() ||
         F11_.rows() == 0)
       return;
     n++;
@@ -303,7 +295,7 @@ namespace strumpack {
    int etree_level, int task_depth) {
     ReturnCode err_code = ReturnCode::SUCCESS;
     if (this->schur_root_) return err_code;
-    cholesky_ = positive_definite_ && dim_sep() &&
+    cholesky_ = this->try_cholesky_ && dim_sep() &&
       factor_Cholesky(task_depth);
     if (cholesky_) return err_code;
     if (dim_sep()) {

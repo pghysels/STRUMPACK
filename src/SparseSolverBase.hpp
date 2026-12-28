@@ -178,9 +178,43 @@ namespace strumpack {
      * not, it will call reorder.
      *
      * \return error code
-     * \see set_matrix, set_csr_matrix
+     * \see set_matrix, set_csr_matrix, Cholesky
      */
     ReturnCode factor();
+
+    /**
+     * Perform numerical factorization of the sparse input matrix by
+     * Cholesky, instead of by LU as factor() does. The matrix must be
+     * positive definite, and symmetric or, for a complex scalar type,
+     * Hermitian (not complex symmetric). Both its triangles must be
+     * set (SparseSolver::set_lower_triangle_matrix() does not). This
+     * takes half the flops of LU, and about 40% less memory for the
+     * factors, which the next solves use.
+     *
+     * No option needs to be set. Like factor(), this calls reorder()
+     * if the matrix has not been reordered, but without matching and
+     * equilibration, which would make the matrix unsymmetric.
+     *
+     * What cannot be factored by Cholesky is factored by LU instead,
+     * with a warning: a front whose pivot block is not positive
+     * definite (see Cholesky_fronts()), or the whole matrix
+     *  - if reorder() was called before, for its arguments for
+     *    instance, and applied a matching (disable it with
+     *    SPOptions::set_matching()) or an equilibration;
+     *  - with compression;
+     *  - on the GPU, unless with CUDA, SparseSolver and a real scalar
+     *    type: then this uses the GPU code for symmetric positive
+     *    definite matrices, which has no fallback to LU.
+     *
+     * With SLATE, the distributed fronts are always factored by LU.
+     *
+     * When the matrix values are updated, solve() and the other
+     * routines that call factor() if needed call this again instead.
+     *
+     * \return error code
+     * \see factor, Cholesky_fronts
+     */
+    ReturnCode Cholesky();
 
     /**
      * OBSOLETE if the factors fit in device memory they will already
@@ -448,13 +482,12 @@ namespace strumpack {
     ReturnCode subnormals(std::size_t& ns, std::size_t& nz);
 
     /**
-     * For the last numerical factorization with the dense fronts
-     * factored by Cholesky (see SPOptions::enable_positive_definite):
-     * n is the number of these fronts and nLU the number of them whose
-     * pivot block was not Hermitian positive definite, and which were
-     * factored by LU instead. Both are 0 if this path is not used or
-     * before a factorization. This is collective, and gives the same
-     * numbers on all processes.
+     * For the last numerical factorization, by Cholesky(): n is the
+     * number of fronts to be factored by Cholesky, and nLU the number
+     * of them whose pivot block was not Hermitian positive definite,
+     * and which were factored by LU instead. Both are 0 after
+     * factor(), before a factorization, and on the GPU. This is
+     * collective, and gives the same numbers on all processes.
      *
      * \param n number of fronts factored by Cholesky or, failing
      * that, by LU
@@ -483,6 +516,14 @@ namespace strumpack {
     void delete_factors();
 
   protected:
+    // For the routines that need the factors: factor() for a new
+    // matrix, and after the matrix values were updated the last
+    // factorization again, by factor() or by Cholesky().
+    ReturnCode refactor();
+
+    // whether setup_tree can make GPU fronts for Cholesky()
+    virtual bool has_GPU_Cholesky() const { return false; }
+
     virtual void setup_tree() = 0;
     virtual void setup_reordering() = 0;
     virtual
@@ -552,8 +593,7 @@ namespace strumpack {
     std::ostream* rank_out_ = nullptr;
     bool factored_ = false;
     bool reordered_ = false;
-    // the dense fronts are made to be factored by Cholesky (see
-    // SPOptions::enable_symmetric), chosen in reorder()
+    // the matrix is reordered for Cholesky(), or last factored by it
     bool cholesky_ = false;
     int Krylov_its_ = 0;
 
@@ -572,12 +612,16 @@ namespace strumpack {
 
   private:
     ReturnCode schur_error(const std::string& msg) const;
-    ReturnCode check_schur_variables(const int* p) const;
+    ReturnCode check_schur_variables(const int* p, MatchingJob job) const;
     ReturnCode schur_solve(const DenseM_t& b, DenseM_t& x, bool expand);
 
     ReturnCode reorder_internal(const int* p, int base,
                                 int nx, int ny, int nz,
-                                int components, int width);
+                                int components, int width,
+                                bool cholesky=false);
+    ReturnCode factor_internal(bool cholesky);
+    // whether Cholesky() can factor the matrix, a warning says why not
+    bool can_Cholesky() const;
 
     virtual void delete_factors_internal() = 0;
   };

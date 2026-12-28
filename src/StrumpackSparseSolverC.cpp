@@ -338,6 +338,10 @@ extern "C" {
     switch_precision_return_as(factor(), STRUMPACK_RETURN_CODE);
   }
 
+  STRUMPACK_RETURN_CODE STRUMPACK_Cholesky(STRUMPACK_SparseSolver S) {
+    switch_precision_return_as(Cholesky(), STRUMPACK_RETURN_CODE);
+  }
+
   STRUMPACK_RETURN_CODE STRUMPACK_inertia(STRUMPACK_SparseSolver S,
                                           int* neg, int* zero, int* pos) {
     auto ierr = strumpack::ReturnCode::SUCCESS;

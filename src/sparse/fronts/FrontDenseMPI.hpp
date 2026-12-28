@@ -63,8 +63,7 @@ namespace strumpack {
     FrontDenseMPI(integer_t sep,
                   integer_t sep_begin, integer_t sep_end,
                   std::vector<integer_t>& upd,
-                  const MPIComm& comm, int P,
-                  bool positive_definite=false);
+                  const MPIComm& comm, int P);
     FrontDenseMPI(const FDMPI_t&) = delete;
     FrontDenseMPI& operator=(FDMPI_t const&) = delete;
 
@@ -124,8 +123,11 @@ namespace strumpack {
     std::string type() const override { return "FrontDenseMPI"; }
 
     long long node_factor_nonzeros() const override;
-    long long dense_node_factor_nonzeros() const override;
 
+    // SLATE factors the distributed fronts by LU
+#if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
+    bool has_Cholesky() const override { return true; }
+#endif
     void node_Cholesky_fronts(std::size_t& n, std::size_t& nLU)
       const override;
     // true on the processes outside of the grid, which hold no part of
@@ -142,9 +144,6 @@ namespace strumpack {
     // F11_ holds the inverse of L11 (strictly lower part), of U11,
     // instead of the factor (see SPOptions::enable_selective_inversion)
     bool inverted_L_ = false, inverted_U_ = false;
-    // factor the pivot block F11 by Cholesky if it is positive
-    // definite, else by LU (see is_Cholesky in FrontFactory.hpp)
-    bool positive_definite_ = false;
     // F11_ holds L of F11 = L L^H (its strict upper triangle is zero),
     // F21_ holds F21 L^-H, F12_ is empty and piv is not used; the
     // same on all processes of the grid (PxPOTRF's info is global)

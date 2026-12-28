@@ -26,14 +26,14 @@
  *             Division).
  *
  */
-// Cholesky factorization of the dense fronts (enable_symmetric() and
-// enable_positive_definite(), MatchingJob::NONE) against LU, with the
-// distributed (SparseSolverMPIDist) and the sequential solver, for
-// float, double, complex<float> and complex<double>, and 32 and 64 bit
-// integers. The matrix is the 7-point Laplacian of a 16^3 grid, made
-// Hermitian for a complex scalar type by a coupling of modulus 1 in the
-// x direction (which keeps the spectrum of the real Laplacian). The
-// checks, against LU on the same matrix:
+// Cholesky(), the Cholesky factorization of the dense fronts, against
+// factor(), LU, with the distributed (SparseSolverMPIDist) and the
+// sequential solver, for float, double, complex<float> and
+// complex<double>, and 32 and 64 bit integers, on the CPU. The matrix
+// is the 7-point Laplacian of a 16^3 grid, made Hermitian for a complex
+// scalar type by a coupling of modulus 1 in the x direction (which
+// keeps the spectrum of the real Laplacian). The checks, against LU on
+// the same matrix:
 //  - positive definite: no front falls back to LU, the solutions agree,
 //    the factors have fewer nonzeros, the inertia is (0, 0, N) and the
 //    pivot growth of the sequential solver is LU's;
@@ -49,8 +49,8 @@
 //    update blocks of its children, distributed fronts on 4 or more
 //    processes, factored by Cholesky;
 //  - singular, one unknown decoupled with a zero diagonal entry, with
-//    replace_tiny_pivots: one front falls back, factor() returns what it
-//    returns with LU, and the solutions agree;
+//    replace_tiny_pivots: one front falls back, Cholesky() returns what
+//    factor() returns, and the solutions agree;
 //  - a dense matrix positive definite but for its last pivot: one front
 //    by LU, restored exactly, so the solution is LU's to the bit;
 //  - for a complex scalar type, the diagonal shifted by an imaginary
@@ -63,7 +63,10 @@
 //  - the matrix values updated from positive definite to indefinite and
 //    back, refactored, with selective inversion of the distributed
 //    fronts;
-//  - the Schur complement onto a plane of the grid (set_schur_variables).
+//  - the Schur complement onto a plane of the grid (set_schur_variables);
+//  - sequences of factor(), Cholesky(), reorder(), set_matrix() and
+//    update_matrix_values() with one solver object and the default
+//    options, see test_calls.
 #include <iostream>
 #include <vector>
 #include <complex>
@@ -133,35 +136,36 @@ rank_one_update(integer_t N, scalar_t cx, double s) {
   return CSRMatrix<scalar_t,integer_t>(N, ptr.data(), ind.data(), val.data());
 }
 
-// the options of the LU and of the Cholesky solvers
+// The options of the LU and of the Cholesky solvers. Cholesky() uses no
+// matching, this gives LU the same ordering.
 template<typename Solver> void
-set_options(Solver& s, bool chol, bool replace_tiny=false) {
+set_options(Solver& s, bool replace_tiny=false) {
   s.options().set_verbose(false);
+  s.options().disable_gpu();
   s.options().set_matching(MatchingJob::NONE);
   s.options().set_Krylov_solver(KrylovSolver::DIRECT);
   if (replace_tiny) s.options().enable_replace_tiny_pivots();
-  if (chol) {
-    s.options().enable_symmetric();
-    s.options().enable_positive_definite();
-  }
 }
 
-// Solve A x = b by LU or with the Cholesky fronts (chol), with the
-// geometric nested dissection of an ngeo^3 grid if ngeo > 0; b and x:
-// three columns of m rows (the local rows of the distributed solver, or
-// all rows), the first one solved alone and the other two together.
-// Returns the code of factor(); the counts of the fronts (n, nLU) and
-// of the factors' nonzeros (nnz).
+template<typename Solver> ReturnCode factor(Solver& s, bool chol) {
+  return chol ? s.Cholesky() : s.factor();
+}
+
+// Solve A x = b by LU or by Cholesky (chol), with the geometric nested
+// dissection of an ngeo^3 grid if ngeo > 0, from a call to reorder();
+// b and x: three columns of m rows (the local rows of the distributed
+// solver, or all rows), the first one solved alone and the other two
+// together. Returns the code of the factorization; the counts of the
+// fronts (n, nLU) and of the factors' nonzeros (nnz).
 template<typename scalar_t,typename Solver> ReturnCode
 solve(Solver& s, bool chol, bool replace_tiny, int ngeo, int m,
       const scalar_t* b, scalar_t* x, size_t& n, size_t& nLU,
       long long& nnz) {
-  set_options(s, chol, replace_tiny);
+  set_options(s, replace_tiny);
   if (ngeo) s.options().set_reordering_method(ReorderingStrategy::GEOMETRIC);
   ReturnCode ef = ReturnCode::SUCCESS;
-  if ((ngeo ? s.reorder(ngeo, ngeo, ngeo) : s.reorder()) !=
-      ReturnCode::SUCCESS ||
-      ((ef = s.factor()) != ReturnCode::SUCCESS && !replace_tiny) ||
+  if ((ngeo && s.reorder(ngeo, ngeo, ngeo) != ReturnCode::SUCCESS) ||
+      ((ef = factor(s, chol)) != ReturnCode::SUCCESS && !replace_tiny) ||
       s.solve(b, x) != ReturnCode::SUCCESS ||
       s.solve(2, b+m, m, x+m, m) != ReturnCode::SUCCESS) {
     cout << "problem with the reordering, factorization or solve" << endl;
@@ -245,13 +249,13 @@ check_SPD(const string& name, SparseSolverBase<scalar_t,integer_t>& lu,
   return ok ? 0 : 1;
 }
 
-// Solve with LU and with the Cholesky fronts, distributed and then
-// sequential (on rank 0 only), and compare (check), with the inertia and
-// the pivot growth if no front is expected to fall back (check_SPD).
-// tol is relative to the machine epsilon of the scalar type, and so is
-// the bound on the backward errors. With replace_tiny, the tiny pivots
-// are replaced and factor() may return another code than SUCCESS, the
-// same for LU and Cholesky; b is zero in row zero_row (if >= 0). With
+// Solve by LU and by Cholesky, distributed and then sequential (on
+// rank 0 only), and compare (check), with the inertia and the pivot
+// growth if no front is expected to fall back (check_SPD). tol is
+// relative to the machine epsilon of the scalar type, and so is the
+// bound on the backward errors. With replace_tiny, the tiny pivots are
+// replaced and factor() and Cholesky() may return another code than
+// SUCCESS, the same for both; b is zero in row zero_row (if >= 0). With
 // ngeo > 0, the geometric nested dissection of an ngeo^3 grid.
 template<typename scalar_t,typename integer_t> int
 test_SPD(const string& name, const CSRMatrix<scalar_t,integer_t>& A,
@@ -308,8 +312,8 @@ test_SPD(const string& name, const CSRMatrix<scalar_t,integer_t>& A,
     auto e1 = solve(chol, true, replace_tiny, ngeo, N, b.data(), xC.data(),
                     n1, nLU1, nnz1);
     if (n0 || nLU0 || e0 != e1) {
-      cout << "sequential: LU counted Cholesky fronts, or factor() returned"
-           << " another code: TEST FAILED" << endl;
+      cout << "sequential: LU counted Cholesky fronts, or Cholesky()"
+           << " returned another code: TEST FAILED" << endl;
       fails++;
     }
     auto be = backward_error(A, N, b.data(), xC.data()),
@@ -327,8 +331,8 @@ test_SPD(const string& name, const CSRMatrix<scalar_t,integer_t>& A,
 }
 
 // The values of A0 updated to those of A1 and back (the same sparsity
-// pattern), refactored and solved each time with LU and with the
-// Cholesky fronts, distributed with selective inversion, and
+// pattern), refactored by solve(), by LU after factor() and by Cholesky
+// after Cholesky(), distributed with selective inversion, and
 // sequential. fb0, fb1: the fronts expected to fall back with A0, A1.
 template<typename scalar_t,typename integer_t> int
 test_refactor(const CSRMatrix<scalar_t,integer_t>& A0,
@@ -367,12 +371,14 @@ test_refactor(const CSRMatrix<scalar_t,integer_t>& A0,
     vector<scalar_t> bl(b.begin()+lo, b.begin()+lo+m), xl(m), xlC(m);
     StrumpackSparseSolverMPIDist<scalar_t,integer_t> lu(MPI_COMM_WORLD, false),
       chol(MPI_COMM_WORLD, false);
-    set_options(lu, false);
-    set_options(chol, true);
+    set_options(lu);
+    set_options(chol);
     lu.options().enable_selective_inversion();
     chol.options().enable_selective_inversion();
     lu.set_matrix(D0);
     chol.set_matrix(D0);
+    factor(lu, false);
+    factor(chol, true);
     for (int i=0; i<3; i++) {
       if (i) {
         lu.update_matrix_values(i == 1 ? D1 : D0);
@@ -394,10 +400,12 @@ test_refactor(const CSRMatrix<scalar_t,integer_t>& A0,
   if (!rank) {
     vector<scalar_t> xLU(N), xC(N);
     StrumpackSparseSolver<scalar_t,integer_t> lu(false), chol(false);
-    set_options(lu, false);
-    set_options(chol, true);
+    set_options(lu);
+    set_options(chol);
     lu.set_matrix(A0);
     chol.set_matrix(A0);
+    factor(lu, false);
+    factor(chol, true);
     for (int i=0; i<3; i++) {
       if (i) {
         lu.update_matrix_values(i == 1 ? A1 : A0);
@@ -420,14 +428,16 @@ test_refactor(const CSRMatrix<scalar_t,integer_t>& A0,
   return fails;
 }
 
-// The Schur complement onto the variables vars, with LU and with the
-// Cholesky fronts, distributed and sequential. It is assembled from the
-// update blocks of the fronts, which must be Hermitian in full.
+// The Schur complement onto the variables vars, by LU and by Cholesky,
+// distributed and sequential. It is assembled from the update blocks of
+// the fronts, which must be Hermitian in full. Schur variables do not
+// allow matching, Cholesky() does not use it whatever the option.
 template<typename scalar_t,typename integer_t> int
 test_Schur(const CSRMatrix<scalar_t,integer_t>& A,
            const vector<integer_t>& vars, double tol) {
   using real_t = typename RealType<scalar_t>::value_type;
   const double eps = numeric_limits<real_t>::epsilon();
+  const auto job = MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING;
   int rank, fails = 0;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   if (!rank) cout << "# Schur complement onto " << vars.size()
@@ -457,9 +467,11 @@ test_Schur(const CSRMatrix<scalar_t,integer_t>& A,
       chol(MPI_COMM_WORLD, false);
     DenseMatrix<scalar_t> SLU, S;
     for (auto s : {&lu, &chol}) {
-      set_options(*s, s == &chol);
+      set_options(*s);
+      if (s == &chol) s->options().set_matching(job);
       s->set_matrix(Adist);
       s->set_schur_variables(vars.size(), vars.data());
+      factor(*s, s == &chol);
     }
     if (lu.get_schur_complement(SLU) != ReturnCode::SUCCESS ||
         chol.get_schur_complement(S) != ReturnCode::SUCCESS) {
@@ -472,9 +484,11 @@ test_Schur(const CSRMatrix<scalar_t,integer_t>& A,
     StrumpackSparseSolver<scalar_t,integer_t> lu(false), chol(false);
     DenseMatrix<scalar_t> SLU, S;
     for (auto s : {&lu, &chol}) {
-      set_options(*s, s == &chol);
+      set_options(*s);
+      if (s == &chol) s->options().set_matching(job);
       s->set_matrix(A);
       s->set_schur_variables(vars.size(), vars.data());
+      factor(*s, s == &chol);
     }
     if (lu.get_schur_complement(SLU) != ReturnCode::SUCCESS ||
         chol.get_schur_complement(S) != ReturnCode::SUCCESS) {
@@ -484,6 +498,94 @@ test_Schur(const CSRMatrix<scalar_t,integer_t>& A,
     fails += compare("sequential", SLU, S);
   }
   MPI_Bcast(&fails, 1, MPI_INT, 0, MPI_COMM_WORLD);
+  return fails;
+}
+
+// Sequences of calls with the solver object s and the default options,
+// so that LU uses matching and equilibration. A and B are positive
+// definite, B = D A D badly scaled, and C is not symmetric; all have
+// the same sparsity pattern. Nothing of the previous factorizations may
+// be left in the solutions. After each step: whether the matrix was
+// factored by Cholesky, the componentwise backward error, and after
+// Cholesky the inertia, which is not available after a matching.
+template<typename Solver,typename Matrix> int
+test_calls(const string& name, Solver& s, const Matrix& A, const Matrix& B,
+           const Matrix& C, int m, bool root) {
+  vector<double> b(m), x(m);
+  auto rgen = random::make_default_random_generator<double>();
+  for (auto& bi : b) bi = rgen->get();
+  int fails = 0;
+  auto solve = [&](const string& calls, const Matrix& M, bool chol) {
+    auto err = s.solve(b.data(), x.data());
+    double be = M.max_scaled_residual(x.data(), b.data());
+    size_t n, nLU;
+    s.Cholesky_fronts(n, nLU);
+    bool ok = err == ReturnCode::SUCCESS && be <= 1e-11 &&
+      (chol ? n > 0 && nLU == 0 : n == 0);
+    if (chol) {
+      int neg, zero, pos;
+      ok = s.inertia(neg, zero, pos) == ReturnCode::SUCCESS && ok &&
+        neg == 0 && zero == 0 && pos == M.size();
+    }
+    if (root) {
+      cout << "# " << name << ": " << calls << " solve(): "
+           << (n ? "Cholesky" : "LU") << ", backward error = " << be << endl;
+      if (!ok) cout << name << ": TEST FAILED" << endl;
+    }
+    if (!ok) fails++;
+  };
+  s.options().disable_gpu();
+  s.options().set_Krylov_solver(KrylovSolver::DIRECT);
+  const auto job = s.options().matching();
+  s.set_matrix(B);
+  solve("set_matrix(B)", B, false);
+  s.set_matrix(A);
+  s.Cholesky();
+  solve("set_matrix(A) Cholesky()", A, true);
+  s.factor(); // it is already factored
+  solve("factor()", A, true);
+  s.update_matrix_values(B);
+  solve("update_matrix_values(B)", B, true);
+  s.update_matrix_values(C);
+  s.factor();
+  solve("update_matrix_values(C) factor()", C, false);
+  s.update_matrix_values(A);
+  solve("update_matrix_values(A)", A, false);
+  s.update_matrix_values(A);
+  s.Cholesky();
+  solve("update_matrix_values(A) Cholesky()", A, true);
+  s.set_matrix(B);
+  s.Cholesky();
+  solve("set_matrix(B) Cholesky()", B, true);
+  size_t ns, nz;
+  s.set_matrix(C);
+  s.subnormals(ns, nz); // calls factor()
+  solve("set_matrix(C) subnormals()", C, false);
+  // the matching of reorder() makes the matrix unsymmetric
+  s.set_matrix(A);
+  s.reorder();
+  s.Cholesky();
+  solve("set_matrix(A) reorder() Cholesky()", A, false);
+  // Cholesky() left the options as they were, and the solves do not
+  // depend on a change after reorder()
+  if (job == MatchingJob::NONE || s.options().matching() != job) {
+    if (root) cout << name << ": options changed, TEST FAILED" << endl;
+    fails++;
+  }
+  s.options().set_matching(MatchingJob::NONE);
+  solve("set_matching(NONE)", A, false);
+  s.set_matrix(A);
+  s.reorder();
+  s.Cholesky();
+  solve("set_matrix(A) reorder() Cholesky()", A, true);
+  // the equilibration of reorder() makes the matrix unsymmetric
+  s.set_matrix(B);
+  s.reorder();
+  s.Cholesky();
+  solve("set_matrix(B) reorder() Cholesky()", B, false);
+  s.set_matrix(A);
+  s.Cholesky();
+  solve("set_matrix(A) Cholesky()", A, true);
   return fails;
 }
 
@@ -538,6 +640,33 @@ test_all(int n, int n2, scalar_t cx, bool more) {
   return fails;
 }
 
+// test_calls with the distributed solver, and with the sequential one
+// on rank 0
+int test_calls(int n) {
+  int rank, fails = 0;
+  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  auto A = Laplacian3d<double,int>(n, 1., 0., -1), B = A, C = A;
+  for (int i=0; i<A.size(); i++)
+    for (int k=A.ptr(i); k<A.ptr(i+1); k++) {
+      const int j = A.ind(k);
+      B.val(k) *= pow(10., i % 5) * pow(10., j % 5);
+      if (j == i+1) C.val(k) = -.2;
+    }
+  if (!rank) cout << "# sequences of calls" << endl;
+  {
+    CSRMatrixMPI<double,int> Ad(&A, MPI_COMM_WORLD, false),
+      Bd(&B, MPI_COMM_WORLD, false), Cd(&C, MPI_COMM_WORLD, false);
+    StrumpackSparseSolverMPIDist<double,int> s(MPI_COMM_WORLD, false);
+    fails += test_calls("distributed", s, Ad, Bd, Cd, Ad.local_rows(), !rank);
+  }
+  if (!rank) {
+    StrumpackSparseSolver<double,int> s(false);
+    fails += test_calls("sequential", s, A, B, C, A.size(), true);
+  }
+  MPI_Bcast(&fails, 1, MPI_INT, 0, MPI_COMM_WORLD);
+  return fails;
+}
+
 int main(int argc, char* argv[]) {
   int thread_level, rank;
   MPI_Init_thread(&argc, &argv, MPI_THREAD_MULTIPLE, &thread_level);
@@ -545,13 +674,13 @@ int main(int argc, char* argv[]) {
   // the shifts and tolerances of the cases are chosen for these grids
   const int n = 16, n2 = 12;
   if (!rank)
-    cout << "# Cholesky fronts against LU on a " << n << "^3 grid"
-         << endl;
+    cout << "# Cholesky against LU on a " << n << "^3 grid" << endl;
   int ierr = test_all<double,int>(n, n2, 1., true) +
     test_all<complex<double>,int>(n, n2, polar(1., .3), true) +
     test_all<float,int>(n, n2, 1.f, false) +
     test_all<complex<float>,int>(n, n2, polar(1.f, .3f), false) +
-    test_all<double,long long int>(n, n2, 1., false);
+    test_all<double,long long int>(n, n2, 1., false) +
+    test_calls(n2);
   if (!rank)
     cout << (ierr ? "TEST FAILED" : "TEST PASSED") << endl;
   scalapack::Cblacs_exit(1);

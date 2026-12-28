@@ -131,6 +131,13 @@ namespace strumpack {
     void set_schur_root() { schur_root_ = true; }
 
     /**
+     * Whether the next factorizations of the fronts of this subtree
+     * are by Cholesky, or by LU (the default). Fronts without a
+     * Cholesky factorization keep LU.
+     */
+    void set_Cholesky(bool chol);
+
+    /**
      * The Schur complement, the F11 block of the root front with
      * Schur variables (empty for front types without it). A
      * distributed front gathers it on the root of its communicator.
@@ -173,9 +180,9 @@ namespace strumpack {
                        integer_t& pos) const;
     ReturnCode subnormals(std::size_t& ns, std::size_t& nz) const;
     ReturnCode pivot_growth(scalar_t& pgL, scalar_t& pgU) const;
-    // the fronts of this subtree made to factor their pivot block by
-    // Cholesky (n) and those of them factored by LU instead, as their
-    // pivot block was not positive definite (nLU), added to n and nLU
+    // the fronts of this subtree to be factored by Cholesky (n) and
+    // those of them factored by LU instead, as their pivot block was
+    // not positive definite (nLU), added to n and nLU
     void Cholesky_fronts(std::size_t& n, std::size_t& nLU) const;
     // whether the update block of this factored front is Hermitian to
     // the bit, as after a Cholesky factorization (FrontDense,
@@ -474,6 +481,8 @@ namespace strumpack {
     std::vector<integer_t> upd_;
     std::unique_ptr<F_t> lchild_, rchild_;
     bool schur_root_ = false;
+    // to be factored by Cholesky, see set_Cholesky
+    bool try_cholesky_ = false;
 
     // cached result of upd_to_parent, used in the solve phase
     mutable std::vector<std::size_t> upd2pa_;
@@ -510,11 +519,13 @@ namespace strumpack {
                                          scalar_t& pgU) const {
       return ReturnCode::INACCURATE_INERTIA;
     }
+    virtual bool has_Cholesky() const { return false; }
     virtual void node_Cholesky_fronts(std::size_t&, std::size_t&) const {}
 
+    // Cholesky does not store F12
     virtual long long dense_node_factor_nonzeros() const {
       long long dsep = dim_sep(), dupd = dim_upd();
-      return dsep * (dsep + 2 * dupd);
+      return dsep * (dsep + (try_cholesky_ ? 1 : 2) * dupd);
     }
 
   private:

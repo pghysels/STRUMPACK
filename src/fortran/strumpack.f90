@@ -171,6 +171,7 @@ module strumpack
  public :: STRUMPACK_reorder
  public :: STRUMPACK_reorder_regular
  public :: STRUMPACK_factor
+ public :: STRUMPACK_Cholesky
  public :: STRUMPACK_inertia
  public :: STRUMPACK_move_to_gpu
  public :: STRUMPACK_remove_from_gpu
@@ -417,6 +418,15 @@ end function
 
 function STRUMPACK_factor(s) &
 bind(C, name="STRUMPACK_factor") &
+result(fresult)
+use, intrinsic :: ISO_C_BINDING
+import :: strumpack_sparsesolver
+type(STRUMPACK_SparseSolver), intent(in), value :: s
+integer(C_INT) :: fresult
+end function
+
+function STRUMPACK_Cholesky(s) &
+bind(C, name="STRUMPACK_Cholesky") &
 result(fresult)
 use, intrinsic :: ISO_C_BINDING
 import :: strumpack_sparsesolver

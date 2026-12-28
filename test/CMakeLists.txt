@@ -184,12 +184,10 @@ if(STRUMPACK_USE_MPI)
       ${CMAKE_CURRENT_BINARY_DIR}/test_dense_cholesky_mpi)
     set_property(TEST "user_test_dense_cholesky_mpi_${np}" PROPERTY ENVIRONMENT "OMP_NUM_THREADS=2")
   endforeach()
-  # the Cholesky fronts are not used with the GPU, the test does not
-  # disable it; with SLATE the distributed fronts are factored by LU.
-  # 1, 2, 5 (a grid with an inactive process) and 8 processes with one
-  # thread, 1 process with 4 threads and 2 with 2
-  if(NOT STRUMPACK_USE_SLATE_SCALAPACK AND NOT STRUMPACK_USE_CUDA AND
-      NOT STRUMPACK_USE_HIP AND NOT STRUMPACK_USE_SYCL)
+  # Cholesky on the CPU; with SLATE the distributed fronts are factored
+  # by LU. 1, 2, 5 (a grid with an inactive process) and 8 processes
+  # with one thread, 1 process with 4 threads and 2 with 2
+  if(NOT STRUMPACK_USE_SLATE_SCALAPACK)
     add_executable(test_SPD_mpi test_SPD_mpi.cpp)
     target_link_libraries(test_SPD_mpi strumpack)
     foreach(np 1 2 5 8)

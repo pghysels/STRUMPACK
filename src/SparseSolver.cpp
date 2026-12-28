@@ -57,10 +57,26 @@ namespace strumpack {
   SparseSolver<scalar_t,integer_t>::~SparseSolver() = default;
 
 
+  template<typename scalar_t,typename integer_t> bool
+  SparseSolver<scalar_t,integer_t>::has_GPU_Cholesky() const {
+#if defined(STRUMPACK_USE_CUDA)
+    // FrontGPUSPD, with transposes that do not conjugate
+    return !is_complex<scalar_t>();
+#else
+    return false;
+#endif
+  }
+
   template<typename scalar_t,typename integer_t> void
   SparseSolver<scalar_t,integer_t>::setup_tree() {
+    auto opts = opts_;
+    if (this->cholesky_) {
+      // these select the GPU fronts for Cholesky, FrontGPUSPD
+      opts.enable_symmetric();
+      opts.enable_positive_definite();
+    }
     tree_.reset(new EliminationTree<scalar_t,integer_t>
-                (opts_, *mat_, nd_->tree()));
+                (opts, *mat_, nd_->tree()));
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -267,7 +283,7 @@ namespace strumpack {
     if (!this->factored_ &&
         (opts_.Krylov_solver() != KrylovSolver::GMRES) &&
         (opts_.Krylov_solver() != KrylovSolver::BICGSTAB)) {
-      ReturnCode ierr = this->factor();
+      ReturnCode ierr = this->refactor();
       // TODO there could be zero pivots, but replaced, and this
       // should still continue!!
       if (ierr != ReturnCode::SUCCESS) return ierr;

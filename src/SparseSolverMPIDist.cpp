@@ -269,7 +269,7 @@ namespace strumpack {
     if (!this->factored_ &&
         opts_.Krylov_solver() != KrylovSolver::GMRES &&
         opts_.Krylov_solver() != KrylovSolver::BICGSTAB) {
-      ReturnCode ierr = this->factor();
+      ReturnCode ierr = this->refactor();
       if (ierr != ReturnCode::SUCCESS) return ierr;
     }
 

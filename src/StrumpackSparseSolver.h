@@ -220,6 +220,8 @@ extern "C" {
 
   STRUMPACK_RETURN_CODE STRUMPACK_factor(STRUMPACK_SparseSolver S);
 
+  STRUMPACK_RETURN_CODE STRUMPACK_Cholesky(STRUMPACK_SparseSolver S);
+
   STRUMPACK_RETURN_CODE STRUMPACK_inertia(STRUMPACK_SparseSolver S,
                                           int* neg, int* zero, int* pos);
 

@@ -159,6 +159,12 @@ namespace strumpack {
 
   template<typename factor_t,typename refine_t,typename integer_t> ReturnCode
   SparseSolverMixedPrecisionMPIDist<factor_t,refine_t,integer_t>::
+  Cholesky() {
+    return solver_.Cholesky();
+  }
+
+  template<typename factor_t,typename refine_t,typename integer_t> ReturnCode
+  SparseSolverMixedPrecisionMPIDist<factor_t,refine_t,integer_t>::
   reorder(int nx, int ny, int nz) {
     return solver_.reorder(nx, ny, nz);
   }

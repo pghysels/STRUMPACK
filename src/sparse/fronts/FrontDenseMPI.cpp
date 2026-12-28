@@ -43,11 +43,9 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t>
   FrontDenseMPI<scalar_t,integer_t>::FrontDenseMPI
   (integer_t sep, integer_t sep_begin, integer_t sep_end,
-   std::vector<integer_t>& upd, const MPIComm& comm, int P,
-   bool positive_definite)
+   std::vector<integer_t>& upd, const MPIComm& comm, int P)
     : FrontMPI<scalar_t,integer_t>
-    (sep, sep_begin, sep_end, upd, comm, P),
-      positive_definite_(positive_definite) {
+    (sep, sep_begin, sep_end, upd, comm, P) {
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -109,20 +107,13 @@ namespace strumpack {
       return FMPI_t::node_factor_nonzeros();
   }
 
-  template<typename scalar_t,typename integer_t> long long
-  FrontDenseMPI<scalar_t,integer_t>::dense_node_factor_nonzeros() const {
-    // the estimate before the factorization: no F12 with Cholesky
-    long long dsep = this->dim_sep(), dupd = this->dim_upd();
-    return dsep * (dsep + (positive_definite_ ? 1 : 2) * dupd);
-  }
-
   template<typename scalar_t,typename integer_t> void
   FrontDenseMPI<scalar_t,integer_t>::node_Cholesky_fronts
   (std::size_t& n, std::size_t& nLU) const {
     // once a front, on the root of its processes (a process also
     // stores the siblings of its fronts); the root of a Schur
     // complement is not factored
-    if (!positive_definite_ || this->schur_root_ || !this->dim_sep() ||
+    if (!this->try_cholesky_ || this->schur_root_ || !this->dim_sep() ||
         Comm().is_null() || !Comm().is_root())
       return;
     n++;
@@ -422,7 +413,7 @@ namespace strumpack {
     // rounding errors, from a complex symmetric matrix for instance,
     // makes F11 not Hermitian, and it is factored by LU.
     int chol[2] = {1, 1};
-    if (positive_definite_ && this->dim_sep()) {
+    if (this->try_cholesky_ && this->dim_sep()) {
       using real_t = typename RealType<scalar_t>::value_type;
       for (auto ch : {lchild_.get(), rchild_.get()})
         if (visit(ch) && !ch->Hermitian_CB()) chol[0] = 0;
@@ -444,7 +435,7 @@ namespace strumpack {
     double condL = 0., condU = 0.;
 #if !defined(STRUMPACK_USE_SLATE_SCALAPACK)
     // F11 by Cholesky if Hermitian positive definite, else by LU
-    cholesky_ = positive_definite_ && chol[1] &&
+    cholesky_ = this->try_cholesky_ && chol[1] &&
       factor_Cholesky(flops, chol[0]);
 #endif
     if (!cholesky_)

@@ -55,7 +55,7 @@ namespace strumpack {
 
   public:
     FrontDense(integer_t sep, integer_t sep_begin, integer_t sep_end,
-               std::vector<integer_t>& upd, bool positive_definite=false);
+               std::vector<integer_t>& upd);
 
     void release_work_memory(VectorPool<scalar_t>& workspace) override;
 
@@ -138,9 +138,6 @@ namespace strumpack {
     DenseMW_t F22_;
     std::vector<scalar_t,NoInit<scalar_t>> CBstorage_;
     std::vector<int> piv_; // regular int because it is passed to BLAS
-    // factor the pivot block F11 by Cholesky if it is positive
-    // definite, else by LU (see is_Cholesky in FrontFactory.hpp)
-    bool positive_definite_ = false;
     // F11_ holds L of F11 = L L^H (its strict upper triangle is zero),
     // F21_ holds F21 L^-H, F12_ is empty and piv_ is not used
     bool cholesky_ = false;
@@ -175,7 +172,7 @@ namespace strumpack {
     virtual ReturnCode node_pivot_growth(scalar_t& pgL,
                                          scalar_t& pgU) const override;
     long long node_factor_nonzeros() const override;
-    long long dense_node_factor_nonzeros() const override;
+    bool has_Cholesky() const override { return true; }
     void node_Cholesky_fronts(std::size_t& n, std::size_t& nLU)
       const override;
 
