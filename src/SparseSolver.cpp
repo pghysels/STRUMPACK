@@ -177,12 +177,12 @@ namespace strumpack {
   (DenseM_t& x, DenseM_t& xtmp) {
     integer_t N = matrix()->size(), d = x.cols();
     auto& P = reordering()->iperm();
-    if (opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
+    if (matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
       for (integer_t j=0; j<d; j++)
 #pragma omp parallel for
         for (integer_t i=0; i<N; i++)
           x(i, j) = x(i, j) / matching_.C[i];
-    if (opts_.matching() == MatchingJob::NONE)
+    if (matching_.job == MatchingJob::NONE)
       xtmp.copy(x);
     else
       for (integer_t j=0; j<d; j++)
@@ -216,14 +216,14 @@ namespace strumpack {
 #pragma omp parallel for
         for (integer_t i=0; i<N; i++)
           xtmp(i, j) = equil_.C[i] * xtmp(i, j);
-    if (opts_.matching() == MatchingJob::NONE)
+    if (matching_.job == MatchingJob::NONE)
       x.copy(xtmp);
     else {
       for (integer_t j=0; j<d; j++)
 #pragma omp parallel for
         for (integer_t i=0; i<N; i++)
           x(matching_.Q[i], j) = xtmp(i, j);
-      if (opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
+      if (matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
         for (integer_t j=0; j<d; j++)
 #pragma omp parallel for
           for (integer_t i=0; i<N; i++)
@@ -243,7 +243,7 @@ namespace strumpack {
       for (integer_t i=0; i<N; i++)
         R[i] *= equil_.R[i];
     if (this->reordered_ &&
-        opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
+        matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
       for (integer_t i=0; i<N; i++)
         R[i] *= matching_.R[i];
     for (integer_t j=0; j<d; j++)

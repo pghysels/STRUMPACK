@@ -134,7 +134,7 @@ namespace strumpack {
     neg = zero = pos = 0;
     // the root front with Schur variables is not factored
     if (!schur_.empty()) return schur_error("the inertia is not available");
-    if (opts_.matching() != MatchingJob::NONE)
+    if ((reordered_ ? matching_.job : opts_.matching()) != MatchingJob::NONE)
       return ReturnCode::INACCURATE_INERTIA;
     if (!this->factored_) {
       ReturnCode ierr = this->factor();
@@ -331,6 +331,10 @@ namespace strumpack {
     if (opts_.verbose() && is_root_)
       std::cout << "# matching job: " << get_description(opts_.matching())
                 << std::endl;
+    // nothing is kept from a previous matrix, the solves and
+    // update_matrix_values() use these
+    matching_ = MatchingData<scalar_t,integer_t>();
+    equil_ = Equilibration<scalar_t>();
     if (opts_.matching() != MatchingJob::NONE) {
       try {
         t1.time([&](){ matching_ = matrix()->matching(opts_.matching()); });
