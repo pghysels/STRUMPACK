@@ -81,7 +81,7 @@ if(@STRUMPACK_USE_MAGMA@) # STRUMPACK_USE_MAGMA
 endif()
 
 if(@STRUMPACK_USE_BPACK@) # STRUMPACK_USE_BPACK
-  find_dependency(ButterflyPACK)
+  find_dependency(ButterflyPACK 5.1.0)
 endif()
 
 if(@STRUMPACK_USE_SLATE@) # STRUMPACK_USE_SLATE

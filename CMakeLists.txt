@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(STRUMPACK VERSION 8.1.0 LANGUAGES CXX C Fortran)
+project(STRUMPACK VERSION 9.0.0 LANGUAGES CXX C Fortran)
 cmake_policy(SET CMP0074 NEW)
 
 option(STRUMPACK_USE_MPI     "Build with MPI support" ON)
@@ -810,7 +810,7 @@ install(EXPORT STRUMPACKTargets FILE strumpack-targets.cmake
 
 include(CMakePackageConfigHelpers)
 write_basic_package_version_file(strumpack-config-version.cmake
-  VERSION ${STRUMPACK_VERSION} COMPATIBILITY AnyNewerVersion)
+  VERSION ${STRUMPACK_VERSION} COMPATIBILITY SameMajorVersion)
 install(FILES "${CMAKE_BINARY_DIR}/strumpack-config-version.cmake"
   DESTINATION ${ConfigPackageLocation})
 
