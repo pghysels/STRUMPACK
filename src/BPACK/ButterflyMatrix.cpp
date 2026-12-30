@@ -270,8 +270,7 @@ namespace strumpack {
         dsp[p] = knn * first(p);
         cnt[p] = knn * (first(p+1) - first(p));
       }
-      MPI_Allgatherv(MPI_IN_PLACE, 0, MPI_DATATYPE_NULL, nns.data(),
-                     cnt.data(), dsp.data(), MPI_INT, comm.comm());
+      comm.all_gather_v(nns.data(), cnt.data(), dsp.data());
       return nns;
     }
 

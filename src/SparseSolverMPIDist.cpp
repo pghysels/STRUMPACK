@@ -174,8 +174,9 @@ namespace strumpack {
   // the ranks holding them in one exchange.  Rows are requested in sorted
   // order, and a block distribution makes the owners ascend with them, so
   // the sorted rows are the request buffer as they are, and the replies,
-  // placed in rank order, line up with them.  (Not MPIComm::all_to_all_v:
-  // it places what it receives starting from the receiving rank.)
+  // placed in rank order, line up with them.  (MPIComm::all_to_allv, not
+  // the vector-of-vectors all_to_all_v, which places what it receives
+  // starting from the receiving rank.)
   template<typename scalar_t,typename integer_t> bool
   SparseSolverMPIDist<scalar_t,integer_t>::gather_coordinates() {
     const int d = this->xyz_dim_, P = comm_.size(), rank = comm_.rank();
@@ -185,8 +186,8 @@ namespace strumpack {
     // rank, so all of them return here or none
     integer_t mine = integer_t(xyz_local_.size() / d);
     xyz_dist_.assign(P + 1, 0);
-    MPI_Allgather(&mine, 1, mpi_type<integer_t>(), xyz_dist_.data() + 1, 1,
-                  mpi_type<integer_t>(), comm_.comm());
+    xyz_dist_[rank + 1] = mine;
+    comm_.all_gather(xyz_dist_.data() + 1, 1);
     std::partial_sum(xyz_dist_.begin(), xyz_dist_.end(), xyz_dist_.begin());
     const auto& md = mat_mpi_->dist();
     if (!std::equal(xyz_dist_.begin(), xyz_dist_.end(), md.begin(), md.end()))
@@ -205,8 +206,7 @@ namespace strumpack {
     for (auto r : rows)
       nask[std::upper_bound(xyz_dist_.begin(), xyz_dist_.end(), r)
            - xyz_dist_.begin() - 1]++;
-    MPI_Alltoall(nask.data(), 1, MPI_INT, nget.data(), 1, MPI_INT,
-                 comm_.comm());
+    comm_.all_to_all(nask.data(), 1, nget.data());
     if (std::max(rows.size(), std::accumulate
                  (nget.begin(), nget.end(), std::size_t(0))) >
         std::size_t(std::numeric_limits<int>::max()))
@@ -218,21 +218,20 @@ namespace strumpack {
     }
     const std::size_t total = std::size_t(dget[P-1]) + nget[P-1];
     std::vector<integer_t> asked(total);
-    MPI_Alltoallv(rows.data(), nask.data(), dask.data(), mpi_type<integer_t>(),
-                  asked.data(), nget.data(), dget.data(),
-                  mpi_type<integer_t>(), comm_.comm());
+    comm_.all_to_allv(rows.data(), nask.data(), dask.data(),
+                      asked.data(), nget.data(), dget.data());
     const integer_t lo = xyz_dist_[rank];
     std::vector<double> reply(total * d);
     for (std::size_t i=0; i<total; i++)
       std::copy_n(xyz_local_.data() + std::size_t(asked[i] - lo) * d, d,
                   reply.data() + i * d);
+    // a point is d doubles
     MPI_Datatype point;
     MPI_Type_contiguous(d, MPI_DOUBLE, &point);
     MPI_Type_commit(&point);
     this->xyz_.resize(rows.size() * d);
-    MPI_Alltoallv(reply.data(), nget.data(), dget.data(), point,
-                  this->xyz_.data(), nask.data(), dask.data(), point,
-                  comm_.comm());
+    comm_.all_to_allv(reply.data(), nget.data(), dget.data(),
+                      this->xyz_.data(), nask.data(), dask.data(), point);
     MPI_Type_free(&point);
     this->xyz_rows_ = std::move(rows);
     if (opts_.verbose()) {

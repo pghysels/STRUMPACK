@@ -697,6 +697,19 @@ namespace strumpack {
     }
 
     /**
+     * As all_to_allv, with the elements of type Ttype: counts and
+     * displacements are in elements of Ttype (for instance a
+     * contiguous type of several T's).
+     */
+    template<typename T> void
+    all_to_allv(const T* sbuf, const int* scnts, const int* sdispls,
+                T* rbuf, const int* rcnts, const int* rdispls,
+                const MPI_Datatype Ttype) const {
+      MPI_Alltoallv(sbuf, scnts, sdispls, Ttype,
+                    rbuf, rcnts, rdispls, Ttype, comm_);
+    }
+
+    /**
      * Same as all_to_allv, but for sparse communication patterns,
      * where each rank sends to and receives from few other ranks:
      * only the non-empty messages are exchanged, with point-to-point

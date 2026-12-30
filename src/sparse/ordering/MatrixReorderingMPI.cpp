@@ -73,8 +73,7 @@ namespace strumpack {
       const std::size_t nk = keys.size();
       std::vector<int> to(nk), scnt(P, 0), rcnt(P), sdsp(P, 0), rdsp(P, 0);
       for (std::size_t k=0; k<nk; k++) scnt[to[k] = owner(keys[k])]++;
-      MPI_Alltoall(scnt.data(), 1, MPI_INT, rcnt.data(), 1, MPI_INT,
-                   comm.comm());
+      comm.all_to_all(scnt.data(), 1, rcnt.data());
       std::size_t nr = 0;
       for (int p=0; p<P; p++) nr += rcnt[p];
       if (std::max(nk, nr) > std::size_t(std::numeric_limits<int>::max()))
@@ -88,14 +87,12 @@ namespace strumpack {
       std::vector<std::size_t> slot(nk), pos(sdsp.begin(), sdsp.end());
       for (std::size_t k=0; k<nk; k++)
         sbuf[slot[k] = pos[to[k]]++] = keys[k];
-      MPI_Alltoallv(sbuf.data(), scnt.data(), sdsp.data(),
-                    mpi_type<integer_t>(), rbuf.data(), rcnt.data(),
-                    rdsp.data(), mpi_type<integer_t>(), comm.comm());
+      comm.all_to_allv(sbuf.data(), scnt.data(), sdsp.data(),
+                       rbuf.data(), rcnt.data(), rdsp.data());
 #pragma omp parallel for
       for (std::size_t i=0; i<nr; i++) rbuf[i] = answer(rbuf[i]);
-      MPI_Alltoallv(rbuf.data(), rcnt.data(), rdsp.data(),
-                    mpi_type<integer_t>(), sbuf.data(), scnt.data(),
-                    sdsp.data(), mpi_type<integer_t>(), comm.comm());
+      comm.all_to_allv(rbuf.data(), rcnt.data(), rdsp.data(),
+                       sbuf.data(), scnt.data(), sdsp.data());
       std::vector<integer_t> vals(nk);
       for (std::size_t k=0; k<nk; k++) vals[k] = sbuf[slot[k]];
       return vals;
@@ -369,8 +366,7 @@ namespace strumpack {
       h[r] = holders(perm_loc_[r]);
       for (int d=h[r].first; d<h[r].second; d++) scnt[d] += 2;
     }
-    MPI_Alltoall(scnt.data(), 1, MPI_INT, rcnt.data(), 1, MPI_INT,
-                 comm_->comm());
+    comm_->all_to_all(scnt.data(), 1, rcnt.data());
     std::size_t ns = 0, nr = 0;
     for (int p=0; p<P; p++) { ns += scnt[p]; nr += rcnt[p]; }
     if (std::max(ns, nr) > std::size_t(std::numeric_limits<int>::max()))
@@ -388,9 +384,8 @@ namespace strumpack {
         sbuf[pos[d]++] = lo + r;
       }
     h = std::vector<std::pair<int,int>>();
-    MPI_Alltoallv(sbuf.data(), scnt.data(), sdsp.data(),
-                  mpi_type<integer_t>(), rbuf.data(), rcnt.data(),
-                  rdsp.data(), mpi_type<integer_t>(), comm_->comm());
+    comm_->all_to_allv(sbuf.data(), scnt.data(), sdsp.data(),
+                       rbuf.data(), rcnt.data(), rdsp.data());
     iperm_loc_ = IndexWindow<integer_t>(ranges, -1);
     if (nr != 2 * iperm_loc_.size())
       throw std::logic_error
@@ -557,4 +552,3 @@ namespace strumpack {
   template class MatrixReorderingMPI<std::complex<double>,long long int>;
 
 } // end namespace strumpack
-
