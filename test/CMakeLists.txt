@@ -36,7 +36,12 @@ set_tests_properties("Download_sparse_test_matrices" PROPERTIES
 # Same as add_test(<name> <command> [args...]), but if one of the
 # arguments is a downloaded test matrix (<name>/<name>.mtx), the test
 # depends on the download fixture and is skipped when the matrix is
-# not available.
+# not available. Each test runs with 2 OpenMP threads and 1 OpenBLAS
+# thread: otherwise every process starts a thread for each hardware
+# thread it may run on (all of a socket for 3 or more MPI processes
+# with Open MPI), which on a large node makes these small tests many
+# times slower. A test can override this by setting its ENVIRONMENT
+# property afterwards.
 function(strumpack_add_test name)
   set(mtx "")
   foreach(arg IN LISTS ARGN)
@@ -54,6 +59,8 @@ function(strumpack_add_test name)
   else()
     add_test(${name} ${ARGN})
   endif()
+  set_tests_properties(${name} PROPERTIES
+    ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1")
 endfunction()
 
 strumpack_add_test("user_test_HSS_seq" ${CMAKE_CURRENT_BINARY_DIR}/test_HSS_seq T 100)

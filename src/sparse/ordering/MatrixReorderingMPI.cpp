@@ -117,8 +117,6 @@ namespace strumpack {
     dist_ = A.dist();
     perm_loc_.assign(A.local_rows(), 0);
     if (!is_parallel(opts.reordering_method())) {
-      auto rank = comm_->rank();
-      auto P = comm_->size();
       auto Aseq = A.gather_graph();
       SeparatorTree<integer_t> global_sep_tree;
       // the whole permutation, only on the root, which orders the
@@ -188,14 +186,9 @@ namespace strumpack {
         global_sep_tree.check();
       }
       scatter_perm(perm);
-      integer_t nbsep;
-      if (!rank) nbsep = global_sep_tree.separators();
-      comm_->broadcast(nbsep);
-      if (rank)
-        global_sep_tree = SeparatorTree<integer_t>(nbsep);
-      global_sep_tree.broadcast(*comm_);
-      ltree_ = global_sep_tree.subtree(rank, P);
-      tree_ = global_sep_tree.toptree(P);
+      perm = std::vector<integer_t>();
+      iperm = std::vector<integer_t>();
+      distribute_tree(global_sep_tree);
       ltree_.check();
       tree_.check();
       get_local_graphs(A);
@@ -287,16 +280,9 @@ namespace strumpack {
       Aseq.reset();
     }
     scatter_perm(perm);
-    auto rank = comm_->rank();
-    auto P = comm_->size();
-    integer_t nbsep;
-    if (!rank) nbsep = global_sep_tree.separators();
-    comm_->broadcast(nbsep);
-    if (rank)
-      global_sep_tree = SeparatorTree<integer_t>(nbsep);
-    global_sep_tree.broadcast(*comm_);
-    ltree_ = global_sep_tree.subtree(rank, P);
-    tree_ = global_sep_tree.toptree(P);
+    perm = std::vector<integer_t>();
+    iperm = std::vector<integer_t>();
+    distribute_tree(global_sep_tree);
     get_local_graphs(A);
     nested_dissection_print(opts, A.nnz());
     return 0;
@@ -317,6 +303,32 @@ namespace strumpack {
     MPI_Scatterv(perm.data(), cnt.data(), dsp.data(), mpi_type<integer_t>(),
                  perm_loc_.data(), int(perm_loc_.size()), mpi_type<integer_t>(),
                  0, comm_->comm());
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  MatrixReorderingMPI<scalar_t,integer_t>::distribute_tree
+  (SeparatorTree<integer_t>& global_sep_tree) {
+    const int P = comm_->size(), rank = comm_->rank();
+    const int tag = 7341;
+    // the top tree (2P-1 nodes) goes to all ranks
+    integer_t ntop = 0;
+    if (!rank) {
+      tree_ = global_sep_tree.toptree(P);
+      ntop = tree_.separators();
+    }
+    comm_->broadcast(ntop);
+    if (rank) tree_ = SeparatorTree<integer_t>(ntop);
+    tree_.broadcast(*comm_);
+    // each rank only gets its own subtree, extracted on the root one
+    // at a time
+    if (!rank) {
+      auto roots = global_sep_tree.subtree_roots(P);
+      for (int p=1; p<P; p++)
+        global_sep_tree.subtree_at(roots[p]).send(*comm_, p, tag);
+      ltree_ = global_sep_tree.subtree_at(roots[0]);
+    } else
+      ltree_ = SeparatorTree<integer_t>::recv(*comm_, 0, tag);
+    global_sep_tree = SeparatorTree<integer_t>();
   }
 
   template<typename scalar_t,typename integer_t> void

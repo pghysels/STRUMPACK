@@ -70,6 +70,19 @@ namespace strumpack {
     SeparatorTree<integer_t> subtree(integer_t p, integer_t P) const;
     SeparatorTree<integer_t> toptree(integer_t P) const;
 
+    /**
+     * The roots of the P subtrees, root p as subtree(p, P) takes it,
+     * or -1 for a p without a subtree.  One pass over the tree for all
+     * p, unlike calling subtree(p, P) for each p.
+     */
+    std::vector<integer_t> subtree_roots(integer_t P) const;
+
+    /**
+     * The subtree rooted at node sub_root (from subtree_roots), empty
+     * if sub_root is -1.
+     */
+    SeparatorTree<integer_t> subtree_at(integer_t sub_root) const;
+
     integer_t separators() const { return nr_seps_; }
 
     bool is_leaf(integer_t sep) const { return lch[sep] == -1; }
@@ -78,6 +91,10 @@ namespace strumpack {
 
 #if defined(STRUMPACK_USE_MPI)
     void broadcast(const MPIComm& c);
+    /** Blocking send to rank dest, to be received with recv. */
+    void send(const MPIComm& c, int dest, int tag) const;
+    /** Receive a tree sent with send from rank src. */
+    static SeparatorTree<integer_t> recv(const MPIComm& c, int src, int tag);
 #endif
 
     integer_t *sizes = nullptr,

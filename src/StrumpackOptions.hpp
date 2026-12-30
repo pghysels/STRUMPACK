@@ -864,21 +864,6 @@ namespace strumpack {
     void disable_openmp_tree() { use_openmp_tree_ = false; }
 
     /**
-     * Deprecated, has no effect. The distributed solver no longer
-     * keeps the whole permutation on every process: each process
-     * stores only the part of the permutation it needs. The option is
-     * kept so existing code and command lines keep working.
-     *
-     * \see disable_shared_permutation()
-     */
-    void enable_shared_permutation() { shared_perm_ = true; }
-
-    /**
-     * Deprecated, has no effect, see enable_shared_permutation().
-     */
-    void disable_shared_permutation() { shared_perm_ = false; }
-
-    /**
      * Enable selective inversion of the distributed (MPI) dense
      * fronts: after the LU factorization of the separator block F11 =
      * L11 U11 of a front distributed over several processes, L11 and
@@ -1455,13 +1440,6 @@ namespace strumpack {
     bool use_openmp_tree() const { return use_openmp_tree_; }
 
     /**
-     * Deprecated, has no effect (see enable_shared_permutation()).
-     *
-     * \see enable_shared_permutation()
-     */
-    bool use_shared_permutation() const { return shared_perm_; }
-
-    /**
      * Returns the number of GPU streams to use.
      */
     int gpu_streams() const { return gpu_streams_; }
@@ -1640,7 +1618,6 @@ namespace strumpack {
     bool print_comp_front_stats_ = false;
     ProportionalMapping prop_map_ = ProportionalMapping::FLOPS;
     bool use_openmp_tree_ = true;
-    bool shared_perm_ = false;
     bool selective_inversion_ = false;
     double si_max_cond_ = 1e3;
     bool use_symmetric_ = false;

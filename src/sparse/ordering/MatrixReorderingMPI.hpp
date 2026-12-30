@@ -204,6 +204,12 @@ namespace strumpack {
     /** this rank's part of the root's whole perm (only the root's is read) */
     void scatter_perm(const std::vector<integer_t>& perm);
     /**
+     * Set tree_ and ltree_ from the whole separator tree, which is only
+     * read on the root, and freed there: the top tree is broadcast and
+     * each rank only gets its own subtree.  Collective.
+     */
+    void distribute_tree(SeparatorTree<integer_t>& global_sep_tree);
+    /**
      * perm_loc_[r] = g(perm_loc_[r]), with g(i) evaluated on the rank
      * owner(i).  Collective.
      */
