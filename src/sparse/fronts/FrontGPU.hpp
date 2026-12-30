@@ -117,6 +117,7 @@ namespace strumpack {
                           int task_depth=0) const override;
 
     std::string type() const override { return "FrontGPU"; }
+    bool compressed_CB() const override { return false; }
     bool isGPU() const override { return true; }
 
 #if defined(STRUMPACK_USE_MPI)

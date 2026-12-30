@@ -67,7 +67,7 @@ namespace strumpack {
 
     void release_work_memory() override;
 
-    void extend_add();
+    void extend_add(bool verbose=false);
     void
     extend_add_copy_to_buffers(std::vector<std::vector<scalar_t>>& sbuf,
                                const FMPI_t* pa) const override;
@@ -119,6 +119,7 @@ namespace strumpack {
                              std::vector<DistM_t>& B) const override;
 
     std::string type() const override { return "FrontDenseMPI"; }
+    bool compressed_CB() const override { return false; }
 
     long long node_factor_nonzeros() const override;
 
@@ -145,7 +146,7 @@ namespace strumpack {
     // right-hand sides (lower, upper), rebuilt after each factorization.
     mutable std::shared_ptr<trsmnarrow::Cache> trsm_cache_[2];
 
-    void build_front(const SpMat_t& A);
+    void build_front(const SpMat_t& A, bool verbose=false);
     ReturnCode partial_factorization(const SPOptions<scalar_t>& opts);
 
     void fwd_solve_phase2(const DistM_t& F11, const DistM_t& F12,

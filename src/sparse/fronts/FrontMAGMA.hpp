@@ -80,6 +80,7 @@ namespace strumpack {
                                DenseM_t& B, int task_depth) const override {}
 
     std::string type() const override { return "FrontMAGMA"; }
+    bool compressed_CB() const override { return false; }
     bool isGPU() const override { return true; }
 
 #if defined(STRUMPACK_USE_MPI)

@@ -114,7 +114,7 @@ namespace strumpack {
   }
 
   template<typename scalar_t,typename integer_t> void
-  FrontDenseMPI<scalar_t,integer_t>::extend_add() {
+  FrontDenseMPI<scalar_t,integer_t>::extend_add(bool verbose) {
     if (!lchild_ && !rchild_) return;
     std::vector<std::vector<scalar_t>> sbuf(this->P());
     for (auto& ch : {lchild_.get(), rchild_.get()}) {
@@ -125,45 +125,16 @@ namespace strumpack {
       }
       if (!visit(ch)) continue;
       /*
-       * Why would a DENSE front ever be the parent of a COMPRESSED one?
-       * It should not be able to happen on the usual reasoning -- a front is
-       * compressed when dim_sep passes the threshold, and separators grow
-       * towards the root -- but a separator tree can hold nodes that
-       * eliminate (almost) nothing.  EliminationTree::setup_tree says so
-       * outright: "dummy nodes added at the end of the separator tree have
-       * dim_sep==0".  A node like that can never pass `dsep >= min_sep`, so
-       * it is dense by construction, and it sits above whatever it merges --
-       * which on NSTX-U order 3 is a compressed front with dim_upd ~ 34866.
-       * Its Schur complement is then expanded densely by get_dense_CB, on
-       * the CHILD's grid (often only 2 ranks), and that is where the host
-       * memory went: three arms of job 61067496 OOM-killed at 96-103 GB a
-       * rank.  Print the sizes, capped, so this is settled by data.
-       *
-       * Test the child's type POSITIVELY against the compressed formats.
-       * The earlier test was `type().find("Dense") == npos`, i.e. "not
-       * dense", which flags every dense front whose class name does not
-       * happen to contain "Dense" -- FrontGPU above all, but also
-       * FrontMAGMA and FrontMPI.  FrontGPU IS a dense front: it is built in
-       * the dense branch of create_frontal_matrix and counted fc.dense++,
-       * precisely so that an H2 or HODLR parent can read a dense child's
-       * contribution block by entries and by products.  That false positive
-       * reported 30 "violations" an arm in job 61098140 (all 120 printed
-       * lines across the four arms named a FrontGPU child, none named a
-       * compressed one) while the invariant was in fact intact, and it only
-       * appeared past 64 ranks because the finer partition turns these
-       * children from FrontDenseMPI, which does contain "Dense", into
-       * sequential FrontGPU, which does not.  FrontLossy is not one of
-       * them either: it compresses its factors, its contribution block
-       * is dense.
+       * A dense front can still be the parent of a compressed one: the
+       * dummy nodes at the top of the separator tree have dim_sep == 0
+       * (see EliminationTree::setup_tree), so they never pass the
+       * compression thresholds. The compressed child's Schur complement
+       * is then expanded densely (get_dense_CB, on the child's grid),
+       * which can take a lot of memory when dim_upd is large. In verbose
+       * mode, report such cases (capped).
        */
-      auto compressed_child = [](const std::string& t) {
-        return t.find("H2") != std::string::npos ||
-               t.find("HODLR") != std::string::npos ||
-               t.find("HSS") != std::string::npos ||
-               t.find("BLR") != std::string::npos;
-      };
       static std::atomic<int> said{0};
-      if (compressed_child(ch->type()) &&
+      if (verbose && ch->compressed_CB() &&
           ch->dim_upd() > 4096 && said.fetch_add(1) < 6)
         std::cout << "[dense-parent] dense front dsep= " << this->dim_sep()
                   << " dupd= " << this->dim_upd() << " has a " << ch->type()
@@ -185,7 +156,7 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> void
   FrontDenseMPI<scalar_t,integer_t>::build_front
-  (const SpMat_t& A) {
+  (const SpMat_t& A, bool verbose) {
     const auto dupd = this->dim_upd();
     const auto dsep = this->dim_sep();
     if (dsep) {
@@ -205,7 +176,7 @@ namespace strumpack {
       F22_ = DistM_t(grid(), dupd, dupd);
       F22_.zero();
     }
-    extend_add();
+    extend_add(verbose);
   }
 
   // The factors of the front are stored compressed (see compress) and
@@ -457,7 +428,7 @@ namespace strumpack {
         (A, opts, etree_level+1, task_depth);
       if (er != ReturnCode::SUCCESS) err_code = er;
     }
-    build_front(A);
+    build_front(A, opts.verbose());
     if (etree_level == 0 && opts.write_root_front()) {
       auto Fs = F11_.gather();
       std::string fname = is_complex<scalar_t>() ?

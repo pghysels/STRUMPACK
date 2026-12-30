@@ -108,6 +108,7 @@ namespace strumpack {
     long long node_factor_nonzeros() const override;
     integer_t front_rank(int task_depth=0) const override;
     std::string type() const override { return "FrontHODLRMPI"; }
+    bool compressed_CB() const override { return true; }
 
     // F11's points and F22's (FrontH2OnlyMPI: the whole front's), under
     // H2; every rank of the front builds with all of them

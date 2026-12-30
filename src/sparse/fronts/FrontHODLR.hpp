@@ -210,6 +210,7 @@ namespace strumpack {
     integer_t front_rank(int task_depth=0) const override;
     void print_rank_statistics(std::ostream &out) const override;
     std::string type() const override { return "FrontHODLR"; }
+    bool compressed_CB() const override { return true; }
 
     // F11's points and F22's (FrontH2Only: the whole front's), under H2
     void coordinate_indices(const Opts_t& opts,

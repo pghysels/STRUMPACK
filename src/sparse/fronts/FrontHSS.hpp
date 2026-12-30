@@ -93,6 +93,7 @@ namespace strumpack {
     void print_rank_statistics(std::ostream &out) const override;
     bool isHSS() const override { return true; };
     std::string type() const override { return "FrontHSS"; }
+    bool compressed_CB() const override { return true; }
 
     int random_samples() const override { return R1.cols(); };
 

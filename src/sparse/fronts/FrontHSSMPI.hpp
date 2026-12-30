@@ -86,6 +86,7 @@ namespace strumpack {
     integer_t front_rank(int task_depth=0) const override;
     bool isHSS() const override { return true; };
     std::string type() const override { return "FrontHSSMPI"; }
+    bool compressed_CB() const override { return true; }
 
     void partition(const Opts_t& opts, const SpMat_t& A, SepEntries<integer_t> sorder,
                    bool is_root=true, int task_depth=0) override;

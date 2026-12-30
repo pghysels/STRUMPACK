@@ -369,6 +369,14 @@ namespace strumpack {
     virtual std::string type() const { return "Front"; }
 
     /**
+     * Whether the contribution block is held in a compressed format
+     * (not as a dense F22), so that a dense parent has to expand it.
+     * Only meaningful while the contribution block exists: between
+     * this front's factorization and release_work_memory().
+     */
+    virtual bool compressed_CB() const = 0;
+
+    /**
      * Append to idx the indices, in the reordered matrix, whose
      * coordinates (SPOptions::coordinates) the fronts of this subtree
      * that this rank works on will ask for, which is an H2 front's
