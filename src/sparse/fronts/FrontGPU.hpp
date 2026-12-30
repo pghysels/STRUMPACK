@@ -213,6 +213,10 @@ namespace strumpack {
     const char *dF12c_ = nullptr, *dF21c_ = nullptr;
     bool device_kept() const
     { return dev_factors_.size() || !dev_levels_.empty(); }
+  public:
+    bool solves_on_device() const override
+    { return device_kept() && !dsolve_failed_; }
+  private:
     // the batches of the subtree's solve, made at its first solve
     struct DeviceSolve;
     mutable std::unique_ptr<DeviceSolve> dsolve_;

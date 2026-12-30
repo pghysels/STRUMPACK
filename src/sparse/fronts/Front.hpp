@@ -377,6 +377,14 @@ namespace strumpack {
     virtual bool compressed_CB() const = 0;
 
     /**
+     * Whether this subtree is solved on the device, as one batched
+     * solve that copies its rows of b in and out. Such a subtree is
+     * not solved concurrently with its sibling (fwd_solve_phase1,
+     * bwd_solve_phase2).
+     */
+    virtual bool solves_on_device() const { return false; }
+
+    /**
      * Append to idx the indices, in the reordered matrix, whose
      * coordinates (SPOptions::coordinates) the fronts of this subtree
      * that this rank works on will ask for, which is an H2 front's

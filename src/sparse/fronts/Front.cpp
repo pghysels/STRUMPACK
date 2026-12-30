@@ -278,7 +278,12 @@ namespace strumpack {
   Front<scalar_t,integer_t>::fwd_solve_phase1
   (DenseM_t& b, DenseM_t& bupd, DenseM_t* work,
    int etree_level, int task_depth) const {
-    if (task_depth < params::task_recursion_cutoff_level) {
+    // a child solved on the device copies its rows of b in and out as
+    // one block, so the children are then not solved concurrently
+    const bool tasks = task_depth < params::task_recursion_cutoff_level &&
+      !(lchild_ && lchild_->solves_on_device()) &&
+      !(rchild_ && rchild_->solves_on_device());
+    if (tasks) {
       if (lchild_)
 #pragma omp task untied default(shared)                                 \
   final(task_depth >= params::task_recursion_cutoff_level-1) mergeable
@@ -342,7 +347,11 @@ namespace strumpack {
   Front<scalar_t,integer_t>::bwd_solve_phase2
   (DenseM_t& y, DenseM_t& yupd, DenseM_t* work,
    int etree_level, int task_depth) const {
-    if (task_depth < params::task_recursion_cutoff_level) {
+    // as in fwd_solve_phase1
+    const bool tasks = task_depth < params::task_recursion_cutoff_level &&
+      !(lchild_ && lchild_->solves_on_device()) &&
+      !(rchild_ && rchild_->solves_on_device());
+    if (tasks) {
       if (lchild_) {
 #pragma omp task untied default(shared)                                 \
   final(task_depth >= params::task_recursion_cutoff_level-1) mergeable
