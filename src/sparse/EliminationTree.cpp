@@ -45,6 +45,7 @@ namespace strumpack {
 #pragma omp single
     symbolic_factorization(A, sep_tree, sep_tree.root(), upd);
     root_ = setup_tree(opts, A, sep_tree, upd, sep_tree.root(), 0);
+    root_->setup_subtree_dims();
   }
 
   template<typename scalar_t,typename integer_t>
