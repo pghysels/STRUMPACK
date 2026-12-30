@@ -1,4 +1,4 @@
-/*1
+/*
  * STRUMPACK -- STRUctured Matrices PACKage, Copyright (c) 2014, The
  * Regents of the University of California, through Lawrence Berkeley
  * National Laboratory (subject to receipt of any required approvals
@@ -727,8 +727,9 @@ namespace strumpack {
      */
     if (!nd_.ltree().is_empty())
       for (integer_t i=0; i<nd_.ltree().separators() && !dleaf_comp; i++)
-        if (is_compressed(int(nd_.ltree().sizes[i+1] - nd_.ltree().sizes[i]),
-                          int(local_upd[i].size()), opts))
+        if (forces_compressed_parent
+            (int(nd_.ltree().sizes[i+1] - nd_.ltree().sizes[i]),
+             int(local_upd[i].size()), opts))
           dleaf_comp = 1;
     nd_.my_dist_sep.sort_rows();
     std::vector<MPI_Request> sreq;
@@ -756,8 +757,8 @@ namespace strumpack {
           float d1 = sep_end - sep_begin, d2 = dist_upd.size();
           fs = d1*(d1 + 2.0*d2);
           // no local tree: this leaf is the raw subgraph, gate it as it is
-          if (is_compressed(int(sep_end-sep_begin),
-                            int(dleaf_upd.size()), opts))
+          if (forces_compressed_parent(int(sep_end-sep_begin),
+                                       int(dleaf_upd.size()), opts))
             dleaf_comp = 1;
           switch (prop_map_) {
           case ProportionalMapping::FLOPS: {
@@ -805,7 +806,8 @@ namespace strumpack {
         float d1 = sep_end - sep_begin, d2 = dist_upd.size();
         // this distributed separator's own gate; the closure in the
         // constructor ORs it with everything below it
-        if (is_compressed(int(sep_end-sep_begin), int(dist_upd.size()), opts))
+        if (forces_compressed_parent(int(sep_end-sep_begin),
+                                     int(dist_upd.size()), opts))
           dsep_comp = 1;
         fs += d1*(d1 + 2.*d2);   // factor size up to and including this node
         switch (prop_map_) {
@@ -1005,8 +1007,9 @@ namespace strumpack {
       for (integer_t i=0; i<tree.nr_sep; i++) {
         if (in_tree(tree.lchild[i])) sparent[tree.lchild[i]] = i;
         if (in_tree(tree.rchild[i])) sparent[tree.rchild[i]] = i;
-        scomp[i] = is_compressed(int(tree.sep_ptr[i+1] - tree.sep_ptr[i]),
-                                 int(tree.dim_upd[i]), opts) ? 1 : 0;
+        scomp[i] = forces_compressed_parent
+          (int(tree.sep_ptr[i+1] - tree.sep_ptr[i]),
+           int(tree.dim_upd[i]), opts) ? 1 : 0;
       }
       for (integer_t it=0; it<tree.nr_sep; it++) {
         bool changed = false;

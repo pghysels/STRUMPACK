@@ -68,8 +68,8 @@ namespace strumpack {
     std::vector<char> c(n, 0);
     if (!needs_compressed_closure(opts)) return c;
     for (integer_t i=0; i<n; i++)
-      c[i] = is_compressed(int(tree.sizes[i+1] - tree.sizes[i]),
-                           int(upd[i].size()), opts) ? 1 : 0;
+      c[i] = forces_compressed_parent(int(tree.sizes[i+1] - tree.sizes[i]),
+                                      int(upd[i].size()), opts) ? 1 : 0;
     // Upward sweep.  Driven by the parent array rather than by node order,
     // so it does not depend on how the separators happen to be numbered;
     // it converges in at most the tree's depth, and n is the bound.

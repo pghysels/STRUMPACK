@@ -167,6 +167,25 @@ namespace strumpack {
   }
 
   /*
+   * The fronts that seed the closure (compressed_closure): their parent,
+   * and every ancestor, must be compressed too. In the BLR/HODLR hybrids
+   * only the HODLR fronts do, so a HODLR front never has a BLR (or dense)
+   * parent, while BLR and lossy fronts, whose contribution blocks a dense
+   * or BLR parent can read, leave the choice to the size gates. A forced
+   * front in a hybrid becomes HODLR (create_frontal_matrix).
+   */
+  template<typename scalar_t> bool forces_compressed_parent
+  (int dsep, int dupd, const SPOptions<scalar_t>& opts) {
+    switch (opts.compression()) {
+    case CompressionType::BLR_HODLR:
+    case CompressionType::ZFP_BLR_HODLR:
+      return is_HODLR(dsep, dupd, opts, 0);
+    default:
+      return is_compressed(dsep, dupd, opts);
+    }
+  }
+
+  /*
    * Whether the tree builders must enforce "a compressed front's parent is
    * compressed too" (EliminationTree.cpp's compressed_closure).  Not with
    * no compression, and not with right-looking BLR (the default BLR
