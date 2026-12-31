@@ -199,11 +199,15 @@ namespace strumpack {
     if (ierr)
       std::cerr << "# ERROR: PTScotch failed to initialize the strategy."
                 << std::endl;
-    ierr = SCOTCH_stratDgraphOrder
-      (&strategy, get_ptscotch_strategy_string(opts.nd_param()).c_str());
-    if (ierr)
+    const auto strategy_string = opts.ptscotch_strategy().empty() ?
+      get_ptscotch_strategy_string(opts.nd_param()) : opts.ptscotch_strategy();
+    ierr = SCOTCH_stratDgraphOrder(&strategy, strategy_string.c_str());
+    if (ierr) {
       std::cerr << "# ERROR: PTScotch failed to create the reordering strategy."
                 << std::endl;
+      SCOTCH_dgraphExit(&graph);
+      return SeparatorTree<integer_t>();
+    }
     SCOTCH_Dordering ordeptr;
     ierr = SCOTCH_dgraphOrderInit(&graph, &ordeptr);
     if (ierr)

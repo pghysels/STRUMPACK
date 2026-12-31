@@ -346,6 +346,7 @@ namespace strumpack {
 #if defined(STRUMPACK_USE_PTSCOTCH)
         tree_ = ptscotch_nested_dissection
           (A, comm_->comm(), true, perm_, opts);
+        if (tree_.is_empty()) return 1;
 #else
         std::cerr << "ERROR: STRUMPACK was not configured with Scotch support"
                   << std::endl;

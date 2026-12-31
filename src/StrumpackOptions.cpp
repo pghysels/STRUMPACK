@@ -190,6 +190,7 @@ namespace strumpack {
        {"sp_enable_selective_inversion",  no_argument, 0, 55},
        {"sp_disable_selective_inversion", no_argument, 0, 56},
        {"sp_selective_inversion_max_cond", required_argument, 0, 57},
+       {"sp_ptscotch_strategy",         required_argument, 0, 58},
        {"sp_verbose",                   no_argument, 0, 'v'},
        {"sp_quiet",                     no_argument, 0, 'q'},
        {"help",                         no_argument, 0, 'h'},
@@ -443,6 +444,7 @@ namespace strumpack {
         iss >> c;
         set_selective_inversion_max_cond(c);
       } break;
+      case 58: { set_ptscotch_strategy(optarg); } break;
       case 'h': { describe_options(); } break;
       case 'v': set_verbose(true); break;
       case 'q': set_verbose(false); break;
@@ -499,6 +501,9 @@ namespace strumpack {
               << " need to provide the sizes." << std::endl;
     std::cout << "#   --sp_nd_param int (default " << nd_param() << ")"
               << std::endl;
+    std::cout << "#   --sp_ptscotch_strategy string" << std::endl;
+    std::cout << "#          PT-Scotch parallel ordering strategy, to use"
+              << " instead of the one from STRUMPACK." << std::endl;
     std::cout << "#   --sp_nd_planar_levels int (default "
               << nd_planar_levels() << ")" << std::endl;
     std::cout << "#   --sp_nx int (default " << nx() << ")"

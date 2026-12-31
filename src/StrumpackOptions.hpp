@@ -338,6 +338,17 @@ namespace strumpack {
     { assert(nd_param>=0); nd_param_ = nd_param; }
 
     /**
+     * Set the strategy string for the PTSCOTCH reordering, see
+     * SCOTCH_stratDgraphOrder. With an empty string, the default,
+     * STRUMPACK uses its own strategy. If PT-Scotch cannot parse the
+     * string, the reordering returns ReturnCode::REORDERING_ERROR.
+     *
+     * \param s parallel ordering strategy, the same on all processes
+     */
+    void set_ptscotch_strategy(const std::string& s)
+    { ptscotch_strategy_ = s; }
+
+    /**
      * Set the number of levels in nested-dissection for which the
      * separators are parallel instead of perpedicular to the longest
      * direction. This is to reduce the ranks in the F12/F21 blocks
@@ -958,6 +969,14 @@ namespace strumpack {
     int nd_param() const { return nd_param_; }
 
     /**
+     * Return the strategy string for the PTSCOTCH reordering, empty
+     * for STRUMPACK's own strategy.
+     * \see set_ptscotch_strategy()
+     */
+    const std::string& ptscotch_strategy() const
+    { return ptscotch_strategy_; }
+
+    /**
      * Return the number of levels in nested-dissection for which the
      * separators are parallel instead of split perpedicular to the
      * longest direction. This is to reduce the ranks in the F12/F21
@@ -1415,6 +1434,7 @@ namespace strumpack {
     ReorderingStrategy reordering_method_ = ReorderingStrategy::METIS;
     int nd_planar_levels_ = 0;
     int nd_param_ = 8;
+    std::string ptscotch_strategy_;
     int nx_ = 1;
     int ny_ = 1;
     int nz_ = 1;
