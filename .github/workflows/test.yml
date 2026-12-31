@@ -154,7 +154,6 @@ jobs:
             -DCMAKE_Fortran_COMPILER_LAUNCHER=$LAUNCHER \
             -DCMAKE_INSTALL_PREFIX=../install \
             -DCMAKE_BUILD_TYPE=Debug \
-            -DTPL_SCALAPACK_LIBRARIES='/usr/lib/x86_64-linux-gnu/libscalapack-openmpi.so' \
             -DTPL_PARMETIS_PREFIX=$HOME/parmetis \
             -DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF
           # STRUMPACK silently builds without ParMETIS or PT-Scotch when
