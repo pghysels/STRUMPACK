@@ -202,9 +202,7 @@ environment variable ParMETIS_DIR.
 https://gitlab.inria.fr/scotch/scotch Enable with
 -DTPL_ENABLE_SCOTCH=ON and -DTPL_ENABLE_PTSCOTCH=ON. Set the
 environment variable SCOTCH_DIR to the installation path for SCOTCH
-(and optionally PTSCOTCH).  When SCOTCH is built with
-MPI_THREAD_MULTIPLE support, then make sure to call MPI_Init_thread
-with MPI_THREAD_MULTIPLE. We also recommend configuring/installing
+(and optionally PTSCOTCH). We recommend configuring/installing
 SCOTCH with -DINSTALL_METIS_HEADERS=OFF to avoid confusion with the
 Metis headers.
 
