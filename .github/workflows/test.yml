@@ -44,8 +44,10 @@ jobs:
           sudo apt-get install openmpi-bin libopenmpi-dev
           printf "${BLUE} PG; Done installing openmpi\n"
 
+          # Ubuntu 26.04 has no ParMETIS package (only the ParMETIS
+          # compatibility layer of PT-Scotch), ParMETIS is built below
           printf "${BLUE} PG; Installing metis\n"
-          sudo apt-get install libmetis-dev libparmetis-dev
+          sudo apt-get install libmetis-dev
           printf "${BLUE} PG; Done installing metis\n"
 
           printf "${BLUE} PG; Installing (PT-)Scotch\n"
@@ -59,6 +61,37 @@ jobs:
           printf "${BLUE} PG; Installing ScaLAPACK from apt\n"
           sudo apt-get install libscalapack-mpi-dev
           printf "${BLUE} PG; Done installing ScaLAPACK from apt\n"
+
+      # ParMETIS, built from source since Ubuntu 26.04 does not package it
+      # (libscotchparmetis-dev would silently replace ParMETIS by PT-Scotch).
+      # Cached, so it is only built when the key changes.
+      - name: Restore ParMETIS
+        id: parmetis-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/parmetis
+          key: parmetis-4.0.3-${{ runner.os }}-ubuntu-26.04-v1
+
+      - name: Build ParMETIS
+        if: steps.parmetis-cache.outputs.cache-hit != 'true'
+        run: |
+          cd $RUNNER_TEMP
+          curl -sSfL --retry 5 --retry-delay 10 -o parmetis.tar.gz \
+            https://karypis.github.io/glaros/files/sw/parmetis/parmetis-4.0.3.tar.gz
+          tar xzf parmetis.tar.gz
+          # gnu17: ParMETIS 4.0.3 is not valid C23 (the GCC 15 default);
+          # POLICY_VERSION_MINIMUM: its CMakeLists.txt requires CMake 2.8,
+          # which CMake 4 rejects
+          cmake -S parmetis-4.0.3 -B parmetis-build \
+            -DCMAKE_C_COMPILER=mpicc \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-std=gnu17 -fPIC" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DGKLIB_PATH=$RUNNER_TEMP/parmetis-4.0.3/metis/GKlib \
+            -DMETIS_PATH=$RUNNER_TEMP/parmetis-4.0.3/metis \
+            -DCMAKE_INSTALL_PREFIX=$HOME/parmetis
+          cmake --build parmetis-build -j4
+          cmake --install parmetis-build
 
       # Compiler cache. A compiler cache only helps when its directory survives
       # from one build to the next. A developer building locally gets that for
@@ -122,8 +155,11 @@ jobs:
             -DCMAKE_INSTALL_PREFIX=../install \
             -DCMAKE_BUILD_TYPE=Debug \
             -DTPL_SCALAPACK_LIBRARIES='/usr/lib/x86_64-linux-gnu/libscalapack-openmpi.so' \
+            -DTPL_PARMETIS_PREFIX=$HOME/parmetis \
             -DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF
-          # STRUMPACK silently builds without PT-Scotch when it is not found
+          # STRUMPACK silently builds without ParMETIS or PT-Scotch when
+          # they are not found
+          grep -q '^#define STRUMPACK_USE_PARMETIS' StrumpackConfig.h
           grep -q '^#define STRUMPACK_USE_PTSCOTCH' StrumpackConfig.h
           make
           make install
