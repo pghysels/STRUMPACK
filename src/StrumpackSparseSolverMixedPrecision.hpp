@@ -118,6 +118,7 @@ namespace strumpack {
     void update_matrix_values(const CSRMatrix<factor_t,integer_t>& A);
 
     ReturnCode factor();
+    ReturnCode Cholesky();
     ReturnCode reorder(int nx=1, int ny=1, int nz=1);
 
     ReturnCode solve(const DenseMatrix<refine_t>& b,

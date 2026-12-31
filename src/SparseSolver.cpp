@@ -57,10 +57,26 @@ namespace strumpack {
   SparseSolver<scalar_t,integer_t>::~SparseSolver() = default;
 
 
+  template<typename scalar_t,typename integer_t> bool
+  SparseSolver<scalar_t,integer_t>::has_GPU_Cholesky() const {
+#if defined(STRUMPACK_USE_CUDA)
+    // FrontGPUSPD, with transposes that do not conjugate
+    return !is_complex<scalar_t>();
+#else
+    return false;
+#endif
+  }
+
   template<typename scalar_t,typename integer_t> void
   SparseSolver<scalar_t,integer_t>::setup_tree() {
+    auto opts = opts_;
+    if (this->cholesky_) {
+      // these select the GPU fronts for Cholesky, FrontGPUSPD
+      opts.enable_symmetric();
+      opts.enable_positive_definite();
+    }
     tree_.reset(new EliminationTree<scalar_t,integer_t>
-                (opts_, *mat_, nd_->tree()));
+                (opts, *mat_, nd_->tree()));
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -177,12 +193,12 @@ namespace strumpack {
   (DenseM_t& x, DenseM_t& xtmp) {
     integer_t N = matrix()->size(), d = x.cols();
     auto& P = reordering()->iperm();
-    if (opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
+    if (matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
       for (integer_t j=0; j<d; j++)
 #pragma omp parallel for
         for (integer_t i=0; i<N; i++)
           x(i, j) = x(i, j) / matching_.C[i];
-    if (opts_.matching() == MatchingJob::NONE)
+    if (matching_.job == MatchingJob::NONE)
       xtmp.copy(x);
     else
       for (integer_t j=0; j<d; j++)
@@ -216,14 +232,14 @@ namespace strumpack {
 #pragma omp parallel for
         for (integer_t i=0; i<N; i++)
           xtmp(i, j) = equil_.C[i] * xtmp(i, j);
-    if (opts_.matching() == MatchingJob::NONE)
+    if (matching_.job == MatchingJob::NONE)
       x.copy(xtmp);
     else {
       for (integer_t j=0; j<d; j++)
 #pragma omp parallel for
         for (integer_t i=0; i<N; i++)
           x(matching_.Q[i], j) = xtmp(i, j);
-      if (opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
+      if (matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
         for (integer_t j=0; j<d; j++)
 #pragma omp parallel for
           for (integer_t i=0; i<N; i++)
@@ -243,7 +259,7 @@ namespace strumpack {
       for (integer_t i=0; i<N; i++)
         R[i] *= equil_.R[i];
     if (this->reordered_ &&
-        opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
+        matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
       for (integer_t i=0; i<N; i++)
         R[i] *= matching_.R[i];
     for (integer_t j=0; j<d; j++)
@@ -267,7 +283,7 @@ namespace strumpack {
     if (!this->factored_ &&
         (opts_.Krylov_solver() != KrylovSolver::GMRES) &&
         (opts_.Krylov_solver() != KrylovSolver::BICGSTAB)) {
-      ReturnCode ierr = this->factor();
+      ReturnCode ierr = this->refactor();
       // TODO there could be zero pivots, but replaced, and this
       // should still continue!!
       if (ierr != ReturnCode::SUCCESS) return ierr;

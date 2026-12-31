@@ -224,11 +224,8 @@ namespace strumpack {
   FrontMPI<scalar_t,integer_t>::dense_factor_nonzeros
   (int task_depth) const {
     long long nnz = 0;
-    if (!Comm().is_null() && Comm().is_root()) {
-      long long dsep = this->dim_sep();
-      long long dupd = this->dim_upd();
-      nnz = dsep * (dsep + 2 * dupd);
-    }
+    if (!Comm().is_null() && Comm().is_root())
+      nnz = this->dense_node_factor_nonzeros();
     if (visit(lchild_))
       nnz += lchild_->dense_factor_nonzeros(task_depth);
     if (visit(rchild_))

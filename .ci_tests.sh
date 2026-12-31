@@ -52,6 +52,9 @@ then
         OMP_NUM_THREADS=1 mpirun --oversubscribe -n 2 ./test_sparse_mpi $DATA_FOLDER/pde900.mtx
         OMP_NUM_THREADS=1 mpirun --oversubscribe -n 2 ./test_structure_reuse_mpi $DATA_FOLDER/pde900.mtx
         OMP_NUM_THREADS=1 mpirun --oversubscribe -n 8 ./test_trsm_narrow_mpi
+        OMP_NUM_THREADS=2 mpirun --oversubscribe -n 5 ./test_dense_cholesky_mpi
+        OMP_NUM_THREADS=1 mpirun --oversubscribe -n 5 ./test_SPD_mpi
+        OMP_NUM_THREADS=2 mpirun --oversubscribe -n 2 ./test_SPD_mpi
 fi
 
 if [ $TEST_NUMBER -eq 1 ]

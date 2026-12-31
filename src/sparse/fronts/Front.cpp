@@ -436,6 +436,21 @@ namespace strumpack {
     return node_subnormals(ns, nz);
   }
 
+  template<typename scalar_t,typename integer_t> void
+  Front<scalar_t,integer_t>::set_Cholesky(bool chol) {
+    if (lchild_) lchild_->set_Cholesky(chol);
+    if (rchild_) rchild_->set_Cholesky(chol);
+    try_cholesky_ = chol && has_Cholesky();
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  Front<scalar_t,integer_t>::Cholesky_fronts(std::size_t& n,
+                                             std::size_t& nLU) const {
+    if (lchild_) lchild_->Cholesky_fronts(n, nLU);
+    if (rchild_) rchild_->Cholesky_fronts(n, nLU);
+    node_Cholesky_fronts(n, nLU);
+  }
+
   template<typename scalar_t,typename integer_t> ReturnCode
   Front<scalar_t,integer_t>::pivot_growth(scalar_t& pgL,
                                           scalar_t& pgU) const {

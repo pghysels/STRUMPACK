@@ -90,16 +90,11 @@ void test(CSRMatrix<working_t,int>& A,
         /** options for the inner solver */
         spss.solver().options().set_Krylov_solver(KrylovSolver::DIRECT);
         spss.solver().options().set_from_command_line(argc, argv);
-        spss.options().set_matching(strumpack::MatchingJob::NONE);
-        spss.solver().options().set_matching(strumpack::MatchingJob::NONE);
-        spss.options().enable_symmetric();
-        spss.options().enable_positive_definite();
-        spss.solver().options().enable_symmetric();
-        spss.solver().options().enable_positive_definite();
 
         spss.set_matrix(A);
-        spss.reorder();
-        spss.factor();
+        // instead of spss.factor(), for a symmetric positive definite
+        // matrix, this also calls spss.reorder()
+        spss.Cholesky();
         spss.solve(b, x);
 
         std::cout << "# COMPONENTWISE SCALED RESIDUAL = "
@@ -153,11 +148,9 @@ int main(int argc, char* argv[]) {
         // step 7, but in double, not double-double
         SparseSolver<double,int> spss;
         // SparseSolverMixedPrecision<double,long double,int> spss;
-        spss.options().enable_symmetric();
-        spss.options().enable_positive_definite();
-        spss.set_matrix(A_d);
-        spss.options().set_matching(strumpack::MatchingJob::NONE);
         spss.options().set_Krylov_solver(KrylovSolver::DIRECT);
+        spss.set_matrix(A_d);
+        spss.Cholesky();
         spss.solve(b_d, x);
 
         std::cout<<"x_true_d=";

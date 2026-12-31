@@ -573,6 +573,44 @@ namespace strumpack {
   }
 
   template<typename scalar_t> void
+  DistributedMatrix<scalar_t>::fill_hermitian(UpLo ul) {
+    assert(rows() == cols());
+    assert(ul == UpLo::L || ul == UpLo::U);
+    // the panels below have the local layout of this matrix
+    assert(I() == 1 && J() == 1);
+    if (!active()) return;
+    // Panels [j0, j1) of the rows (ul == L) or of the columns (ul ==
+    // U) of the triangle to overwrite, with the entries [c0, n) of the
+    // other index, are transposed (PxTRANC) into T. j0 and c0 start a
+    // period of the block cyclic distribution of their index, so the
+    // local entries of T are a block of local entries of this matrix.
+    const bool lower = (ul == UpLo::L);
+    const int n = rows(), pr = MB() * nprows(), pc = NB() * npcols(),
+      p = lower ? pr : pc, q = lower ? pc : pr,
+      w = p * std::max(1, 256 / p);
+    for (int j0=0; j0<n; j0+=w) {
+      const int j1 = std::min(n, j0 + w), c0 = j0 / q * q;
+      // lower: T = A(c0:n, j0:j1)^H, upper: T = A(j0:j1, c0:n)^H
+      const int m = lower ? j1 - j0 : n - c0, k = lower ? n - c0 : j1 - j0;
+      DistributedMatrix<scalar_t> T(grid(), m, k, MB(), NB());
+      scalapack::ptranc
+        (m, k, scalar_t(1.), data(), lower ? c0+1 : j0+1,
+         lower ? j0+1 : c0+1, desc(), scalar_t(0.), T.data(), 1, 1,
+         T.desc());
+      const int gr0 = lower ? j0 : c0, gc0 = lower ? c0 : j0,
+        lr0 = gr0 / nprows(), lc0 = gc0 / npcols();
+      for (int c=0; c<T.lcols(); c++) {
+        const int gc = gc0 + T.coll2g(c);
+        for (int r=0; r<T.lrows(); r++) {
+          const int gr = gr0 + T.rowl2g(r);
+          if (lower ? (gr < gc) : (gr > gc))
+            operator()(lr0 + r, lc0 + c) = T(r, c);
+        }
+      }
+    }
+  }
+
+  template<typename scalar_t> void
   DistributedMatrix<scalar_t>::mult(Trans op,
                                     const DistributedMatrix<scalar_t>& X,
                                     DistributedMatrix<scalar_t>& Y) const {
@@ -1035,6 +1073,31 @@ namespace strumpack {
       (rows(), cols(), data(), I(), J(), desc(), piv.data());
   }
 
+  template<typename scalar_t> int
+  DistributedMatrix<scalar_t>::Cholesky() {
+    using real_t = typename RealType<scalar_t>::value_type;
+    assert(rows() == cols());
+    if (!active()) return 0;
+    STRUMPACK_FLOPS(Cholesky_flops(*this));
+    const int n = rows(), b = (params::num_threads > 1) ?
+      NB() * std::max(1, 512 / NB()) : n;
+    for (int j=0; j<n; j+=b) {
+      const int jb = std::min(b, n-j), r = n-j-jb;
+      int info = scalapack::ppotrf
+        ('L', jb, data(), I()+j, J()+j, desc());
+      if (info) return info + j;
+      if (r) {
+        scalapack::ptrsm
+          ('R', 'L', 'C', 'N', r, jb, scalar_t(1.), data(), I()+j, J()+j,
+           desc(), data(), I()+j+jb, J()+j, desc());
+        scalapack::pherk
+          ('L', 'N', r, jb, real_t(-1.), data(), I()+j+jb, J()+j, desc(),
+           real_t(1.), data(), I()+j+jb, J()+j+jb, desc());
+      }
+    }
+    return 0;
+  }
+
   // Solve a system of linear equations with B as right hand side.
   // assumption: the current matrix should have been factored using LU.
   template<typename scalar_t> DistributedMatrix<scalar_t>
@@ -1244,6 +1307,23 @@ namespace strumpack {
        B.data(), B.I(), B.J(), B.desc(),
        beta, C.data(), C.I(), C.J(), C.desc());
     STRUMPACK_FLOPS(gemm_flops(ta, tb, alpha, A, B, beta));
+  }
+
+  template<typename scalar_t> void herk
+  (UpLo ul, Trans ta, typename RealType<scalar_t>::value_type alpha,
+   const DistributedMatrix<scalar_t>& A,
+   typename RealType<scalar_t>::value_type beta,
+   DistributedMatrix<scalar_t>& C) {
+    if (!A.active()) return;
+    assert(C.rows()==C.cols());
+    assert(ta==Trans::N || ta==Trans::C);
+    assert(C.rows()==((ta==Trans::N) ? A.rows() : A.cols()));
+    assert(A.ctxt()==C.ctxt());
+    scalapack::pherk
+      (char(ul), char(ta), C.rows(), (ta==Trans::N) ? A.cols() : A.rows(),
+       alpha, A.data(), A.I(), A.J(), A.desc(),
+       beta, C.data(), C.I(), C.J(), C.desc());
+    STRUMPACK_FLOPS(herk_flops(ta, alpha, A, beta));
   }
 
   template<typename scalar_t> void trsm
@@ -1488,6 +1568,21 @@ namespace strumpack {
    const DistributedMatrix<std::complex<double>>& A,
    const DistributedMatrix<std::complex<double>>& B,
    std::complex<double> beta, DistributedMatrix<std::complex<double>>& C);
+
+  template void herk
+  (UpLo ul, Trans ta, float alpha, const DistributedMatrix<float>& A,
+   float beta, DistributedMatrix<float>& C);
+  template void herk
+  (UpLo ul, Trans ta, double alpha, const DistributedMatrix<double>& A,
+   double beta, DistributedMatrix<double>& C);
+  template void herk
+  (UpLo ul, Trans ta, float alpha,
+   const DistributedMatrix<std::complex<float>>& A, float beta,
+   DistributedMatrix<std::complex<float>>& C);
+  template void herk
+  (UpLo ul, Trans ta, double alpha,
+   const DistributedMatrix<std::complex<double>>& A, double beta,
+   DistributedMatrix<std::complex<double>>& C);
 
   template void trsm
   (Side s, UpLo u, Trans ta, Diag d, float alpha,

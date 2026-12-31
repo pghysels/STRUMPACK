@@ -217,7 +217,8 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> void
   SparseSolverMPIDist<scalar_t,integer_t>::separator_reordering() {
-    if (opts_.replace_tiny_pivots() && opts_.matching() == MatchingJob::NONE) {
+    if (opts_.replace_tiny_pivots() &&
+        this->matching_.job == MatchingJob::NONE) {
       auto shifted_mat = mat_mpi_->add_missing_diagonal(opts_.pivot_threshold());
       tree_mpi_dist_->separator_reordering(opts_, *shifted_mat);
     } else
@@ -226,7 +227,8 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> void
   SparseSolverMPIDist<scalar_t,integer_t>::setup_tree() {
-    if (opts_.replace_tiny_pivots() && opts_.matching() == MatchingJob::NONE) {
+    if (opts_.replace_tiny_pivots() &&
+        this->matching_.job == MatchingJob::NONE) {
       auto shifted_mat = mat_mpi_->add_missing_diagonal(opts_.pivot_threshold());
       tree_mpi_dist_.reset
         (new EliminationTreeMPIDist<scalar_t,integer_t>
@@ -267,7 +269,7 @@ namespace strumpack {
     if (!this->factored_ &&
         opts_.Krylov_solver() != KrylovSolver::GMRES &&
         opts_.Krylov_solver() != KrylovSolver::BICGSTAB) {
-      ReturnCode ierr = this->factor();
+      ReturnCode ierr = this->refactor();
       if (ierr != ReturnCode::SUCCESS) return ierr;
     }
 
@@ -281,7 +283,7 @@ namespace strumpack {
     this->Krylov_its_ = 0;
 
     auto bloc = b;
-    if (opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
+    if (this->matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
       bloc.scale_rows_real(this->matching_.R);
     if (this->equil_.type == EquilibrationType::ROW ||
         this->equil_.type == EquilibrationType::BOTH)
@@ -289,7 +291,7 @@ namespace strumpack {
 
     if (use_initial_guess &&
         opts_.Krylov_solver() != KrylovSolver::DIRECT) {
-      if (opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING ||
+      if (this->matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING ||
           this->equil_.type == EquilibrationType::COLUMN ||
           this->equil_.type == EquilibrationType::BOTH) {
         std::vector<real_t> C(nloc, 1.);
@@ -297,7 +299,7 @@ namespace strumpack {
             this->equil_.type == EquilibrationType::BOTH)
           for (std::size_t i=0; i<nloc; i++)
             C[i] /= this->equil_.C[i + mat_mpi_->begin_row()];
-        if (opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
+        if (this->matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
           for (std::size_t i=0; i<nloc; i++)
             C[i] /= this->matching_.C[i + mat_mpi_->begin_row()];
         x.scale_rows_real(C);
@@ -376,9 +378,9 @@ namespace strumpack {
     if (this->equil_.type == EquilibrationType::COLUMN ||
         this->equil_.type == EquilibrationType::BOTH)
       x.scale_rows_real(this->equil_.C.data() + mat_mpi_->begin_row());
-    if (opts_.matching() != MatchingJob::NONE) {
+    if (this->matching_.job != MatchingJob::NONE) {
       permute_vector(x, this->matching_.Q, mat_mpi_->dist(), comm_);
-      if (opts_.matching() == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
+      if (this->matching_.job == MatchingJob::MAX_DIAGONAL_PRODUCT_SCALING)
         x.scale_rows_real(this->matching_.C.data() + mat_mpi_->begin_row());
     }
 

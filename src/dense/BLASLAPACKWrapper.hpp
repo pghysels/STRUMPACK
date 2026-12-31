@@ -241,6 +241,31 @@ namespace strumpack {
               std::complex<double> beta,
               std::complex<double>* c, int ldc);
 
+    /*
+     * Hermitian rank-k update of the triangle ul of c: c = alpha a a^H
+     * + beta c (t = 'N') or c = alpha a^H a + beta c (t = 'C'), with
+     * real alpha and beta. For real types this is xSYRK, for complex
+     * types xHERK.
+     */
+    template<typename real_t> inline
+    long long herk_flops(long long n, long long k, real_t alpha, real_t beta) {
+      return ((alpha != real_t(0.)) * 2 * k +
+              (beta != real_t(0.) && beta != real_t(1.))) * n * (n + 1) / 2;
+    }
+    inline long long herk_moves(long long n, long long k) {
+      return n * n + n * k;
+    }
+    void herk(char ul, char t, int n, int k, float alpha,
+              const float* a, int lda, float beta, float* c, int ldc);
+    void herk(char ul, char t, int n, int k, double alpha,
+              const double* a, int lda, double beta, double* c, int ldc);
+    void herk(char ul, char t, int n, int k, float alpha,
+              const std::complex<float>* a, int lda, float beta,
+              std::complex<float>* c, int ldc);
+    void herk(char ul, char t, int n, int k, double alpha,
+              const std::complex<double>* a, int lda, double beta,
+              std::complex<double>* c, int ldc);
+
     template<typename scalar> inline
     long long gemv_flops(long long m, long long n, scalar alpha, scalar beta) {
       return (alpha != scalar(0.)) * m * (n * 2 - 1) +

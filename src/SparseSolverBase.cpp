@@ -134,10 +134,10 @@ namespace strumpack {
     neg = zero = pos = 0;
     // the root front with Schur variables is not factored
     if (!schur_.empty()) return schur_error("the inertia is not available");
-    if (opts_.matching() != MatchingJob::NONE)
+    if ((reordered_ ? matching_.job : opts_.matching()) != MatchingJob::NONE)
       return ReturnCode::INACCURATE_INERTIA;
     if (!this->factored_) {
-      ReturnCode ierr = this->factor();
+      ReturnCode ierr = refactor();
       if (ierr != ReturnCode::SUCCESS) return ierr;
     }
     return tree()->inertia(neg, zero, pos);
@@ -148,7 +148,7 @@ namespace strumpack {
   (std::size_t& ns, std::size_t& nz) {
     ns = nz = 0;
     if (!this->factored_) {
-      ReturnCode ierr = this->factor();
+      ReturnCode ierr = refactor();
       if (ierr != ReturnCode::SUCCESS) return ierr;
     }
     return tree()->subnormals(ns, nz);
@@ -159,7 +159,7 @@ namespace strumpack {
   (scalar_t& pg) {
     pg = scalar_t(0.);
     if (!this->factored_) {
-      ReturnCode ierr = this->factor();
+      ReturnCode ierr = refactor();
       if (ierr != ReturnCode::SUCCESS) return ierr;
     }
     scalar_t pgL(0.), pgU(0.);
@@ -319,21 +319,28 @@ namespace strumpack {
   template<typename scalar_t,typename integer_t> ReturnCode
   SparseSolverBase<scalar_t,integer_t>::reorder_internal
   (const int* p, int base, int nx, int ny, int nz,
-   int components, int width) {
+   int components, int width, bool cholesky) {
     if (!matrix()) return ReturnCode::MATRIX_NOT_SET;
     if (reordered_) return ReturnCode::SUCCESS;
+    cholesky_ = cholesky;
+    // For a Cholesky factorization the matrix stays symmetric: no
+    // matching, whatever the option, and no equilibration.
+    const auto job = cholesky ? MatchingJob::NONE : opts_.matching();
     if (!schur_.empty()) {
-      auto err = check_schur_variables(p);
+      auto err = check_schur_variables(p, job);
       if (err != ReturnCode::SUCCESS) return err;
     }
     TaskTimer t1("permute-scale");
     int ierr;
     if (opts_.verbose() && is_root_)
-      std::cout << "# matching job: " << get_description(opts_.matching())
-                << std::endl;
-    if (opts_.matching() != MatchingJob::NONE) {
+      std::cout << "# matching job: " << get_description(job) << std::endl;
+    // nothing is kept from a previous matrix, the solves and
+    // update_matrix_values() use these
+    matching_ = MatchingData<scalar_t,integer_t>();
+    equil_ = Equilibration<scalar_t>();
+    if (job != MatchingJob::NONE) {
       try {
-        t1.time([&](){ matching_ = matrix()->matching(opts_.matching()); });
+        t1.time([&](){ matching_ = matrix()->matching(job); });
       } catch (std::exception& e) {
         if (is_root_) std::cerr << e.what() << std::endl;
         return ReturnCode::REORDERING_ERROR;
@@ -341,7 +348,7 @@ namespace strumpack {
     }
 
     // TODO(Jie): disable equilibration for sym temperately
-    if (!is_symmetric(opts_)){
+    if (!is_symmetric(opts_) && !cholesky) {
       equil_ = matrix()->equilibration();
       matrix()->equilibrate(equil_);
     }
@@ -383,7 +390,7 @@ namespace strumpack {
     t3.stop();
     if (opts_.verbose() && is_root_) {
       std::cout << "#   - nd time = " << t3.elapsed() << std::endl;
-      if (opts_.matching() != MatchingJob::NONE)
+      if (job != MatchingJob::NONE)
         std::cout << "#   - matching time = " << t1.elapsed() << std::endl;
       std::cout << "#   - symmetrization time = " << t2.elapsed()
                 << std::endl;
@@ -566,12 +573,52 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> ReturnCode
   SparseSolverBase<scalar_t,integer_t>::factor() {
+    return factor_internal(false);
+  }
+
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverBase<scalar_t,integer_t>::Cholesky() {
+    return factor_internal(true);
+  }
+
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverBase<scalar_t,integer_t>::refactor() {
+    return factor_internal(reordered_ && cholesky_);
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  SparseSolverBase<scalar_t,integer_t>::can_Cholesky() const {
+    std::string why;
+    if (opts_.compression() != CompressionType::NONE)
+      why = "compression is enabled";
+    else if (is_GPU(opts_) && !has_GPU_Cholesky())
+      why = "on the GPU, it needs CUDA, a real scalar type and SparseSolver";
+    else if (reordered_ && (matching_.job != MatchingJob::NONE ||
+                            equil_.type != EquilibrationType::NONE))
+      why = "reorder() was called before, and its matching or equilibration"
+        " made the matrix unsymmetric (Cholesky() calls reorder() without"
+        " them)";
+    if (!why.empty() && is_root_)
+      std::cerr << "WARNING: Cholesky() factors the matrix by LU: "
+                << why << "." << std::endl;
+    return why.empty();
+  }
+
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverBase<scalar_t,integer_t>::factor_internal(bool cholesky) {
     if (!matrix()) return ReturnCode::MATRIX_NOT_SET;
     if (factored_) return ReturnCode::SUCCESS;
+    cholesky = cholesky && can_Cholesky();
     if (!reordered_) {
-      ReturnCode ierr = reorder();
+      ReturnCode ierr = reorder_internal
+        (nullptr, 0, 1, 1, 1, 1, 1, cholesky);
       if (ierr != ReturnCode::SUCCESS) return ierr;
+    } else if (cholesky != cholesky_) {
+      cholesky_ = cholesky;
+      // the GPU fronts for Cholesky are not those for LU
+      if (is_GPU(opts_)) setup_tree();
     }
+    tree()->root()->set_Cholesky(cholesky);
     float dfnnz = 0.;
     if (opts_.verbose()) {
       dfnnz = dense_factor_nonzeros();
@@ -593,6 +640,10 @@ namespace strumpack {
       err_code = tree()->multifrontal_factorization(*matrix(), opts_);
     });
     perf_counters_stop("numerical factorization");
+    // the fronts to be factored by Cholesky, and those of them
+    // factored by LU
+    std::size_t nchol = 0, nLU = 0;
+    if (cholesky_) tree()->Cholesky_fronts(nchol, nLU);
     if (opts_.verbose()) {
       auto fnnz = factor_nonzeros();
       auto max_rank = maximum_rank();
@@ -606,6 +657,11 @@ namespace strumpack {
                   << number_format_with_commas(fnnz) << std::endl;
         std::cout << "#   - factor memory = "
                   << float(fnnz) * sizeof(scalar_t) / 1.e6 << " MB" << std::endl;
+        if (cholesky_)
+          std::cout << "#   - fronts factored by Cholesky = "
+                    << number_format_with_commas(nchol - nLU)
+                    << ", by LU = " << number_format_with_commas(nLU)
+                    << std::endl;
 #if defined(STRUMPACK_COUNT_FLOPS)
         std::cout << "#   - factor flops = " << double(ftot_) << " min = "
                   << double(fmin_) << " max = " << double(fmax_)
@@ -690,9 +746,21 @@ namespace strumpack {
       }
     }
     if (rank_out_) tree()->print_rank_statistics(*rank_out_);
+    if (nLU && is_root_)
+      std::cerr << "WARNING: " << nLU << " of the " << nchol
+                << " fronts to be factored by Cholesky were not"
+                << " Hermitian positive definite and were factored by LU"
+                << std::endl;
     // if (err_code == ReturnCode::SUCCESS)
     factored_ = true;
     return err_code;
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  SparseSolverBase<scalar_t,integer_t>::Cholesky_fronts
+  (std::size_t& n, std::size_t& nLU) const {
+    n = nLU = 0;
+    if (factored_ && cholesky_) tree()->Cholesky_fronts(n, nLU);
   }
 
 
@@ -739,7 +807,7 @@ namespace strumpack {
 
   template<typename scalar_t,typename integer_t> ReturnCode
   SparseSolverBase<scalar_t,integer_t>::check_schur_variables
-  (const int* p) const {
+  (const int* p, MatchingJob job) const {
     integer_t n = matrix()->size();
     if (integer_t(schur_.size()) >= n)
       return schur_error("there must be fewer of them than rows");
@@ -755,7 +823,7 @@ namespace strumpack {
     if (is_parallel(opts_.reordering_method()))
       return schur_error("the reordering method must be a sequential "
                          "graph reordering");
-    if (opts_.matching() != MatchingJob::NONE)
+    if (job != MatchingJob::NONE)
       return schur_error("matching is not supported");
     if (opts_.compression() != CompressionType::NONE)
       return schur_error("compression is not supported");
@@ -768,7 +836,7 @@ namespace strumpack {
   SparseSolverBase<scalar_t,integer_t>::get_schur_complement(DenseM_t& S) {
     if (schur_.empty()) return schur_error("none are set");
     if (!factored_) {
-      auto err = factor();
+      auto err = refactor();
       if (err != ReturnCode::SUCCESS) return err;
     }
     S = schur_complement_internal();
@@ -780,7 +848,7 @@ namespace strumpack {
   (const DenseM_t& b, DenseM_t& x, bool expand) {
     if (schur_.empty()) return schur_error("none are set");
     if (!factored_) {
-      auto err = factor();
+      auto err = refactor();
       if (err != ReturnCode::SUCCESS) return err;
     }
     assert(b.rows() == x.rows() && b.cols() == x.cols());

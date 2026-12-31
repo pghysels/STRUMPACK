@@ -265,6 +265,19 @@ SPOptions::set_compression()\endlink or \--sp_compression BLR, see
 \link prec Preconditioning Preconditioning\endlink), the factorization
 is only approximate.
 
+For a positive definite matrix that is symmetric, or Hermitian if it is
+complex, call
+
+\code {.cpp}
+ReturnCode strumpack::StrumpackSparseSolver::Cholesky();
+\endcode
+
+instead, to compute a Cholesky factorization. This takes half the
+operations and about 40% less memory for the factors. No option needs to
+be set, and \link strumpack::StrumpackSparseSolver::reorder()
+Sp::reorder()\endlink does not need to be called: if it is called before,
+its matching must be disabled, see below.
+
 
 # Solve
 

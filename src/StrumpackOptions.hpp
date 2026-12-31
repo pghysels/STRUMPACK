@@ -836,7 +836,8 @@ namespace strumpack {
      * of its inverse. Sequential fronts are not
      * changed. A distributed front whose factors are stored compressed
      * (CompressionType::LOSSY, LOSSLESS and the dense fronts of
-     * ZFP_BLR_HODLR) is not inverted and keeps its triangular solves.
+     * ZFP_BLR_HODLR) is not inverted and keeps its triangular solves,
+     * as does a front factored by SparseSolverBase::Cholesky().
      * The option is ignored with SLATE.
      *
      * \see disable_selective_inversion()
