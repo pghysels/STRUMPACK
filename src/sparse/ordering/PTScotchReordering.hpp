@@ -79,7 +79,9 @@ namespace strumpack {
       "n{"           // nested dissection
       "ole=s,"    // "simple" parallel ordering strategy for each distributed leaf of parallel separator tree
       "ose=s,"    // "simple" parallel ordering strategy for each distributed separator of the separator tree
-      "osq=n{ole=s,ose=s,sep=g},"    // nested-dissection ordering on centralized subgraphs with Gibbs-Poole-Stockmeyer to find seps
+      "osq=n{ole=s,ose=s,sep=(g|m{"  // nested-dissection ordering on centralized subgraphs with the best of Gibbs-Poole-Stockmeyer and multi-level to find seps
+      "low=h,asc=b{bnd=f{bal=2e-1}," // 2e-1 instead of 0.2: does not depend on the decimal separator of the locale
+      "org=(|h)f{bal=2e-1}}})},"
       "sep=m{"                       // use parallel vertex multi-level method to find new separators
       "asc=b{width=3,strat=q{strat=f}}," // use band method to refine distr vert seps after uncoarsening:
       "low=q{strat=h},"                  // use multi-sequential method to compute sep of coarsest graph
