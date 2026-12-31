@@ -97,6 +97,11 @@ namespace strumpack {
                                DenseM_t& B, int task_depth) const override;
 
     std::string type() const override { return "FrontBLR"; }
+    // left-looking keeps the CB in F22blr_, right-looking in F22_
+    bool compressed_CB() const override {
+      return this->dim_upd() &&
+        F22blr_.rows() == std::size_t(this->dim_upd());
+    }
 
 #if defined(STRUMPACK_USE_MPI)
     void
@@ -112,7 +117,7 @@ namespace strumpack {
                                    const Opts_t& opts) const override;
 #endif
 
-    void partition(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+    void partition(const Opts_t& opts, const SpMat_t& A, SepEntries<integer_t> sorder,
                    bool is_root=true, int task_depth=0) override;
 
   private:

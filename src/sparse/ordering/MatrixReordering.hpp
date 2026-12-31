@@ -123,7 +123,17 @@ namespace strumpack {
     }
 
     void add_schur_root(SeparatorTree<integer_t>& tree,
-                        const std::vector<integer_t>& other);
+                        const std::vector<integer_t>& other) {
+      add_schur_root(tree, other, perm_, iperm_);
+    }
+    /**
+     * Same, on the given permutation and its inverse (of the graph
+     * without the Schur variables), which then are those of A.
+     */
+    void add_schur_root(SeparatorTree<integer_t>& tree,
+                        const std::vector<integer_t>& other,
+                        std::vector<integer_t>& perm,
+                        std::vector<integer_t>& iperm);
 
     /**
      * The sequential graph reorderings (all but the geometric one),

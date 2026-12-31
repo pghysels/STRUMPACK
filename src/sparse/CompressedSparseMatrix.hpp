@@ -49,6 +49,7 @@ namespace strumpack {
   template<typename integer_t> class CSRGraph;
   template<typename scalar_t> class DenseMatrix;
   template<typename scalar_t> class DistributedMatrix;
+  class BLACSGrid;
 
 
   template<typename scalar_t, typename integer_t,
@@ -375,11 +376,38 @@ namespace strumpack {
     virtual CSRGraph<integer_t>
     extract_graph_CB(int ordering_level,
                      const std::vector<integer_t>& upd) const = 0;
+    /**
+     * The graph of one front's whole index set -- the separator [lo, hi)
+     * followed by the update set, numbered 0 .. (hi-lo)+|upd|-1 -- with
+     * the paths of length up to ordering_level+1 that run through indices
+     * outside the set.  Those paths are not a refinement here but the
+     * thing that makes the set connected at all: an update index can reach
+     * the front only through indices the subtree has already eliminated,
+     * and at level 0 a whole slab of the update set then comes away from
+     * the rest (measured on 3D Poisson 30^3: 29 direct separator-to-update
+     * edges and still two components).  Used by the synthetic coordinates
+     * of an H2 front, which need one connected metric space over the set.
+     * The row is skipped, rather than guessed at, where this rank does not
+     * hold it.
+     */
+    virtual CSRGraph<integer_t>
+    extract_graph_front(int ordering_level, integer_t lo, integer_t hi,
+                        const std::vector<integer_t>& upd) const = 0;
 
     virtual void
     extract_separator(integer_t sep_end, const std::vector<std::size_t>& I,
                       const std::vector<std::size_t>& J, DenseM_t& B,
                       int depth) const = 0;
+    /**
+     * The nonzeros extract_separator puts in a |I| x |J| block, as (i, j,
+     * value) with i a position in I and j one in J, in column-major
+     * order.  This default fills that block and lists its nonzeros.
+     */
+    virtual void
+    extract_separator_nonzeros(integer_t sep_end,
+                               const std::vector<std::size_t>& I,
+                               const std::vector<std::size_t>& J,
+                               std::vector<Triplet<scalar_t,int>>& nz) const;
     virtual void
     extract_front(DenseM_t& F11, DenseM_t& F12, DenseM_t& F21,
                   integer_t slo, integer_t shi,
@@ -447,6 +475,19 @@ namespace strumpack {
                          const std::vector<std::size_t>& I,
                          const std::vector<std::size_t>& J,
                          DistM_t& B) const = 0;
+    /**
+     * The nonzeros extract_separator_2d puts in a DistM_t(g, |I|, |J|)
+     * on this rank, as (i, j, value) with i a position in I and j one in
+     * J, in column-major order of their local positions.  This default
+     * fills that block and lists its nonzeros.
+     */
+    virtual void
+    extract_separator_2d_nonzeros(integer_t sep_end,
+                                  const std::vector<std::size_t>& I,
+                                  const std::vector<std::size_t>& J,
+                                  const BLACSGrid* g,
+                                  std::vector<Triplet<scalar_t,int>>& nz)
+      const;
     virtual void
     front_multiply_2d(integer_t sep_begin, integer_t sep_end,
                       const std::vector<integer_t>& upd,

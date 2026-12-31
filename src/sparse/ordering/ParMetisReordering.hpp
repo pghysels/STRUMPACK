@@ -68,6 +68,7 @@ namespace strumpack {
                              MPI_Comm comm, bool build_tree,
                              std::vector<integer_t>& perm,
                              const SPOptions<scalar_t>& opts) {
+    // perm gets the new index of each of this rank's rows of A
     auto P = mpi_nprocs(comm);
     auto local_rows = A.local_rows();
     auto ptr = A.ptr();
@@ -97,16 +98,9 @@ namespace strumpack {
         return SeparatorTree<integer_t>();
       }
 
-      std::unique_ptr<int[]> rcnts(new int[2*P]);
-      auto displs = rcnts.get() + P;
-      for (int p=0; p<P; p++) {
-        rcnts[p] = A.dist(p+1) - A.dist(p);
-        // need to copy because displs needs to be 'int'
-        displs[p] = A.dist(p);
-      }
-      MPI_Allgatherv
-        (local_order.data(), local_rows, mpi_type<integer_t>(),
-         perm.data(), rcnts.get(), displs, mpi_type<integer_t>(), comm);
+      // the new indices of this rank's rows only: the whole permutation
+      // is not gathered on every rank
+      perm = std::move(local_order);
     }
 
     SeparatorTree<integer_t> sep_tree;

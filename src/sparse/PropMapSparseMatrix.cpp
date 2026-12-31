@@ -60,18 +60,19 @@ namespace strumpack {
     std::vector<std::tuple<int,int,int>> dest(Ampi.local_nnz());
     std::vector<std::size_t> scnts(P);
     integer_t lrows = Ampi.local_rows();
-    const integer_t* perm = nd.perm_data();
+    // perm of Ampi's rows and of the rows they have nonzeros in
+    const auto perm = nd.perm_lookup(Ampi);
     auto Aptr = Ampi.ptr();
     auto Aind = Ampi.ind();
     auto Aval = Ampi.val();
 #pragma omp parallel for
     for (integer_t r=0; r<lrows; r++) {
-      auto r_perm = perm[r + Ampi.begin_row()];
+      auto r_perm = perm(r + Ampi.begin_row());
       auto hij = Aptr[r+1] - Aptr[0];
       for (integer_t j=Aptr[r]-Aptr[0]; j<hij; j++) {
         if (std::abs(Aval[j]) > eps) {
           auto indj = Aind[j];
-          auto c_perm = perm[indj];
+          auto c_perm = perm(indj);
           dest[j] = et.get_sparse_mapped_destination
             (Ampi, r, indj, r_perm, c_perm, duplicate_fronts);
           auto& d = dest[j];
@@ -90,12 +91,12 @@ namespace strumpack {
     for (int p=0; p<P; p++)
       sbuf[p].reserve(scnts[p]);
     for (integer_t r=0; r<lrows; r++) {
-      auto r_perm = perm[r + Ampi.begin_row()];
+      auto r_perm = perm(r + Ampi.begin_row());
       auto hij = Aptr[r+1] - Aptr[0];
       for (integer_t j=Aptr[r]-Aptr[0]; j<hij; j++) {
         auto a = Aval[j];
         if (std::abs(a) > eps) {
-          Triplet t = {r_perm, perm[Aind[j]], a};
+          Triplet t = {r_perm, perm(Aind[j]), a};
           auto& d = dest[j];
           auto hip = std::get<0>(d) + std::get<1>(d);
           for (int p=std::get<0>(d); p<hip; p+=std::get<2>(d))
@@ -159,26 +160,25 @@ namespace strumpack {
    const std::vector<std::size_t>& J, DenseM_t& B, int depth) const {
     integer_t m = I.size(), n = J.size();
     if (m == 0 || n == 0) return;
-    for (integer_t j=0; j<n; j++) {
-      integer_t c = find_global(J[j]);
-      if (c == local_cols_ || global_col_[c] != integer_t(J[j])) {
-        std::fill(B.ptr(0,j), B.ptr(m, j), scalar_t(0.));
-        continue;
-      }
-      auto rmin = ind_[ptr_[c]];
-      auto rmax = ind_[ptr_[c+1]-1];
-      for (integer_t i=0; i<m; i++) {
-        integer_t r = I[i];
-        if (r >= rmin && r <= rmax &&
-            (global_col_[c] < shi || r < shi)) {
-          auto a_pos = ptr_[c];
-          auto a_max = ptr_[c+1];
-          while (a_pos < a_max-1 && ind_[a_pos] < r) a_pos++;
-          B(i,j) = (ind_[a_pos] == r) ?
-            val_[a_pos] : scalar_t(0.);
-        } else B(i,j) = scalar_t(0.);
-      }
-    }
+    // by the columns' nonzeros, as extract_separator_2d: a compressed
+    // front's blocks are almost all zeros, and searching every entry among
+    // its column's nonzeros cost |I| |J| scans a block
+    B.zero();
+    separator_nonzeros_2d
+      (shi, I, J, m, n, [](int r) { return r; }, [](int c) { return c; },
+       [&](int r, int c, int, int, scalar_t a) { B(r, c) = a; });
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  PropMapSparseMatrix<scalar_t,integer_t>::extract_separator_nonzeros
+  (integer_t shi, const std::vector<std::size_t>& I,
+   const std::vector<std::size_t>& J,
+   std::vector<Triplet<scalar_t,int>>& nz) const {
+    nz.clear();
+    separator_nonzeros_2d
+      (shi, I, J, I.size(), J.size(), [](int r) { return r; },
+       [](int c) { return c; },
+       [&](int r, int c, int, int, scalar_t a) { nz.emplace_back(r, c, a); });
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -613,6 +613,54 @@ namespace strumpack {
     }
   }
 
+  /**
+   * The nonzeros of A(I, J) without its (>= shi, >= shi) part at the
+   * lr x lc local positions (r, c) of a block-cyclic block, gr(r) and
+   * gc(c) their positions in I and J: f(r, c, i, j, a) for each, in
+   * column-major order of (r, c).  A rank holds the columns of its whole
+   * process column, and a block's rows mostly meet none of a column's few
+   * nonzeros (an ID's rows lie beyond its box's neighbours), so a
+   * column's nonzeros are looked up among this rank's rows, not the rows
+   * among the nonzeros.
+   */
+  template<typename scalar_t,typename integer_t>
+  template<typename GR, typename GC, typename F> void
+  PropMapSparseMatrix<scalar_t,integer_t>::separator_nonzeros_2d
+  (integer_t shi, const std::vector<std::size_t>& I,
+   const std::vector<std::size_t>& J, int lr, int lc,
+   const GR& gr, const GC& gc, const F& f) const {
+    if (!lr || !lc) return;
+    std::vector<std::pair<std::size_t,int>> rows(lr);  // (index, local row)
+    for (int r=0; r<lr; r++) rows[r] = {I[gr(r)], r};
+    std::sort(rows.begin(), rows.end());
+    std::vector<std::pair<int,scalar_t>> hits;
+    for (int c=0; c<lc; c++) {
+      const int j = gc(c);
+      const integer_t jj = J[j];
+      const integer_t k = find_global(jj);
+      if (k == local_cols_ || global_col_[k] != jj) continue;
+      hits.clear();
+      auto lo = rows.begin();
+      // (a column's rows ascending; a repeated one counts once)
+      for (integer_t e=ptr_[k]; e<ptr_[k+1]; e++) {
+        const integer_t ii = ind_[e];
+        if (jj >= shi && ii >= shi) break;
+        if (e > ptr_[k] && ind_[e-1] == ii) continue;
+        lo = std::lower_bound
+          (lo, rows.end(), std::size_t(ii),
+           [](const std::pair<std::size_t,int>& a, std::size_t v) {
+             return a.first < v; });
+        for (auto it=lo; it!=rows.end() && it->first==std::size_t(ii); ++it)
+          hits.emplace_back(it->second, val_[e]);
+      }
+      std::sort(hits.begin(), hits.end(),
+                [](const std::pair<int,scalar_t>& a,
+                   const std::pair<int,scalar_t>& b) {
+                  return a.first < b.first; });
+      for (const auto& h : hits) f(h.first, c, gr(h.first), j, h.second);
+    }
+  }
+
   /** mat should be defined on the same communicator as F11 */
   template<typename scalar_t,typename integer_t> void
   PropMapSparseMatrix<scalar_t,integer_t>::extract_separator_2d
@@ -622,21 +670,29 @@ namespace strumpack {
     integer_t m = B.rows(), n = B.cols();
     if (m == 0 || n == 0) return;
     B.zero();
-    for (integer_t j=0; j<n; j++) {
-      integer_t jj = J[j];
-      integer_t c = find_global(jj);
-      if (c == local_cols_ || global_col_[c] != jj) continue;
-      for (integer_t i=0; i<m; i++) {
-        integer_t ii = I[i];
-        if (jj >= shi && ii >= shi) break;
-        for (integer_t k=ptr_[c]; k<ptr_[c+1]; k++) {
-          if (ind_[k] == ii) {
-            B.global(i, j, val_[k]);
-            break;
-          }
-        }
-      }
-    }
+    separator_nonzeros_2d
+      (shi, I, J, B.lrows(), B.lcols(),
+       [&](int r) { return B.rowl2g(r); },
+       [&](int c) { return B.coll2g(c); },
+       [&](int r, int c, int, int, scalar_t a) { B(r, c) = a; });
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  PropMapSparseMatrix<scalar_t,integer_t>::extract_separator_2d_nonzeros
+  (integer_t shi, const std::vector<std::size_t>& I,
+   const std::vector<std::size_t>& J, const BLACSGrid* g,
+   std::vector<Triplet<scalar_t,int>>& nz) const {
+    nz.clear();
+    if (!g || !g->active() || I.empty() || J.empty()) return;
+    // the positions of a DistM_t(g, |I|, |J|), without its storage
+    const int MB = DistM_t::default_MB, NB = DistM_t::default_NB,
+      pr = g->prow(), npr = g->nprows(), pc = g->pcol(), npc = g->npcols();
+    separator_nonzeros_2d
+      (shi, I, J, scalapack::numroc(I.size(), MB, pr, 0, npr),
+       scalapack::numroc(J.size(), NB, pc, 0, npc),
+       [&](int r) { return indxl2g(r+1, MB, pr, 0, npr) - 1; },
+       [&](int c) { return indxl2g(c+1, NB, pc, 0, npc) - 1; },
+       [&](int, int, int i, int j, scalar_t a) { nz.emplace_back(i, j, a); });
   }
 
 
@@ -1448,8 +1504,10 @@ namespace strumpack {
     gptr.reserve(n+1);
     gind.reserve(n*5);
     for (integer_t c=clo, e=0; c<chi; c++) {
+      // (the marks of the previous column cleared, not all n of them)
+      if (!gptr.empty())
+        for (auto k=gptr.back(); k<e; k++) mark[gind[k]] = false;
       gptr.push_back(e);
-      std::fill(mark.begin(), mark.end(), false);
       auto gc = global_col_[c];
       for (auto j=ptr_[c]; j<ptr_[c+1]; j++) {
         auto r = ind_[j];
@@ -1501,7 +1559,8 @@ namespace strumpack {
       const auto phij = ind_.data() + ptr_[c+1];
       for (auto pj=ind_.data() + ptr_[c]; pj!=phij; pj++) {
         const auto r = *pj;
-        while (rupd < dupd && upd[rupd] < r) rupd++;
+        // (a search, not a walk from the start of upd for every column)
+        rupd = std::lower_bound(upd.begin()+rupd, upd.end(), r) - upd.begin();
         if (rupd == dupd) break;
         if (upd[rupd] == r) {
           gind.push_back(rupd);
@@ -1554,7 +1613,8 @@ namespace strumpack {
       auto phij = ind_.data() + ptr_[c+1];
       for (auto pj=ind_.data()+ptr_[c]; pj!=phij; pj++) {
         auto r = *pj;
-        while (rupd < dupd && upd[rupd] < r) rupd++;
+        // (a search, not a walk from the start of upd for every column)
+        rupd = std::lower_bound(upd.begin()+rupd, upd.end(), r) - upd.begin();
         if (rupd == dupd) break;
         if (upd[rupd] == r) {
           gind.push_back(rupd);
@@ -1571,6 +1631,70 @@ namespace strumpack {
     // don't actually permute, the matrix will be destroyed and build
     // again with the new permutation in the EliminationTreeMPIDist
     // class
+  }
+
+  template<typename scalar_t,typename integer_t> CSRGraph<integer_t>
+  PropMapSparseMatrix<scalar_t,integer_t>::extract_graph_front
+  (int ordering_level, integer_t lo, integer_t hi,
+   const std::vector<integer_t>& upd) const {
+    const integer_t dsep = hi - lo, dupd = upd.size(), m = dsep + dupd;
+    std::vector<integer_t> gptr, gind;
+    gptr.reserve(m+1);
+    gptr.push_back(0);
+    if (m <= 0) return CSRGraph<integer_t>(std::move(gptr), std::move(gind));
+    gind.reserve(7*m);
+    const integer_t ulo = dupd ? upd.front() : 0;
+    const integer_t uhi = dupd ? upd.back() + 1 : 0;
+    auto place = [&](integer_t r) -> integer_t {
+      if (r >= lo && r < hi) return r - lo;
+      if (r < ulo || r >= uhi) return -1;
+      auto lb = std::lower_bound(upd.begin(), upd.end(), r);
+      return (lb != upd.end() && *lb == r)
+        ? dsep + integer_t(lb - upd.begin()) : -1;
+    };
+    // the local column of a global index, or -1 where this rank does not
+    // hold it: the proportional mapping gives a rank the rows of the
+    // fronts it works on and no others, so the length-2 walk can step
+    // outside what is here.  The row is then left out, which costs an edge
+    // and never invents one -- and the embedding is computed on the
+    // front's root and broadcast, so the ranks cannot disagree about it.
+    auto column = [&](integer_t r) -> integer_t {
+      const integer_t c = find_global(r);
+      return (c < local_cols_ && global_col_[c] == r) ? c : -1;
+    };
+    std::vector<integer_t> mark(m, -1);
+    for (integer_t k=0; k<m; k++) {
+      const integer_t i = k < dsep ? lo + k : upd[k-dsep];
+      gptr.push_back(gptr.back());
+      const integer_t ci = column(i);
+      if (ci < 0) continue;
+      for (integer_t j=ptr_[ci]; j<ptr_[ci+1]; j++) {
+        const integer_t r = ind_[j];
+        if (r == i) continue;
+        const integer_t p = place(r);
+        if (p >= 0) {
+          if (mark[p] != k) {
+            mark[p] = k;
+            gind.push_back(p);
+            gptr.back()++;
+          }
+        } else if (ordering_level > 0) {
+          const integer_t cr = column(r);
+          if (cr < 0) continue;
+          for (integer_t jj=ptr_[cr]; jj<ptr_[cr+1]; jj++) {
+            const integer_t rr = ind_[jj];
+            if (rr == i) continue;
+            const integer_t q = place(rr);
+            if (q >= 0 && mark[q] != k) {
+              mark[q] = k;
+              gind.push_back(q);
+              gptr.back()++;
+            }
+          }
+        }
+      }
+    }
+    return CSRGraph<integer_t>(std::move(gptr), std::move(gind));
   }
 
   // explicit template instantiations

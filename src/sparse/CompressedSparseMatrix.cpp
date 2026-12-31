@@ -184,6 +184,12 @@ namespace strumpack {
             }
           }
         }
+      // the padding was appended in thread order: sort it (all values
+      // are 0) so the pattern, and hence the ordering, is deterministic
+#pragma omp parallel for
+      for (integer_t i=0; i<n_; i++)
+        std::sort(a2_ind.begin() + a2_ptr[i] + (ptr_[i+1] - ptr_[i]),
+                  a2_ind.begin() + a2_ptr[i+1]);
       std::swap(ptr_, a2_ptr);
       std::swap(ind_, a2_ind);
       std::swap(val_, a2_val);
@@ -360,6 +366,37 @@ namespace strumpack {
     return (sizeof(scalar_t) * 3 + sizeof(integer_t)) * n_
       + (sizeof(scalar_t) + sizeof(integer_t)) * nnz_;
   }
+
+  template<typename scalar_t,typename integer_t> void
+  CompressedSparseMatrix<scalar_t,integer_t>::extract_separator_nonzeros
+  (integer_t sep_end, const std::vector<std::size_t>& I,
+   const std::vector<std::size_t>& J,
+   std::vector<Triplet<scalar_t,int>>& nz) const {
+    nz.clear();
+    DenseM_t B(I.size(), J.size());
+    extract_separator(sep_end, I, J, B, 0);
+    for (std::size_t c=0; c<B.cols(); c++)
+      for (std::size_t r=0; r<B.rows(); r++)
+        if (B(r, c) != scalar_t(0.))
+          nz.emplace_back(r, c, B(r, c));
+  }
+
+#if defined(STRUMPACK_USE_MPI)
+  template<typename scalar_t,typename integer_t> void
+  CompressedSparseMatrix<scalar_t,integer_t>::extract_separator_2d_nonzeros
+  (integer_t sep_end, const std::vector<std::size_t>& I,
+   const std::vector<std::size_t>& J, const BLACSGrid* g,
+   std::vector<Triplet<scalar_t,int>>& nz) const {
+    nz.clear();
+    DistM_t B(g, I.size(), J.size());
+    extract_separator_2d(sep_end, I, J, B);
+    if (!B.active()) return;
+    for (int c=0; c<B.lcols(); c++)
+      for (int r=0; r<B.lrows(); r++)
+        if (B(r, c) != scalar_t(0.))
+          nz.emplace_back(B.rowl2g(r), B.coll2g(c), B(r, c));
+  }
+#endif
 
 
   // explicit template instantiations

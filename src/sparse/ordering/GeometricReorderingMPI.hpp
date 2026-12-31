@@ -36,13 +36,18 @@
 
 namespace strumpack {
 
+  /**
+   * Nested dissection of an nx x ny x nz grid, the distributed tree and
+   * this rank's subtree.  perm (size hi - lo) gets the new index of
+   * each of the rows [lo, hi) (row ind is grid point ind / components);
+   * the permutation of the other rows is not kept here.
+   */
   template<typename integer_t>
   std::pair<SeparatorTree<integer_t>,
             SeparatorTree<integer_t>>
   geometric_ND_dist(int nx, int ny, int nz, int components, int width,
                     integer_t lo, integer_t hi, const MPIComm& comm,
                     std::vector<integer_t>& perm,
-                    std::vector<integer_t>& iperm,
                     int nd_param, int nd_planar);
 
 } // end namespace strumpack

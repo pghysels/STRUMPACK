@@ -106,9 +106,12 @@ namespace strumpack {
                                   std::vector<DistM_t>& B) const override;
 
     std::string type() const override { return "FrontBLRMPI"; }
+    // TODO F22blr_ holds the contribution block for every BLR algorithm,
+    // so this also reports right-looking BLR as compressed
+    bool compressed_CB() const override { return true; }
 
     void partition(const Opts_t& opts, const SpMat_t& A,
-                   integer_t* sorder, bool is_root, int task_depth) override;
+                   SepEntries<integer_t> sorder, bool is_root, int task_depth) override;
 
     const BLR::ProcessorGrid2D& grid2d() const { return pgrid_; }
 

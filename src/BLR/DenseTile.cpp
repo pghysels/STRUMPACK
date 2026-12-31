@@ -31,6 +31,7 @@
 #include <iomanip>
 
 #include "DenseTile.hpp"
+#include "misc/PivotReplacement.hpp"
 #include "LRTile.hpp"
 
 namespace strumpack {
@@ -111,10 +112,17 @@ namespace strumpack {
     DenseTile<scalar_t>::LU(real_t thresh) {
       auto& A = D();
       auto piv = A.LU(params::task_recursion_cutoff_level);
-      if (thresh > 0.)
-        for (std::size_t i=0; i<rows(); i++)
-          if (std::abs(A(i,i)) < thresh)
-            A(i,i) = (std::real(A(i,i)) < 0) ? -thresh : thresh;
+      if (thresh > 0.) {
+        long long nrep = 0;
+        for (std::size_t i=0; i<rows(); i++) {
+          auto a = std::abs(A(i,i));
+          if (a < thresh) {
+            A(i,i) = pivot_at_threshold(A(i,i), a, thresh);
+            nrep++;
+          }
+        }
+        add_replaced_pivots(nrep);
+      }
       return piv;
     }
 

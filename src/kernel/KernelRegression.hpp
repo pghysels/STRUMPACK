@@ -42,7 +42,7 @@
 #if defined(STRUMPACK_USE_MPI)
 #include "HSS/HSSMatrixMPI.hpp"
 #if defined(STRUMPACK_USE_BPACK)
-#include "HODLR/HODLRMatrix.hpp"
+#include "BPACK/BPACKMatrix.hpp"
 #endif
 #endif
 
@@ -212,12 +212,12 @@ namespace strumpack {
     template<typename scalar_t>
     DenseMatrix<scalar_t> Kernel<scalar_t>::fit_HODLR
     (const MPIComm& c, std::vector<scalar_t>& labels,
-     const HODLR::HODLROptions<scalar_t>& opts) {
+     const bpack::BPACKOptions<scalar_t>& opts) {
       TaskTimer timer("HODLRcompression");
       bool verb = opts.verbose() && c.is_root();
       if (verb) std::cout << "# starting HODLR compression..." << std::endl;
       timer.start();
-      HODLR::HODLRMatrix<scalar_t> H(c, *this, opts);
+      bpack::BPACKMatrix<scalar_t> H(c, *this, opts);
       DenseMW_t B(1, n(), labels.data(), 1);
       B.lapmt(perm_, true);
       if (verb)

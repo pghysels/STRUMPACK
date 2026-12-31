@@ -36,7 +36,12 @@ set_tests_properties("Download_sparse_test_matrices" PROPERTIES
 # Same as add_test(<name> <command> [args...]), but if one of the
 # arguments is a downloaded test matrix (<name>/<name>.mtx), the test
 # depends on the download fixture and is skipped when the matrix is
-# not available.
+# not available. Each test runs with 2 OpenMP threads and 1 OpenBLAS
+# thread: otherwise every process starts a thread for each hardware
+# thread it may run on (all of a socket for 3 or more MPI processes
+# with Open MPI), which on a large node makes these small tests many
+# times slower. A test can override this by setting its ENVIRONMENT
+# property afterwards.
 function(strumpack_add_test name)
   set(mtx "")
   foreach(arg IN LISTS ARGN)
@@ -54,6 +59,8 @@ function(strumpack_add_test name)
   else()
     add_test(${name} ${ARGN})
   endif()
+  set_tests_properties(${name} PROPERTIES
+    ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1")
 endfunction()
 
 strumpack_add_test("user_test_HSS_seq" ${CMAKE_CURRENT_BINARY_DIR}/test_HSS_seq T 100)
@@ -82,7 +89,6 @@ if(STRUMPACK_USE_MPI)
   add_executable(test_trsm_narrow_mpi     test_trsm_narrow_mpi.cpp)
   add_executable(test_reorder_user_perm_mpi test_reorder_user_perm_mpi.cpp)
   add_executable(test_equilibration_mpi   test_equilibration_mpi.cpp)
-  add_executable(test_shared_permutation_mpi test_shared_permutation_mpi.cpp)
 
   target_link_libraries(test_HSS_mpi strumpack)
   target_link_libraries(test_sparse_mpi strumpack)
@@ -91,7 +97,6 @@ if(STRUMPACK_USE_MPI)
   target_link_libraries(test_trsm_narrow_mpi strumpack)
   target_link_libraries(test_reorder_user_perm_mpi strumpack)
   target_link_libraries(test_equilibration_mpi strumpack)
-  target_link_libraries(test_shared_permutation_mpi strumpack)
 
   execute_process(COMMAND ${MPIEXEC} --oversubscribe --version RESULT_VARIABLE oversubscribe_supported)
   if(${oversubscribe_supported} EQUAL 0)
@@ -109,42 +114,6 @@ if(STRUMPACK_USE_MPI)
     ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
     ${CMAKE_CURRENT_BINARY_DIR}/test_structure_reuse_mpi
     ${PROJECT_SOURCE_DIR}/examples/sparse/data/pde900.mtx)
-  strumpack_add_test("user_test_sparse_mpi_shared_perm" ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 4
-    ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
-    ${CMAKE_CURRENT_BINARY_DIR}/test_sparse_mpi
-    ${PROJECT_SOURCE_DIR}/examples/sparse/data/pde900.mtx --sp_enable_shared_permutation)
-  strumpack_add_test("user_structure_reuse_mpi_shared_perm" ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 4
-    ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
-    ${CMAKE_CURRENT_BINARY_DIR}/test_structure_reuse_mpi
-    ${PROJECT_SOURCE_DIR}/examples/sparse/data/pde900.mtx --sp_enable_shared_permutation)
-  # STRUMPACK_SHARED_PERM_GROUP=k: groups of k ranks act as nodes, to
-  # test several node leaders on one node
-  strumpack_add_test("user_structure_reuse_mpi_shared_perm_group2" ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 4
-    ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
-    ${CMAKE_CURRENT_BINARY_DIR}/test_structure_reuse_mpi
-    ${PROJECT_SOURCE_DIR}/examples/sparse/data/pde900.mtx --sp_enable_shared_permutation)
-  set_property(TEST "user_structure_reuse_mpi_shared_perm_group2"
-    PROPERTY ENVIRONMENT "STRUMPACK_SHARED_PERM_GROUP=2")
-  strumpack_add_test("user_test_shared_permutation_mpi_4" ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 4
-    ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
-    ${CMAKE_CURRENT_BINARY_DIR}/test_shared_permutation_mpi)
-  foreach(group 1 2)
-    strumpack_add_test("user_test_shared_permutation_mpi_5_group${group}" ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 5
-      ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
-      ${CMAKE_CURRENT_BINARY_DIR}/test_shared_permutation_mpi)
-    set_property(TEST "user_test_shared_permutation_mpi_5_group${group}"
-      PROPERTY ENVIRONMENT "STRUMPACK_SHARED_PERM_GROUP=${group}")
-  endforeach()
-  execute_process(COMMAND ${MPIEXEC} --version OUTPUT_VARIABLE mpiexec_version
-    ERROR_QUIET)
-  if("${mpiexec_version}" MATCHES "Open MPI|OpenRTE")
-    # without the osc/sm component the window cannot be allocated
-    strumpack_add_test("user_test_shared_permutation_mpi_fallback" ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 3
-      ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
-      ${CMAKE_CURRENT_BINARY_DIR}/test_shared_permutation_mpi fallback)
-    set_property(TEST "user_test_shared_permutation_mpi_fallback"
-      PROPERTY ENVIRONMENT "OMPI_MCA_osc=^sm")
-  endif()
   # add_test("user_test_BLR_mpi" ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2
   #   ${MPIEXEC_PREFLAGS} ${OVERSUBSCRIBEFLAG}
   #   ${CMAKE_CURRENT_BINARY_DIR}/test_BLR_mpi 1000)
@@ -690,7 +659,7 @@ strumpack_add_test(${test_name} ${CMAKE_CURRENT_BINARY_DIR}/test_sparse_seq cavi
 set_property(TEST ${test_name} PROPERTY ENVIRONMENT "OMP_NUM_THREADS=8")
 
 set(test_name "SPARSE_seq_77")
-strumpack_add_test(${test_name} ${CMAKE_CURRENT_BINARY_DIR}/test_sparse_seq cavity16/cavity16.mtx --sp_compression BLR --sp_enable_replace_tiny_pivots --blr_leaf_size 4 --blr_rel_tol 1e-3 --blr_abs_tol 1e-10 --sp_reordering_method metis --sp_enable_METIS_NodeND --sp_compression_min_sep_size 25 --sp_rel_tol 1e-12)
+strumpack_add_test(${test_name} ${CMAKE_CURRENT_BINARY_DIR}/test_sparse_seq cavity16/cavity16.mtx --sp_compression BLR --sp_enable_replace_tiny_pivots --blr_leaf_size 4 --blr_rel_tol 1e-3 --blr_abs_tol 1e-10 --sp_reordering_method metis --sp_enable_METIS_NodeND --sp_compression_min_sep_size 25 --sp_rel_tol 1e-12 --sp_matching 2)
 set_property(TEST ${test_name} PROPERTY ENVIRONMENT "OMP_NUM_THREADS=8")
 
 set(test_name "SPARSE_seq_80")
@@ -773,6 +742,12 @@ if(STRUMPACK_USE_ZFP)
 
   set(test_name "SPARSE_seq_lossless")
   strumpack_add_test(${test_name} ${CMAKE_CURRENT_BINARY_DIR}/test_sparse_seq ${PROJECT_SOURCE_DIR}/examples/sparse/data/pde900.mtx --sp_compression LOSSLESS --sp_maxit 1)
+  set_property(TEST ${test_name} PROPERTY ENVIRONMENT "OMP_NUM_THREADS=8")
+endif()
+
+if(STRUMPACK_USE_BITCOMP)
+  set(test_name "SPARSE_seq_lossy_bitcomp")
+  strumpack_add_test(${test_name} ${CMAKE_CURRENT_BINARY_DIR}/test_sparse_seq ${PROJECT_SOURCE_DIR}/examples/sparse/data/pde900.mtx --sp_compression LOSSY --sp_lossy_codec BITCOMP --sp_maxit 10)
   set_property(TEST ${test_name} PROPERTY ENVIRONMENT "OMP_NUM_THREADS=8")
 endif()
 

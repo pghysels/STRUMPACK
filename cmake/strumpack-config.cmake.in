@@ -67,6 +67,11 @@ if(@STRUMPACK_USE_ZFP@) # STRUMPACK_USE_ZFP
   find_dependency(ZFP)
 endif()
 
+if(@STRUMPACK_USE_BITCOMP@) # STRUMPACK_USE_BITCOMP
+  set(nvcomp_DIR @nvcomp_DIR@)
+  find_dependency(nvcomp CONFIG)
+endif()
+
 if(@STRUMPACK_USE_MAGMA@) # STRUMPACK_USE_MAGMA
   set(zfp_PREFIX @TPL_MAGMA_PREFIX@)
   set(zfp_INCLUDE_DIR @TPL_MAGMA_INCLUDE_DIRS@)
@@ -76,7 +81,7 @@ if(@STRUMPACK_USE_MAGMA@) # STRUMPACK_USE_MAGMA
 endif()
 
 if(@STRUMPACK_USE_BPACK@) # STRUMPACK_USE_BPACK
-  find_dependency(ButterflyPACK)
+  find_dependency(ButterflyPACK 5.1.0)
 endif()
 
 if(@STRUMPACK_USE_SLATE@) # STRUMPACK_USE_SLATE

@@ -64,17 +64,17 @@ namespace strumpack {
        BLR,       /*!< Block Low Rank, see BLR::BLRMatrix
                     and BLR::BLRMatrixMPI */
        HODLR,     /*!< Hierarchically Off-Diagonal Low Rank,
-                    see HODLR::HODLRMatrix. Does not support
+                    see bpack::BPACKMatrix. Does not support
                     float or std::complex<float>. */
        HODBF,     /*!< Hierarchically Off-Diagonal
                     Butterfly, implemented as
-                    HODLR::HODLRMatrix. Does not support
+                    bpack::BPACKMatrix. Does not support
                     float or std::complex<float>. */
        BUTTERFLY, /*!< Butterfly matrix, implemented as
-                    HODLR::ButterflyMatrix. Does not support
+                    bpack::ButterflyMatrix. Does not support
                     float or std::complex<float>. */
        LR,        /*!< Low rank matrix, implemented as
-                    HODLR::ButterflyMatrix. Does not support
+                    bpack::ButterflyMatrix. Does not support
                     float or std::complex<float>. */
        LOSSY,     /*!< Lossy compression matrix */
        LOSSLESS   /*!< Lossless compressed matrix */

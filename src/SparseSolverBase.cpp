@@ -25,7 +25,10 @@
  *             (Lawrence Berkeley National Lab, Computational Research
  *             Division).
  */
+#include <algorithm>
+
 #include "SparseSolverBase.hpp"
+#include "misc/PivotReplacement.hpp"
 
 #if defined(STRUMPACK_USE_PAPI)
 #include <papi.h>
@@ -39,6 +42,15 @@
 #include "sparse/fronts/Front.hpp"
 #include "iterative/IterativeSolvers.hpp"
 #include "dense/GPUWrapper.hpp"
+
+#if defined(STRUMPACK_USE_CUDA)
+namespace strumpack {
+  namespace gpu {
+    long long replaced_pivots();      // FrontCUDA.cu
+    void reset_replaced_pivots();     // FrontCUDA.cu
+  }
+}
+#endif
 
 namespace strumpack {
 
@@ -341,7 +353,7 @@ namespace strumpack {
     }
 
     // TODO(Jie): disable equilibration for sym temperately
-    if (!is_symmetric(opts_)){
+    if (!is_symmetric(opts_) && opts_.use_equilibration()){
       equil_ = matrix()->equilibration();
       matrix()->equilibrate(equil_);
     }
@@ -415,6 +427,10 @@ namespace strumpack {
           std::cout << "#   - nr of HODLR Frontal matrices = "
                     << number_format_with_commas(fc.HODLR) << std::endl;
           break;
+        case CompressionType::H2:
+          std::cout << "#   - nr of H2 Frontal matrices = "
+                    << number_format_with_commas(fc.HODLR) << std::endl;
+          break;
         case CompressionType::BLR_HODLR:
           std::cout << "#   - nr of HODLR Frontal matrices = "
                     << number_format_with_commas(fc.HODLR) << std::endl;
@@ -426,7 +442,8 @@ namespace strumpack {
                     << number_format_with_commas(fc.HODLR) << std::endl;
           std::cout << "#   - nr of BLR Frontal matrices = "
                     << number_format_with_commas(fc.BLR) << std::endl;
-          std::cout << "#   - nr of ZFP Frontal matrices = "
+          std::cout << "#   - nr of " << get_name(opts_.lossy_codec())
+                    << " Frontal matrices = "
                     << number_format_with_commas(fc.lossy) << std::endl;
           break;
         case CompressionType::LOSSLESS:
@@ -453,15 +470,15 @@ namespace strumpack {
                     << std::endl;
         }
 #endif
-#if !defined(STRUMPACK_USE_ZFP)
-        if (opts_.compression() == CompressionType::ZFP_BLR_HODLR ||
-            opts_.compression() == CompressionType::LOSSLESS ||
-            opts_.compression() == CompressionType::LOSSY) {
-          std::cerr << "WARNING: Compression type requires ZFP, "
-            "but STRUMPACK was not configured with ZFP support!"
-                    << std::endl;
+        if (!lossy_codec_available(opts_.lossy_codec()) &&
+            (opts_.compression() == CompressionType::ZFP_BLR_HODLR ||
+             opts_.compression() == CompressionType::LOSSLESS ||
+             opts_.compression() == CompressionType::LOSSY)) {
+          const auto codec = get_name(opts_.lossy_codec());
+          std::cerr << "WARNING: Compression type requires " << codec
+                    << ", but STRUMPACK was not configured with " << codec
+                    << " support!" << std::endl;
         }
-#endif
       }
       perf_counters_start();
       // TODO also broadcast this?? is computed with metis
@@ -472,8 +489,137 @@ namespace strumpack {
       perf_counters_stop("separator reordering");
     }
 
+    // (a user permutation is not a geometric one, whatever the method)
+    install_coordinates
+      (!p && opts_.reordering_method() == ReorderingStrategy::GEOMETRIC,
+       nx, ny, nz, components);
+
     reordered_ = true;
     return ReturnCode::SUCCESS;
+  }
+
+  template<typename scalar_t,typename integer_t> void
+  SparseSolverBase<scalar_t,integer_t>::check_coordinate_dim(int dim) const {
+    if (dim < 1 || dim > 3)
+      throw std::invalid_argument
+        ("set_coordinates: the dimension must be 1, 2 or 3, not "
+         + std::to_string(dim));
+  }
+
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverBase<scalar_t,integer_t>::set_coordinates
+  (const double* xyz, int dim) {
+    if (!matrix()) return ReturnCode::MATRIX_NOT_SET;
+    return set_coordinates(xyz, matrix()->size(), dim);
+  }
+
+  // (no matrix needed: gather_coordinates checks the count against the
+  // matrix when the solver reorders)
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverBase<scalar_t,integer_t>::set_coordinates
+  (const double* xyz, integer_t points, int dim) {
+    check_coordinate_dim(dim);
+    if (points < 0)
+      throw std::invalid_argument
+        ("set_coordinates: a negative number of points, "
+         + std::to_string(points));
+    xyz_.assign(xyz, xyz + std::size_t(points) * dim);
+    xyz_rows_.clear();
+    xyz_dim_ = dim;
+    return coordinates_set();
+  }
+
+  template<typename scalar_t,typename integer_t> integer_t
+  SparseSolverBase<scalar_t,integer_t>::input_row(integer_t i) const {
+    return reordering()->iperm()[i];
+  }
+
+  template<typename scalar_t,typename integer_t> bool
+  SparseSolverBase<scalar_t,integer_t>::gather_coordinates() {
+    return xyz_rows_.empty() &&
+      xyz_.size() == std::size_t(matrix()->size()) * xyz_dim_;
+  }
+
+  // After xyz_ changed: a reordered solver installs them now (no grid
+  // needed, they are valid), and the factors are recomputed with them.
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverBase<scalar_t,integer_t>::coordinates_set() {
+    if (reordered_) install_coordinates(false, 0, 0, 0, 0);
+    factored_ = false;
+    return ReturnCode::SUCCESS;
+  }
+
+  // The coordinates the fronts see, opts_.coordinates(), by index in the
+  // reordered matrix: the application's (set_coordinates) composed with the
+  // reordering, or else after a GEOMETRIC reordering each index's grid
+  // position.  A callback the application set on the options itself is
+  // kept.  Runs after every reordering, and the callbacks look the
+  // permutation up when called: a new reordering replaces the object, so a
+  // pointer kept from an earlier one would dangle.  input_row (iperm) maps
+  // a reordered index to its row in the input matrix (the matching
+  // permutes columns only), and separator_reordering has been composed
+  // into it by now.
+  template<typename scalar_t,typename integer_t> void
+  SparseSolverBase<scalar_t,integer_t>::install_coordinates
+  (bool geometric, int nx, int ny, int nz, int components) {
+    if (opts_.coordinates() && !own_coordinates_) return;
+    opts_.set_coordinates(nullptr, 0);
+    own_coordinates_ = false;
+    const std::size_t N = matrix()->size();
+    if (xyz_dim_) {
+      if (gather_coordinates()) {
+        // (a row of input matrix: its place in xyz_, directly, or found
+        // in the fetched rows, which hold every row a front asks for)
+        opts_.set_coordinates
+          ([this](std::size_t n, const std::size_t* idx, double* xyz) {
+            const int d = xyz_dim_;
+            for (std::size_t k=0; k<n; k++) {
+              const integer_t row = input_row(idx[k]);
+              std::size_t pos = row;
+              if (!xyz_rows_.empty()) {
+                auto it = std::lower_bound
+                  (xyz_rows_.begin(), xyz_rows_.end(), row);
+                if (it == xyz_rows_.end() || *it != row)
+                  throw std::logic_error
+                    ("set_coordinates: the coordinates of row "
+                     + std::to_string(row) + " were not fetched");
+                pos = it - xyz_rows_.begin();
+              }
+              const double* p = xyz_.data() + std::size_t(d) * pos;
+              for (int c=0; c<d; c++) xyz[d*k+c] = p[c];
+            }
+          }, xyz_dim_);
+        own_coordinates_ = true;
+        return;
+      }
+      if (is_root_)
+        std::cerr << "# WARNING: the coordinates given to set_coordinates "
+                  << "do not match the matrix (one point per row, this "
+                  << "rank's rows for SparseSolverMPIDist); they are not "
+                  << "used" << std::endl;
+    }
+    if (!geometric) return;
+    // After a GEOMETRIC reordering every index has an exact grid position:
+    // the permutation is built from ind = comps*(x + y*nx + z*nx*ny) with
+    // the leading dimensions fixed through the recursion.  As geometric_ND:
+    // the call's grid, or the options' when it does not describe the matrix.
+    int gx = nx, gy = ny, gz = nz, gc = components;
+    if (std::size_t(gx) * gy * gz * gc != N) {
+      gx = opts_.nx(); gy = opts_.ny(); gz = opts_.nz();
+      gc = opts_.components();
+    }
+    if (std::size_t(gx) * gy * gz * gc != N) return;
+    opts_.set_coordinates
+      ([this, gx, gy, gc]
+       (std::size_t n, const std::size_t* idx, double* xyz) {
+        for (std::size_t k=0; k<n; k++) {
+          const std::size_t g = std::size_t(input_row(idx[k])) / gc;
+          xyz[3*k  ] = double(g % gx);
+          xyz[3*k+1] = double((g / gx) % gy);
+          xyz[3*k+2] = double(g / (std::size_t(gx) * gy));
+        }
+      }, 3);
+    own_coordinates_ = true;
   }
 
   template<typename scalar_t,typename integer_t> void
@@ -588,6 +734,12 @@ namespace strumpack {
     }
     perf_counters_start();
     flop_breakdown_reset();
+    if (opts_.replace_tiny_pivots()) {
+      reset_replaced_pivots();
+#if defined(STRUMPACK_USE_CUDA)
+      if (opts_.use_gpu()) gpu::reset_replaced_pivots();
+#endif
+    }
     ReturnCode err_code;
     TaskTimer t1("Sparse-factorization", [&]() {
       err_code = tree()->multifrontal_factorization(*matrix(), opts_);
@@ -596,6 +748,17 @@ namespace strumpack {
     if (opts_.verbose()) {
       auto fnnz = factor_nonzeros();
       auto max_rank = maximum_rank();
+      /* Collective, like factor_nonzeros() and maximum_rank() above: verbose
+       * is required to be identical on every rank, or the reordering already
+       * deadlocks well before here. */
+      long long nrep = 0;
+      if (opts_.replace_tiny_pivots()) {
+        nrep = replaced_pivots();
+#if defined(STRUMPACK_USE_CUDA)
+        if (opts_.use_gpu()) nrep += gpu::replaced_pivots();
+#endif
+        nrep = reduce_replaced_pivots(nrep);
+      }
 #if defined(STRUMPACK_COUNT_FLOPS)
       auto peak_max = max_peak_memory();
       auto peak_min = min_peak_memory();
@@ -606,6 +769,10 @@ namespace strumpack {
                   << number_format_with_commas(fnnz) << std::endl;
         std::cout << "#   - factor memory = "
                   << float(fnnz) * sizeof(scalar_t) / 1.e6 << " MB" << std::endl;
+        if (opts_.replace_tiny_pivots())
+          std::cout << "#   - pivots replaced = "
+                    << number_format_with_commas(nrep) << " (floored at "
+                    << opts_.pivot_threshold() << ", phase kept)" << std::endl;
 #if defined(STRUMPACK_COUNT_FLOPS)
         std::cout << "#   - factor flops = " << double(ftot_) << " min = "
                   << double(fmin_) << " max = " << double(fmax_)
@@ -665,7 +832,6 @@ namespace strumpack {
           }
 #endif
 #if defined(STRUMPACK_USE_BPACK)
-#if defined(STRUMPACK_USE_ZFP)
           if (opts_.compression() == CompressionType::ZFP_BLR_HODLR) {
             std::cout << "#   - maximum HODLR rank = " << max_rank << std::endl;
             std::cout << "#   - HODLR relative compression tolerance = "
@@ -678,14 +844,14 @@ namespace strumpack {
                       << opts_.BLR_options().abs_tol() << std::endl;
           }
 #endif
-#endif
-#if defined(STRUMPACK_USE_ZFP)
-          if (opts_.compression() == CompressionType::LOSSY)
-            std::cout << "#   - lossy compression precision = "
+          if (opts_.compression() == CompressionType::LOSSY &&
+              lossy_codec_available(opts_.lossy_codec()))
+            std::cout << "#   - lossy compression codec = "
+                      << get_name(opts_.lossy_codec()) << std::endl
+                      << "#   - lossy compression precision = "
                       << opts_.lossy_precision() << " bitplanes" << std::endl
                       << "#   - lossy compression accuracy = "
                       << opts_.lossy_accuracy() << std::endl;
-#endif
         }
       }
     }

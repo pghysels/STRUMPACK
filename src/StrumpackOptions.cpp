@@ -80,10 +80,20 @@ namespace strumpack {
     case CompressionType::HSS: return "hss";
     case CompressionType::BLR: return "blr";
     case CompressionType::HODLR: return "hodlr";
+    case CompressionType::H2: return "h2";
     case CompressionType::BLR_HODLR: return "blr_hodlr";
     case CompressionType::ZFP_BLR_HODLR: return "zfp_blr_hodlr";
     case CompressionType::LOSSY: return "lossy";
     case CompressionType::LOSSLESS: return "lossless";
+    }
+    return "UNKNOWN";
+  }
+
+  std::string get_name(LossyCodec codec) {
+    switch (codec) {
+    case LossyCodec::ZFP: return "ZFP";
+    case LossyCodec::SZ3: return "SZ3";
+    case LossyCodec::BITCOMP: return "Bitcomp";
     }
     return "UNKNOWN";
   }
@@ -185,12 +195,18 @@ namespace strumpack {
        {"sp_proportional_mapping",      required_argument, 0, 50},
        {"sp_enable_openmp_tree",        no_argument, 0, 51},
        {"sp_disable_openmp_tree",       no_argument, 0, 52},
-       {"sp_enable_shared_permutation", no_argument, 0, 53},
-       {"sp_disable_shared_permutation", no_argument, 0, 54},
-       {"sp_enable_selective_inversion",  no_argument, 0, 55},
-       {"sp_disable_selective_inversion", no_argument, 0, 56},
-       {"sp_selective_inversion_max_cond", required_argument, 0, 57},
+       {"sp_synthetic_coords",          required_argument, 0, 53},
+       {"sp_synthetic_coords_dim",      required_argument, 0, 54},
+       {"sp_synthetic_coords_alpha",    required_argument, 0, 55},
+       {"sp_enable_equil",              no_argument, 0, 56},
+       {"sp_disable_equil",             no_argument, 0, 57},
        {"sp_ptscotch_strategy",         required_argument, 0, 58},
+       {"sp_enable_selective_inversion",  no_argument, 0, 59},
+       {"sp_disable_selective_inversion", no_argument, 0, 60},
+       {"sp_selective_inversion_max_cond", required_argument, 0, 61},
+       {"sp_lossy_codec",               required_argument, 0, 62},
+       // next free ID: 64 (skip 63: that is '?', what getopt returns
+       // for an option meant for another parser)
        {"sp_verbose",                   no_argument, 0, 'v'},
        {"sp_quiet",                     no_argument, 0, 'q'},
        {"help",                         no_argument, 0, 'h'},
@@ -290,12 +306,13 @@ namespace strumpack {
         else if (s == "HSS") set_compression(CompressionType::HSS);
         else if (s == "BLR") set_compression(CompressionType::BLR);
         else if (s == "HODLR") set_compression(CompressionType::HODLR);
+        else if (s == "H2") set_compression(CompressionType::H2);
         else if (s == "BLR_HODLR") set_compression(CompressionType::BLR_HODLR);
         else if (s == "ZFP_BLR_HODLR") set_compression(CompressionType::ZFP_BLR_HODLR);
         else if (s == "LOSSY") set_compression(CompressionType::LOSSY);
         else if (s == "LOSSLESS") set_compression(CompressionType::LOSSLESS);
         else std::cerr << "# WARNING: compression type not"
-               " recognized, use 'none', 'hss', 'blr', 'hodlr',"
+               " recognized, use 'none', 'hss', 'blr', 'hodlr', 'h2',"
                " 'blr_hodlr', 'zfp_blr_hodlr', 'lossy' or 'lossless'" << std::endl;
       } break;
       case 21: {
@@ -434,17 +451,43 @@ namespace strumpack {
       } break;
       case 51: enable_openmp_tree(); break;
       case 52: disable_openmp_tree(); break;
-      case 53: enable_shared_permutation(); break;
-      case 54: disable_shared_permutation(); break;
-      case 55: enable_selective_inversion(); break;
-      case 56: disable_selective_inversion(); break;
-      case 57: {
+      case 53: {
+        std::istringstream iss(optarg);
+        int s;
+        iss >> s;
+        set_synthetic_coordinates(s);
+      } break;
+      case 54: {
+        std::istringstream iss(optarg);
+        int d;
+        iss >> d;
+        set_synthetic_coordinate_dim(d);
+      } break;
+      case 55: {
+        std::istringstream iss(optarg);
+        iss >> synthetic_coord_alpha_;
+        set_synthetic_coordinate_alpha(synthetic_coord_alpha_);
+      } break;
+      case 56: enable_equilibration(); break;
+      case 57: disable_equilibration(); break;
+      case 59: enable_selective_inversion(); break;
+      case 60: disable_selective_inversion(); break;
+      case 61: {
         std::istringstream iss(optarg);
         double c;
         iss >> c;
         set_selective_inversion_max_cond(c);
       } break;
       case 58: { set_ptscotch_strategy(optarg); } break;
+      case 62: {
+        std::string s; std::istringstream iss(optarg); iss >> s;
+        for (auto& c : s) c = std::toupper(c);
+        if (s == "ZFP") set_lossy_codec(LossyCodec::ZFP);
+        else if (s == "SZ3") set_lossy_codec(LossyCodec::SZ3);
+        else if (s == "BITCOMP") set_lossy_codec(LossyCodec::BITCOMP);
+        else std::cerr << "# WARNING: lossy codec not recognized,"
+               " use 'zfp', 'sz3' or 'bitcomp'" << std::endl;
+      } break;
       case 'h': { describe_options(); } break;
       case 'v': set_verbose(true); break;
       case 'q': set_verbose(false); break;
@@ -460,6 +503,7 @@ namespace strumpack {
     BLR_options().set_from_command_line(argc, cargv);
 #if defined(STRUMPACK_USE_BPACK)
     HODLR_options().set_from_command_line(argc, cargv);
+    H2_options().set_from_command_line(argc, cargv);
 #endif
     // ND_options().set_from_command_line(argc, cargv);
 #else
@@ -548,7 +592,8 @@ namespace strumpack {
         get_description(get_matching(i)) << std::endl;
     std::cout << "#   --sp_compression (default "
               << get_name(comp_) << ")" << std::endl
-              << "#          should be [none|hss|blr|hodlr|lossy|blr_hodlr|zfp_blr_hodlr]" << std::endl
+              << "#          should be [none|hss|blr|hodlr|h2|lossy|lossless|"
+              << "blr_hodlr|zfp_blr_hodlr]" << std::endl
               << "#          type of rank-structured compression to use"
               << std::endl;
     std::cout << "#   --sp_compression_min_sep_size (default "
@@ -569,8 +614,21 @@ namespace strumpack {
     std::cout << "#   --sp_disable_indirect_sampling" << std::endl;
     std::cout << "#   --sp_enable_replace_tiny_pivots" << std::endl;
     std::cout << "#   --sp_disable_replace_tiny_pivots" << std::endl;
+    std::cout << "#   --sp_enable_equil (default "
+              << (use_equilibration() ? "on" : "off") << ")" << std::endl;
+    std::cout << "#   --sp_disable_equil" << std::endl;
     std::cout << "#   --sp_write_root_front" << std::endl;
     std::cout << "#   --sp_print_compressed_front_stats" << std::endl;
+    std::cout << "#   --sp_synthetic_coords (default "
+              << synthetic_coordinates() << ")" << std::endl
+              << "#          coordinates for an H2 front from its own graph:"
+              << " 0 never, 1 when none are set, 2 always" << std::endl;
+    std::cout << "#   --sp_synthetic_coords_dim (default "
+              << synthetic_coordinate_dim() << ")" << std::endl;
+    std::cout << "#   --sp_synthetic_coords_alpha (default "
+              << synthetic_coordinate_alpha() << ")" << std::endl
+              << "#          how much of the per-axis rank transform to"
+              << " blend in, 0 to 1" << std::endl;
     std::cout << "#   --sp_proportional_mapping (default "
               << get_name(prop_map_) << ")" << std::endl
               << "#          should be [FLOPS|FACTOR_MEMORY|PEAK_MEMORY]" << std::endl
@@ -589,12 +647,6 @@ namespace strumpack {
               << std::boolalpha << !use_openmp_tree_ << ")" << std::endl
               << "#          uses less more memory, but scales worse with OpenMP threads"
               << std::endl;
-    std::cout << "#   --sp_enable_shared_permutation (default "
-              << std::boolalpha << shared_perm_ << ")" << std::endl
-              << "#          store the permutation once per node (MPI-3 shared memory)"
-              << std::endl;
-    std::cout << "#   --sp_disable_shared_permutation (default "
-              << std::boolalpha << !shared_perm_ << ")" << std::endl;
     std::cout << "#   --sp_enable_selective_inversion (default "
               << std::boolalpha << selective_inversion_ << ")" << std::endl
               << "#          invert the triangular factors of the distributed fronts:"
@@ -614,6 +666,9 @@ namespace strumpack {
               << lossy_accuracy() << ")" << std::endl
               << "#          lossy compression accuracy" << std::endl
               << "#          (for precision mode, set < 0)" << std::endl;
+    std::cout << "#   --sp_lossy_codec [zfp|sz3|bitcomp] (default "
+              << get_name(lossy_codec()) << ")" << std::endl
+              << "#          codec for lossy compression" << std::endl;
     std::cout << "#   --sp_hss_min_sep_size (default "
               << hss_min_sep_size() << ")" << std::endl
               << "#          minimum separator size for hss compression"

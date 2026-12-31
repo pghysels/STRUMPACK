@@ -5,7 +5,8 @@
 #include <memory>
 #include <stdexcept>
 
-#include "HODLR/ButterflyMatrix.hpp"
+#include "BPACK/BPACKMatrix.hpp"
+#include "BPACK/ButterflyMatrix.hpp"
 
 using namespace strumpack;
 
@@ -20,9 +21,9 @@ void require(bool condition, const char* message) {
 }
 
 template<typename scalar_t> void lifetime_test(const MPIComm& comm) {
-  using Matrix = HODLR::HODLRMatrix<scalar_t>;
-  using Butterfly = HODLR::ButterflyMatrix<scalar_t>;
-  HODLR::HODLROptions<scalar_t> opts;
+  using Matrix = bpack::BPACKMatrix<scalar_t>;
+  using Butterfly = bpack::ButterflyMatrix<scalar_t>;
+  bpack::BPACKOptions<scalar_t> opts;
   opts.set_verbose(false);
   opts.set_leaf_size(8);
   opts.set_rel_tol(1.e-9);
@@ -85,8 +86,8 @@ template<typename scalar_t> void lifetime_test(const MPIComm& comm) {
 }
 
 void compatibility_test(const MPIComm& comm) {
-  using Matrix = HODLR::HODLRMatrix<double>;
-  HODLR::HODLROptions<double> opts;
+  using Matrix = bpack::BPACKMatrix<double>;
+  bpack::BPACKOptions<double> opts;
   opts.set_verbose(false);
   structured::ClusterTree tree(64);
   tree.refine(8);
@@ -107,7 +108,7 @@ void compatibility_test(const MPIComm& comm) {
     Matrix reversed_matrix(reversed, tree, opts);
     rejected = false;
     try {
-      HODLR::ButterflyMatrix<double> incompatible(owner, reversed_matrix);
+      bpack::ButterflyMatrix<double> incompatible(owner, reversed_matrix);
     } catch (const std::invalid_argument&) { rejected = true; }
     require(rejected, "accepted butterfly parents with reversed rank order");
   }

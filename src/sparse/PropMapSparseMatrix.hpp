@@ -80,6 +80,10 @@ namespace strumpack {
     void extract_separator(integer_t shi, const std::vector<std::size_t>& I,
                            const std::vector<std::size_t>& J,
                            DenseM_t& B, int depth) const override;
+    void extract_separator_nonzeros
+    (integer_t shi, const std::vector<std::size_t>& I,
+     const std::vector<std::size_t>& J,
+     std::vector<Triplet<scalar_t,int>>& nz) const override;
     void extract_front(DenseM_t& F11, DenseM_t& F12, DenseM_t& F21,
                        integer_t slo, integer_t shi,
                        const std::vector<integer_t>& upd,
@@ -114,6 +118,10 @@ namespace strumpack {
                               const std::vector<std::size_t>& I,
                               const std::vector<std::size_t>& J,
                               DistM_t& B) const override ;
+    void extract_separator_2d_nonzeros
+    (integer_t shi, const std::vector<std::size_t>& I,
+     const std::vector<std::size_t>& J, const BLACSGrid* g,
+     std::vector<Triplet<scalar_t,int>>& nz) const override;
 
     void front_multiply(integer_t slo, integer_t shi,
                         const std::vector<integer_t>& upd,
@@ -156,6 +164,9 @@ namespace strumpack {
     CSRGraph<integer_t>
     extract_graph_CB(int ordering_level,
                      const std::vector<integer_t>& upd) const override;
+    CSRGraph<integer_t>
+    extract_graph_front(int ordering_level, integer_t lo, integer_t hi,
+                        const std::vector<integer_t>& upd) const override;
 
     void spmv(const DenseM_t& x, DenseM_t& y) const override {};
     void spmv(const scalar_t* x, scalar_t* y) const override {};
@@ -189,6 +200,11 @@ namespace strumpack {
         (global_col_.begin(),
          std::lower_bound(global_col_.begin()+clo, global_col_.end(), c));
     }
+
+    template<typename GR, typename GC, typename F> void
+    separator_nonzeros_2d(integer_t shi, const std::vector<std::size_t>& I,
+                          const std::vector<std::size_t>& J, int lr, int lc,
+                          const GR& gr, const GC& gc, const F& f) const;
 
     void scale(const std::vector<scalar_t>& Dr,
                const std::vector<scalar_t>& Dc) override {};

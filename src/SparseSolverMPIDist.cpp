@@ -25,9 +25,15 @@
  *             (Lawrence Berkeley National Lab, Computational Research
  *             Division).
  */
+#include <algorithm>
+#include <limits>
+#include <numeric>
+
 #include "StrumpackSparseSolverMPIDist.hpp"
 #include "misc/TaskTimer.hpp"
+#include "misc/Tools.hpp"
 #include "sparse/EliminationTreeMPIDist.hpp"
+#include "sparse/fronts/Front.hpp"
 #include "iterative/IterativeSolversMPI.hpp"
 #include "sparse/ordering/MatrixReorderingMPI.hpp"
 #include "sparse/Redistribute.hpp"
@@ -137,6 +143,113 @@ namespace strumpack {
        (local_rows, d_ptr, d_ind, d_val, o_ptr, o_ind, o_val,
         garray, comm_));
     this->factored_ = this->reordered_ = false;
+  }
+
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverMPIDist<scalar_t,integer_t>::set_coordinates
+  (const double* xyz, int dim) {
+    if (!mat_mpi_) return ReturnCode::MATRIX_NOT_SET;
+    return set_coordinates(xyz, mat_mpi_->local_rows(), dim);
+  }
+
+  // (no matrix needed: gather_coordinates makes the distribution from the
+  // ranks' counts and checks it against the matrix's)
+  template<typename scalar_t,typename integer_t> ReturnCode
+  SparseSolverMPIDist<scalar_t,integer_t>::set_coordinates
+  (const double* xyz, integer_t points, int dim) {
+    this->check_coordinate_dim(dim);
+    if (points < 0)
+      throw std::invalid_argument
+        ("set_coordinates: a negative number of points, "
+         + std::to_string(points));
+    xyz_local_.assign(xyz, xyz + std::size_t(points) * dim);
+    xyz_dist_.clear();
+    this->xyz_.clear();
+    this->xyz_rows_.clear();
+    this->xyz_dim_ = dim;
+    return this->coordinates_set();
+  }
+
+  // The rows whose points this rank's H2 fronts will ask for, fetched from
+  // the ranks holding them in one exchange.  Rows are requested in sorted
+  // order, and a block distribution makes the owners ascend with them, so
+  // the sorted rows are the request buffer as they are, and the replies,
+  // placed in rank order, line up with them.  (MPIComm::all_to_allv, not
+  // the vector-of-vectors all_to_all_v, which places what it receives
+  // starting from the receiving rank.)
+  template<typename scalar_t,typename integer_t> bool
+  SparseSolverMPIDist<scalar_t,integer_t>::gather_coordinates() {
+    const int d = this->xyz_dim_, P = comm_.size(), rank = comm_.rank();
+    // the rows the ranks gave points for, which must be the matrix's
+    // distribution (permute leaves it as the application set it, so it
+    // is the application's, also after a reordering); the same on every
+    // rank, so all of them return here or none
+    integer_t mine = integer_t(xyz_local_.size() / d);
+    xyz_dist_.assign(P + 1, 0);
+    xyz_dist_[rank + 1] = mine;
+    comm_.all_gather(xyz_dist_.data() + 1, 1);
+    std::partial_sum(xyz_dist_.begin(), xyz_dist_.end(), xyz_dist_.begin());
+    const auto& md = mat_mpi_->dist();
+    if (!std::equal(xyz_dist_.begin(), xyz_dist_.end(), md.begin(), md.end()))
+      return false;
+    std::vector<integer_t> rows;
+    if (tree_mpi_dist_ && tree_mpi_dist_->root())
+      tree_mpi_dist_->root()->coordinate_indices(opts_, rows);
+    // (the rows of this rank's fronts, all held in local_iperm)
+    const auto& ip = nd_mpi_->local_iperm();
+    for (auto& r : rows) r = ip[r];
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    // rows asked of each rank (nask), rows each rank asks of this one
+    // (nget), and where they start
+    std::vector<int> nask(P, 0), nget(P), dask(P, 0), dget(P, 0);
+    for (auto r : rows)
+      nask[std::upper_bound(xyz_dist_.begin(), xyz_dist_.end(), r)
+           - xyz_dist_.begin() - 1]++;
+    comm_.all_to_all(nask.data(), 1, nget.data());
+    if (std::max(rows.size(), std::accumulate
+                 (nget.begin(), nget.end(), std::size_t(0))) >
+        std::size_t(std::numeric_limits<int>::max()))
+      throw std::overflow_error
+        ("set_coordinates: over 2^31 points to exchange on one rank");
+    for (int p=1; p<P; p++) {
+      dask[p] = dask[p-1] + nask[p-1];
+      dget[p] = dget[p-1] + nget[p-1];
+    }
+    const std::size_t total = std::size_t(dget[P-1]) + nget[P-1];
+    std::vector<integer_t> asked(total);
+    comm_.all_to_allv(rows.data(), nask.data(), dask.data(),
+                      asked.data(), nget.data(), dget.data());
+    const integer_t lo = xyz_dist_[rank];
+    std::vector<double> reply(total * d);
+    for (std::size_t i=0; i<total; i++)
+      std::copy_n(xyz_local_.data() + std::size_t(asked[i] - lo) * d, d,
+                  reply.data() + i * d);
+    // a point is d doubles
+    MPI_Datatype point;
+    MPI_Type_contiguous(d, MPI_DOUBLE, &point);
+    MPI_Type_commit(&point);
+    this->xyz_.resize(rows.size() * d);
+    comm_.all_to_allv(reply.data(), nget.data(), dget.data(),
+                      this->xyz_.data(), nask.data(), dask.data(), point);
+    MPI_Type_free(&point);
+    this->xyz_rows_ = std::move(rows);
+    if (opts_.verbose()) {
+      const auto most = comm_.reduce
+        ((long long)(this->xyz_rows_.size()), MPI_MAX);
+      if (this->is_root_)
+        std::cout << "#   - coordinates: at most "
+                  << number_format_with_commas(most) << " of "
+                  << number_format_with_commas(mat_mpi_->size())
+                  << " points fetched on a rank, for its H2 fronts"
+                  << std::endl;
+    }
+    return true;
+  }
+
+  template<typename scalar_t,typename integer_t> integer_t
+  SparseSolverMPIDist<scalar_t,integer_t>::input_row(integer_t i) const {
+    return nd_mpi_->local_iperm()[i];
   }
 
   template<typename scalar_t,typename integer_t> void

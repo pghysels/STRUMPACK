@@ -77,12 +77,19 @@ namespace strumpack {
     hipStream_t& get_hip_stream(Stream& s) { return *(s.s_); }
 
     struct Handle::HandleImpl {
+      // MAGMA's queue makes the device it is given the calling thread's
+      // (magma_setdevice), so it gets the thread's own: device 0 moved
+      // every rank of a node that sees all of its GPUs onto the first
+      static int current_device() {
+        int d = 0;
+        gpu_check(hipGetDevice(&d));
+        return d;
+      }
       HandleImpl() {
         gpu_check(hipblasCreate(&bh_));
         gpu_check(rocblas_create_handle(&sh_));
 #if defined(STRUMPACK_USE_MAGMA)
-        { int dev = 0; gpu_check(hipGetDevice(&dev));
-          magma_queue_create_from_hip(dev, NULL, bh_, NULL, &q_); }
+        magma_queue_create_from_hip(current_device(), NULL, bh_, NULL, &q_);
 #endif
 #if defined(STRUMPACK_USE_KBLAS)
         kblasCreate(&k_);
@@ -94,8 +101,7 @@ namespace strumpack {
         gpu_check(hipblasCreate(&bh_));
         gpu_check(rocblas_create_handle(&sh_));
 #if defined(STRUMPACK_USE_MAGMA)
-        { int dev = 0; gpu_check(hipGetDevice(&dev));
-          magma_queue_create_from_hip(dev, get_hip_stream(s), bh_, NULL, &q_); }
+        magma_queue_create_from_hip(current_device(), get_hip_stream(s), bh_, NULL, &q_);
 #endif
 #if defined(STRUMPACK_USE_KBLAS)
         kblasCreate(&k_);
@@ -297,6 +303,13 @@ namespace strumpack {
       }
     }
 
+    // the device init() picked for this rank (-1: none, the default)
+    static int device_ = -1;
+
+    void activate() {
+      if (device_ >= 0) gpu_check(hipSetDevice(device_));
+    }
+
     void init() {
 #if defined(STRUMPACK_USE_MPI)
       int devs;
@@ -308,10 +321,11 @@ namespace strumpack {
           MPIComm c;
           rank = c.rank();
         }
-        gpu_check(hipSetDevice(rank % devs));
+        device_ = rank % devs;
+        gpu_check(hipSetDevice(device_));
 #pragma omp parallel
         {
-          gpu_check(hipSetDevice(rank % devs));
+          gpu_check(hipSetDevice(device_));
         }
       }
 #endif

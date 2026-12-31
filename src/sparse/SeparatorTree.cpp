@@ -64,6 +64,22 @@ namespace strumpack {
   SeparatorTree<integer_t>::broadcast(const MPIComm& c) {
     c.broadcast<integer_t>(sizes, size());
   }
+
+  template<typename integer_t> void
+  SeparatorTree<integer_t>::send(const MPIComm& c, int dest, int tag) const {
+    integer_t n = nr_seps_;
+    c.send(&n, 1, dest, tag);
+    c.send(sizes, std::size_t(size()), dest, tag);
+  }
+
+  template<typename integer_t> SeparatorTree<integer_t>
+  SeparatorTree<integer_t>::recv(const MPIComm& c, int src, int tag) {
+    integer_t n = 0;
+    c.recv(&n, 1, src, tag);
+    SeparatorTree<integer_t> t(n);
+    c.recv(t.sizes, std::size_t(t.size()), src, tag);
+    return t;
+  }
 #endif
 
   template<typename integer_t> integer_t
@@ -197,6 +213,13 @@ namespace strumpack {
   template<typename integer_t> SeparatorTree<integer_t>
   SeparatorTree<integer_t>::subtree(integer_t p, integer_t P) const {
     if (!nr_seps_) return SeparatorTree<integer_t>(0);
+    return subtree_at(subtree_roots(P)[p]);
+  }
+
+  template<typename integer_t> std::vector<integer_t>
+  SeparatorTree<integer_t>::subtree_roots(integer_t P) const {
+    std::vector<integer_t> roots(P, -1);
+    if (!nr_seps_) return roots;
     std::vector<bool> mark(nr_seps_);
     mark[root()] = true;
     integer_t nr_subtrees = 1, marked = 1;
@@ -217,22 +240,27 @@ namespace strumpack {
     while (nr_subtrees < P && marked < nr_seps_)
       find_roots(root());
 
-    integer_t sub_root = -1;
-    std::function<void(integer_t,integer_t&)> find_my_root =
+    // number the subtree roots left to right
+    std::function<void(integer_t,integer_t&)> find_roots_lr =
       [&](integer_t i, integer_t& r) {
         if (mark[i]) {
-          if (r++ == p) sub_root = i;
+          if (r < P) roots[r] = i;
+          r++;
           return;
         }
         if (lch[i] != -1 && rch[i] != -1) {
-          find_my_root(lch[i], r);
-          find_my_root(rch[i], r);
+          find_roots_lr(lch[i], r);
+          find_roots_lr(rch[i], r);
         }
       };
     integer_t temp = 0;
-    find_my_root(root(), temp);
+    find_roots_lr(root(), temp);
+    return roots;
+  }
 
-    if (sub_root == -1)
+  template<typename integer_t> SeparatorTree<integer_t>
+  SeparatorTree<integer_t>::subtree_at(integer_t sub_root) const {
+    if (!nr_seps_ || sub_root == -1)
       return SeparatorTree<integer_t>(0);
     std::function<integer_t(integer_t)> count = [&](integer_t node) {
       integer_t c = 1;

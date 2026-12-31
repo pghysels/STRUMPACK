@@ -25,7 +25,7 @@
  *             (Lawrence Berkeley National Lab, Computational Research
  *             Division).
  */
-#include "HODLROptions.hpp"
+#include "BPACKOptions.hpp"
 #include "StrumpackConfig.hpp"
 #if defined(STRUMPACK_USE_GETOPT)
 #include <vector>
@@ -37,7 +37,7 @@
 
 namespace strumpack {
 
-  namespace HODLR {
+  namespace bpack {
 
     std::string get_name(CompressionAlgorithm a) {
       switch (a) {
@@ -61,7 +61,7 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    HODLROptions<scalar_t>::set_from_command_line
+    BPACKOptions<scalar_t>::set_from_command_line
     (int argc, const char* const* cargv) {
 #if defined(STRUMPACK_USE_GETOPT)
       std::vector<std::unique_ptr<char[]>> argv_data(argc);
@@ -71,7 +71,15 @@ namespace strumpack {
         argv[i] = argv_data[i].get();
         strcpy(argv[i], cargv[i]);
       }
-      option long_options[] =
+      // One class serves two command line families, one per format:
+      // --hodlr_* for HODLR/HODBF and --h2_* for H2 (format 7).  The
+      // option codes are shared, so the switch below is written once;
+      // only the names and the set of options offered differ.  The H2
+      // family leaves out what the H2 front path never reads
+      // (max_rank, clustering_algorithm, geo, knn_hodlrbf) and marks
+      // the knobs that govern the butterfly blocks -- F12, F21 and the
+      // Schur -- rather than the H2 blocks themselves with BF.
+      const option hodlr_long_options[] =
         {{"hodlr_rel_tol",               required_argument, 0, 1},
          {"hodlr_abs_tol",               required_argument, 0, 2},
          {"hodlr_leaf_size",             required_argument, 0, 3},
@@ -90,11 +98,38 @@ namespace strumpack {
          {"hodlr_enable_less_adapt",     no_argument, 0, 16},
          {"hodlr_disable_less_adapt",    no_argument, 0, 17},
          {"hodlr_BF_entry_n15",          required_argument, 0, 18},
+         {"hodlr_use_gpu",               required_argument, 0, 19},
+         {"hodlr_compress_factors",      required_argument, 0, 20},
          {"hodlr_verbose",               no_argument, 0, 'v'},
          {"hodlr_quiet",                 no_argument, 0, 'q'},
          {"help",                        no_argument, 0, 'h'},
          {NULL, 0, NULL, 0}
         };
+      const option h2_long_options[] =
+        {{"h2_rel_tol",                  required_argument, 0, 1},
+         {"h2_abs_tol",                  required_argument, 0, 2},
+         {"h2_leaf_size",                required_argument, 0, 3},
+         {"h2_BF_rank_guess",            required_argument, 0, 5},
+         {"h2_BF_rank_rate",             required_argument, 0, 6},
+         {"h2_compression",              required_argument, 0, 8},
+         {"h2_BF_levels",                required_argument, 0, 9},
+         {"h2_BF_BACA_block_size",       required_argument, 0, 10},
+         {"h2_BF_sampling_parameter",    required_argument, 0, 11},
+         {"h2_knn_lrbf",                 required_argument, 0, 14},
+         {"h2_BF_lr_leaf",               required_argument, 0, 15},
+         {"h2_BF_enable_less_adapt",     no_argument, 0, 16},
+         {"h2_BF_disable_less_adapt",    no_argument, 0, 17},
+         {"h2_BF_entry_n15",             required_argument, 0, 18},
+         {"h2_use_gpu",                  required_argument, 0, 19},
+         {"h2_compress_factors",         required_argument, 0, 20},
+         {"h2_ID_proxy",                 required_argument, 0, 21},
+         {"h2_only",                     required_argument, 0, 22},
+         {"h2_verbose",                  no_argument, 0, 'v'},
+         {"h2_quiet",                    no_argument, 0, 'q'},
+         {"help",                        no_argument, 0, 'h'},
+         {NULL, 0, NULL, 0}
+        };
+      const option* long_options = use_h2() ? h2_long_options : hodlr_long_options;
       int c, option_index = 0;
       opterr = optind = 0;
       while ((c = getopt_long_only
@@ -183,6 +218,26 @@ namespace strumpack {
           iss >> BF_entry_n15_;
           set_BF_entry_n15(BF_entry_n15_); 
         }break;
+        case 19: {
+          std::istringstream iss(optarg);
+          iss >> use_gpu_;
+          set_use_gpu(use_gpu_);
+        } break;
+        case 20: {
+          std::istringstream iss(optarg);
+          iss >> H2_compress_factors_;
+          set_H2_compress_factors(H2_compress_factors_);
+        } break;
+        case 21: {
+          std::istringstream iss(optarg);
+          iss >> H2_ID_proxy_;
+        } break;
+        case 22: {
+          std::istringstream iss(optarg);
+          int o;
+          iss >> o;
+          h2_only_ = o != 0;
+        } break;
         case 'v': this->set_verbose(true); break;
         case 'q': this->set_verbose(false); break;
         case 'h': describe_options(); break;
@@ -195,9 +250,10 @@ namespace strumpack {
     }
 
     template<typename scalar_t> void
-    HODLROptions<scalar_t>::describe_options() const {
+    BPACKOptions<scalar_t>::describe_options() const {
 #if defined(STRUMPACK_USE_GETOPT)
       if (!mpi_root()) return;
+      if (use_h2()) { describe_H2_options(); return; }
       std::cout << "# HODLR Options:" << std::endl
                 << "#   --hodlr_rel_tol real_t (default "
                 << this->rel_tol() << ")" << std::endl
@@ -235,6 +291,16 @@ namespace strumpack {
                 << !less_adapt() << ")" << std::endl
                 << "#   --hodlr_BF_entry_n15 (default "
                 << BF_entry_n15() << ")" << std::endl
+                << "#   --hodlr_use_gpu [0|1|2] (default "
+                << use_gpu() << ")" << std::endl
+                << "#          0 CPU, 1 GPU, 2 GPU with tensor-core GEMMs;"
+                << " all blocks of the HODLR fronts" << std::endl
+                << "#   --hodlr_compress_factors [0|1|2] (default "
+                << H2_compress_factors() << ")" << std::endl
+                << "#          lossy (nvCOMP bitcomp) factors: 0 none,"
+                << " 1 the HODLR fronts' and the dense fronts'," << std::endl
+                << "#          2 the dense fronts' only (needs a build"
+                << " with Bitcomp)" << std::endl
                 << "#   --hodlr_verbose or -v (default "
                 << this->verbose() << ")" << std::endl
                 << "#   --hodlr_quiet or -q (default "
@@ -243,11 +309,82 @@ namespace strumpack {
 #endif
     }
 
-    // explicit template instantiations
-    template class HODLROptions<float>;
-    template class HODLROptions<double>;
-    template class HODLROptions<std::complex<float>>;
-    template class HODLROptions<std::complex<double>>;
+    template<typename scalar_t> void
+    BPACKOptions<scalar_t>::describe_H2_options() const {
+#if defined(STRUMPACK_USE_GETOPT)
+      std::cout << "# H2 Options (--sp_compression h2):" << std::endl
+                << "#   --h2_rel_tol real_t (default "
+                << this->rel_tol() << ")" << std::endl
+                << "#   --h2_abs_tol real_t (default "
+                << this->abs_tol() << ")" << std::endl
+                << "#          absolute floor on the ID rank rule"
+                << " (ButterflyPACK's H2_s_op); 0 is off" << std::endl
+                << "#   --h2_leaf_size int (default "
+                << this->leaf_size() << ")" << std::endl
+                << "#          points per leaf box of the H2 cluster tree"
+                << std::endl
+                << "#   --h2_compression sampling|extraction (default "
+                << get_name(compression_algorithm()) << ")" << std::endl
+                << "#   --h2_knn_lrbf (default "
+                << knn_lrbf() << ")" << std::endl
+                << "#          nearest neighbours seeding the F12/F21"
+                << " butterflies" << std::endl
+                << "#   --h2_use_gpu [0|1] (default "
+                << use_gpu() << ")" << std::endl
+                << "#          0 CPU, 1 the H2 GPU backend"
+                << " (ButterflyPACK's H2_use_gpu)" << std::endl
+                << "#   --h2_compress_factors [0|1|2] (default "
+                << H2_compress_factors() << ")" << std::endl
+                << "#          lossy (nvCOMP bitcomp) factors: 0 none,"
+                << " 1 the H2 fronts' (GPU) and the dense fronts'," << std::endl
+                << "#          2 the dense fronts' only (needs a build"
+                << " with Bitcomp)" << std::endl
+                << "#   --h2_ID_proxy [0|1|2] (default "
+                << H2_ID_proxy() << ")" << std::endl
+                << "#          ID proxy mode: 0 none, 1 geometric surface,"
+                << " 2 adaptive row sampling" << std::endl
+                << "#   --h2_only [0|1] (default "
+                << int(h2_only()) << ")" << std::endl
+                << "#          1 holds the whole front as one partially"
+                << " factored H2, with no butterfly blocks" << std::endl
+                << "#  the butterfly blocks of an H2 front"
+                << " (F12, F21 and the Schur):" << std::endl
+                << "#   --h2_BF_levels int (default "
+                << butterfly_levels() << ")" << std::endl
+                << "#          0 makes them plain low rank"
+                << std::endl
+                << "#   --h2_BF_rank_guess int (default "
+                << rank_guess() << ")" << std::endl
+                << "#   --h2_BF_rank_rate double (default "
+                << rank_rate() << ")" << std::endl
+                << "#   --h2_BF_entry_n15 (default "
+                << (BF_entry_n15() < 0 ? std::string("3, or 0 after a GEOMETRIC reordering")
+                    : std::to_string(BF_entry_n15())) << ")" << std::endl
+                << "#   --h2_BF_sampling_parameter (default "
+                << BF_sampling_parameter() << ")" << std::endl
+                << "#   --h2_BF_BACA_block_size int (default "
+                << BACA_block_size() << ")" << std::endl
+                << "#          also the adaptive batch of --h2_ID_proxy 2"
+                << std::endl
+                << "#   --h2_BF_lr_leaf int (default "
+                << lr_leaf() << ")" << std::endl
+                << "#   --h2_BF_enable_less_adapt (default "
+                << less_adapt() << ")" << std::endl
+                << "#   --h2_BF_disable_less_adapt (default "
+                << !less_adapt() << ")" << std::endl
+                << "#   --h2_verbose or -v (default "
+                << this->verbose() << ")" << std::endl
+                << "#   --h2_quiet or -q (default "
+                << !this->verbose() << ")" << std::endl
+                << "#   --help or -h" << std::endl << std::endl;
+#endif
+    }
 
-  } // end namespace HODLR
+    // explicit template instantiations
+    template class BPACKOptions<float>;
+    template class BPACKOptions<double>;
+    template class BPACKOptions<std::complex<float>>;
+    template class BPACKOptions<std::complex<double>>;
+
+  } // end namespace bpack
 } // end namespace strumpack

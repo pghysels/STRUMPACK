@@ -93,10 +93,11 @@ namespace strumpack {
     void print_rank_statistics(std::ostream &out) const override;
     bool isHSS() const override { return true; };
     std::string type() const override { return "FrontHSS"; }
+    bool compressed_CB() const override { return true; }
 
     int random_samples() const override { return R1.cols(); };
 
-    void partition(const Opts_t& opts, const SpMat_t& A, integer_t* sorder,
+    void partition(const Opts_t& opts, const SpMat_t& A, SepEntries<integer_t> sorder,
                    bool is_root=true, int task_depth=0) override;
 
 

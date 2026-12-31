@@ -41,6 +41,7 @@
 #include "misc/MPIWrapper.hpp"
 #include "dense/BLASLAPACKWrapper.hpp"
 #include "CSRGraph.hpp"
+#include "IndexWindow.hpp"
 
 
 namespace strumpack {
@@ -153,9 +154,20 @@ namespace strumpack {
     add_missing_diagonal(const scalar_t& s) const;
 
     CSRGraph<integer_t>
-    get_sub_graph(const integer_t* perm,
+    get_sub_graph(const RowPermLookup<integer_t>& perm,
                   const std::vector<std::pair<integer_t,integer_t>>&
                   graph_ranges) const;
+    // a full permutation array (of the global size), as a lookup
+    CSRGraph<integer_t>
+    get_sub_graph(const integer_t* perm,
+                  const std::vector<std::pair<integer_t,integer_t>>&
+                  graph_ranges) const {
+      return get_sub_graph
+        (RowPermLookup<integer_t>(integer_t(0), this->size(), perm,
+                                  std::vector<integer_t>(),
+                                  std::vector<integer_t>()),
+         graph_ranges);
+    }
     CSRGraph<integer_t>
     get_sub_graph(const std::vector<integer_t>& perm,
                   const std::vector<std::pair<integer_t,integer_t>>&
@@ -228,6 +240,10 @@ namespace strumpack {
       return CSRGraph<integer_t>(); };
     CSRGraph<integer_t> extract_graph_CB
     (int ordering_level, const std::vector<integer_t>& upd) const override {
+      return CSRGraph<integer_t>(); };
+    CSRGraph<integer_t> extract_graph_front
+    (int ordering_level, integer_t lo, integer_t hi,
+     const std::vector<integer_t>& upd) const override {
       return CSRGraph<integer_t>(); };
 
     void front_multiply_F11

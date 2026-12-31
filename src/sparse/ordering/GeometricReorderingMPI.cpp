@@ -41,7 +41,6 @@ namespace strumpack {
   geometric_ND_dist(int nx, int ny, int nz, int components, int width,
                     integer_t lo, integer_t hi, const MPIComm& comm,
                     std::vector<integer_t>& perm,
-                    std::vector<integer_t>& iperm,
                     int nd_param, int nd_planar) {
     assert(components == 1);
     assert(width == 1);
@@ -66,14 +65,26 @@ namespace strumpack {
       bool dsep_leaf = dsep && dsep_id >= P;
       bool is_local = dsep_id >= P && dsep_leaf_id == rank;
 
+      // a box outside the distributed tree and this rank's subtree with
+      // none of the rows [lo, hi): only its indices are counted (they
+      // are the next N, as the recursion numbers a box's points
+      // consecutively)
+      if (!dsep && !is_local) {
+        auto ind0 = components * (n0[0] + n0[1]*ld[0] + n0[2]*ld[0]*ld[1]);
+        auto ind1 = components * ((n0[0]+dims[0]-1) + (n0[1]+dims[1]-1)*ld[0]
+                                  + (n0[2]+dims[2]-1)*ld[0]*ld[1]) + components;
+        if (N == 0 || ind1 <= lo || ind0 >= hi) {
+          perm_begin += N;
+          return;
+        }
+      }
       if (dims[d] < 2+width || N <= nd_param) {
         for (integer_t z=n0[2]; z<n0[2]+dims[2]; z++)
           for (integer_t y=n0[1]; y<n0[1]+dims[1]; y++)
             for (integer_t x=n0[0]; x<n0[0]+dims[0]; x++) {
               auto ind = components * (x + y*ld[0] + z*ld[0]*ld[1]);
               for (int c=0; c<components; c++) {
-                perm[ind] = perm_begin;
-                iperm[perm_begin] = ind;
+                if (ind >= lo && ind < hi) perm[ind - lo] = perm_begin;
                 perm_begin++;
                 ind++;
               }
@@ -124,8 +135,7 @@ namespace strumpack {
             for (integer_t x=part_begin[0]; x<part_begin[0]+part_size[0]; x++) {
               auto ind = components * (x + y*ld[0] + z*ld[0]*ld[1]);
               for (int c=0; c<components; c++) {
-                perm[ind] = perm_begin;
-                iperm[perm_begin] = ind;
+                if (ind >= lo && ind < hi) perm[ind - lo] = perm_begin;
                 perm_begin++;
                 ind++;
               }
@@ -173,14 +183,14 @@ namespace strumpack {
                      SeparatorTree<int>>
   geometric_ND_dist(int nx, int ny, int nz, int components, int width,
                     int lo, int hi, const MPIComm& comm,
-                    std::vector<int>& perm, std::vector<int>& iperm,
+                    std::vector<int>& perm,
                     int nd_param, int nd_planar);
 
   template std::pair<SeparatorTree<long int>,
                      SeparatorTree<long int>>
   geometric_ND_dist(int nx, int ny, int nz, int components, int width,
                     long int lo, long int hi, const MPIComm& comm,
-                    std::vector<long int>& perm, std::vector<long int>& iperm,
+                    std::vector<long int>& perm,
                     int nd_param, int nd_planar);
 
   template std::pair<SeparatorTree<long long int>,
@@ -188,7 +198,6 @@ namespace strumpack {
   geometric_ND_dist(int nx, int ny, int nz, int components, int width,
                     long long int lo, long long int hi, const MPIComm& comm,
                     std::vector<long long int>& perm,
-                    std::vector<long long int>& iperm,
                     int nd_param, int nd_planar);
 
 } // end namespace strumpack

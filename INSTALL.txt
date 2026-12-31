@@ -243,8 +243,8 @@ to the appropriate directories for your setup.
 
 
 
-ButterflyPACK (optional, needs >= 1.2.0)
-========================================
+ButterflyPACK (optional, version >= 5.1.0)
+==========================================
 See: https://github.com/liuyangzhuan/ButterflyPACK
 
 ButterflyPACK provides support for Hierarchically Off-Diagonal

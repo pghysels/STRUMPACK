@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <algorithm>
 #include <functional>
 #include <map>
 
@@ -108,19 +109,37 @@ namespace strumpack {
     void find_row_owner(const CSRMPI_t& A);
 
     /**
-     * For each (permuted) row, the front it belongs to: -p-1 for the
-     * local subtree of process p, else the index in all_pfronts_.
-     * Stored as sorted intervals, rows [rpf_lo_[k], rpf_lo_[k+1])
-     * belong to front rpf_val_[k], instead of one int per row.
+     * For each row of the reordered matrix, the parallel front it
+     * belongs to (its index in all_pfronts_), or -p-1 for a row of
+     * rank p's subtree.  The rows come in about 2P ranges, so they are
+     * kept as ranges, not as one entry per row on every rank: range s
+     * starts at pf_begin_[s] (the first at 0) and has front
+     * pf_code_[s].
      */
-    std::vector<integer_t> rpf_lo_;
-    std::vector<int> rpf_val_;
-    int row_pfront(integer_t r) const {
-      auto k = std::upper_bound(rpf_lo_.begin(), rpf_lo_.end(), r)
-        - rpf_lo_.begin() - 1;
-      return rpf_val_[k];
-    }
+    std::vector<integer_t> pf_begin_;
+    std::vector<int> pf_code_;
     void find_row_front(const CSRMPI_t& A);
+    int row_pfront(integer_t r) const {
+      return pf_code_[std::upper_bound(pf_begin_.begin(), pf_begin_.end(), r)
+                      - pf_begin_.begin() - 1];
+    }
+
+    /**
+     * The new indices this rank works on: its subtree's and its
+     * parallel fronts' separators.
+     */
+    std::vector<std::pair<integer_t,integer_t>> work_ranges() const {
+      std::vector<std::pair<integer_t,integer_t>> r;
+      if (local_range_.first < local_range_.second) r.push_back(local_range_);
+      for (auto& f : local_pfronts_) r.emplace_back(f.sep_begin, f.sep_end);
+      return r;
+    }
+    /** the ranks [first, second) whose work_ranges hold new index i */
+    std::pair<int,int> holders(integer_t i) const {
+      auto f = row_pfront(i);
+      if (f < 0) return {-f-1, -f};
+      return {all_pfronts_[f].P0, all_pfronts_[f].P0 + all_pfronts_[f].P};
+    }
 
     /**
      * Communication pattern for the redistribution of the
@@ -196,14 +215,18 @@ namespace strumpack {
         is active. */
     std::vector<ParallelFront> all_pfronts_, local_pfronts_;
 
-    void symb_fact(std::vector<std::vector<integer_t>>& local_upd,
+    void symb_fact(const Opts_t& opts,
+                   std::vector<std::vector<integer_t>>& local_upd,
                    std::vector<float>& local_subtree_work,
                    std::vector<integer_t>& dsep_upd, float& dsep_work,
-                   std::vector<integer_t>& dleaf_upd, float& dleaf_work);
+                   std::vector<integer_t>& dleaf_upd, float& dleaf_work,
+                   char& dleaf_comp, char& dsep_comp);
 
-    float symb_fact_loc(integer_t sep,
+    float symb_fact_loc(const Opts_t& opts, integer_t sep,
                         std::vector<std::vector<integer_t>>& upd,
                         std::vector<float>& subtree_work, int depth);
+
+    float front_flops(const Opts_t& opts, float d1, float d2) const;
 
     std::unique_ptr<F_t>
     prop_map(const Opts_t& opts,
@@ -213,13 +236,14 @@ namespace strumpack {
              std::vector<integer_t>& dleaf_upd,
              std::vector<float>& dist_subtree_work,
              integer_t dsep, int P0, int P, int P0_sib, int P_sib,
-             const MPIComm& fcomm, int level);
+             const MPIComm& fcomm, int level,
+             const std::vector<char>& dcomp);
 
     std::unique_ptr<F_t>
     prop_map_sub_graphs(const Opts_t& opts,
                         const RedistSubTree<integer_t>& tree,
                         int P0, int P, int P0_sib, int P_sib,
-                        const MPIComm& fcomm, int level);
+                        const MPIComm& fcomm, int level, bool force_root);
 
     void comm_dist_sep(integer_t dsep,
                        const std::vector<integer_t>& dupd_send,
