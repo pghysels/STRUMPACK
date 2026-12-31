@@ -184,6 +184,12 @@ namespace strumpack {
             }
           }
         }
+      // the padding was appended in thread order: sort it (all values
+      // are 0) so the pattern, and hence the ordering, is deterministic
+#pragma omp parallel for
+      for (integer_t i=0; i<n_; i++)
+        std::sort(a2_ind.begin() + a2_ptr[i] + (ptr_[i+1] - ptr_[i]),
+                  a2_ind.begin() + a2_ptr[i+1]);
       std::swap(ptr_, a2_ptr);
       std::swap(ind_, a2_ind);
       std::swap(val_, a2_val);
