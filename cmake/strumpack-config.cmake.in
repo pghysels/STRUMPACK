@@ -22,7 +22,16 @@ if(@STRUMPACK_USE_MPI@) # STRUMPACK_USE_MPI
   enable_language(Fortran)
   find_dependency(MPI)
 
-  # find_dependency(SCALAPACK)
+  # ScaLAPACK was found through its CMake package: the scalapack
+  # target is used in the STRUMPACK targets, so it must be defined
+  # (otherwise CMake links with -lscalapack). With
+  # TPL_SCALAPACK_LIBRARIES, the full library paths are used instead.
+  if(@STRUMPACK_SCALAPACK_FROM_CONFIG@) # STRUMPACK_SCALAPACK_FROM_CONFIG
+    if(NOT DEFINED SCALAPACK_DIR AND NOT DEFINED scalapack_DIR)
+      set(SCALAPACK_DIR "@SCALAPACK_DIR@")
+    endif()
+    find_dependency(SCALAPACK)
+  endif()
 endif()
 
 # don't really need to find these because they have no targets

@@ -391,6 +391,9 @@ int main(int argc, char* argv[]) { getopt_long(argc, argv, \"\", 0, 0); }"
   STRUMPACK_USE_GETOPT)
 
 
+# set to ON below when ScaLAPACK is found through its CMake package,
+# used in strumpack-config.cmake
+set(STRUMPACK_SCALAPACK_FROM_CONFIG OFF)
 if(STRUMPACK_USE_MPI)
   # the default blocksize when using ScaLAPACK, might be changed when
   # using SLATE, see below, unless set on the command line
@@ -446,6 +449,14 @@ if(STRUMPACK_USE_MPI)
     else()
       set(SCALAPACK_LIBRARIES scalapack)
       message(STATUS "Found SCALAPACK " ${SCALAPACK_LIBRARIES})
+      # The scalapack target is exported in the STRUMPACK targets, so
+      # strumpack-config.cmake must find the ScaLAPACK package again.
+      # Without that, a project using STRUMPACK links with
+      # -lscalapack, which does not exist on, for instance, Ubuntu
+      # (libscalapack-openmpi.so).
+      if(TARGET scalapack)
+        set(STRUMPACK_SCALAPACK_FROM_CONFIG ON)
+      endif()
     endif()
   endif()
 endif()

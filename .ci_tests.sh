@@ -183,6 +183,23 @@ then
         run_mtx OMP_NUM_THREADS=1 mpirun --oversubscribe -n 4   ./test_sparse_mpi mesh3e1/mesh3e1.mtx --sp_compression HSS --hss_leaf_size 4 --hss_rel_tol 1e-1 --hss_abs_tol 1e-10 --hss_d0 16 --hss_dd 8 --sp_reordering_method metis --sp_compression_min_sep_size 25
         run_mtx OMP_NUM_THREADS=1 mpirun --oversubscribe -n 9   ./test_sparse_mpi mesh3e1/mesh3e1.mtx --sp_compression HSS --hss_leaf_size 4 --hss_rel_tol 1 --hss_abs_tol 1e-10 --hss_d0 16 --hss_dd 8 --sp_reordering_method parmetis --sp_compression_min_sep_size 25
         run_mtx OMP_NUM_THREADS=1 mpirun --oversubscribe -n 19  ./test_sparse_mpi rdb968/rdb968.mtx --sp_compression HSS --hss_leaf_size 4 --hss_rel_tol 1e-10 --hss_abs_tol 1e-10 --hss_d0 16 --hss_dd 8 --sp_reordering_method parmetis --sp_compression_min_sep_size 25
+
+        printf "${GREEN} Running: test_sparse_mpi with PT-Scotch"
+        run_mtx OMP_NUM_THREADS=1 mpirun --oversubscribe -n 4   ./test_sparse_mpi bcsstk28/bcsstk28.mtx --sp_reordering_method ptscotch
+        run_mtx OMP_NUM_THREADS=1 mpirun --oversubscribe -n 19  ./test_sparse_mpi mesh3e1/mesh3e1.mtx --sp_reordering_method ptscotch
+        # cavity16 (unsymmetric, zero diagonal entries) with the default
+        # matching (5) sometimes gives a NaN solution with the PT-Scotch
+        # ordering, which is not deterministic; matching 2 is robust
+        run_mtx OMP_NUM_THREADS=1 mpirun --oversubscribe -n 2   ./test_sparse_mpi cavity16/cavity16.mtx --sp_reordering_method ptscotch --sp_matching 2
+        run_mtx OMP_NUM_THREADS=1 mpirun --oversubscribe -n 4   ./test_sparse_mpi cavity16/cavity16.mtx --sp_reordering_method ptscotch --sp_matching 2
+        # an invalid PT-Scotch strategy string must make the reordering fail
+        if out=$(OMP_NUM_THREADS=1 mpirun --oversubscribe -n 2 ./test_sparse_mpi $DATA_FOLDER/pde900.mtx --sp_reordering_method ptscotch --sp_ptscotch_strategy invalid 2>&1)
+        then
+                echo "$out"
+                echo "ERROR: an invalid PT-Scotch strategy did not fail"
+                exit 1
+        fi
+        echo "$out" | grep -q "problem with reordering"
 fi
 
 if [ $TEST_NUMBER -eq 5 ]
