@@ -95,6 +95,7 @@ namespace strumpack {
     symbolic_factorization(A, sep_tree, sep_tree.root(), upd);
     auto force = compressed_closure(opts, sep_tree, upd);
     root_ = setup_tree(opts, A, sep_tree, upd, sep_tree.root(), 0, force);
+    root_->setup_subtree_dims();
   }
 
   template<typename scalar_t,typename integer_t>

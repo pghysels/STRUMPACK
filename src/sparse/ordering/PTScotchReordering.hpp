@@ -79,7 +79,9 @@ namespace strumpack {
       "n{"           // nested dissection
       "ole=s,"    // "simple" parallel ordering strategy for each distributed leaf of parallel separator tree
       "ose=s,"    // "simple" parallel ordering strategy for each distributed separator of the separator tree
-      "osq=n{ole=s,ose=s,sep=g},"    // nested-dissection ordering on centralized subgraphs with Gibbs-Poole-Stockmeyer to find seps
+      "osq=n{ole=s,ose=s,sep=(g|m{"  // nested-dissection ordering on centralized subgraphs with the best of Gibbs-Poole-Stockmeyer and multi-level to find seps
+      "low=h,asc=b{bnd=f{bal=2e-1}," // 2e-1 instead of 0.2: does not depend on the decimal separator of the locale
+      "org=(|h)f{bal=2e-1}}})},"
       "sep=m{"                       // use parallel vertex multi-level method to find new separators
       "asc=b{width=3,strat=q{strat=f}}," // use band method to refine distr vert seps after uncoarsening:
       "low=q{strat=h},"                  // use multi-sequential method to compute sep of coarsest graph
@@ -199,11 +201,15 @@ namespace strumpack {
     if (ierr)
       std::cerr << "# ERROR: PTScotch failed to initialize the strategy."
                 << std::endl;
-    ierr = SCOTCH_stratDgraphOrder
-      (&strategy, get_ptscotch_strategy_string(opts.nd_param()).c_str());
-    if (ierr)
+    const auto strategy_string = opts.ptscotch_strategy().empty() ?
+      get_ptscotch_strategy_string(opts.nd_param()) : opts.ptscotch_strategy();
+    ierr = SCOTCH_stratDgraphOrder(&strategy, strategy_string.c_str());
+    if (ierr) {
       std::cerr << "# ERROR: PTScotch failed to create the reordering strategy."
                 << std::endl;
+      SCOTCH_dgraphExit(&graph);
+      return SeparatorTree<integer_t>();
+    }
     SCOTCH_Dordering ordeptr;
     ierr = SCOTCH_dgraphOrderInit(&graph, &ordeptr);
     if (ierr)

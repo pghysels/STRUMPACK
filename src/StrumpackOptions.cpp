@@ -200,11 +200,13 @@ namespace strumpack {
        {"sp_synthetic_coords_alpha",    required_argument, 0, 55},
        {"sp_enable_equil",              no_argument, 0, 56},
        {"sp_disable_equil",             no_argument, 0, 57},
-       {"sp_enable_selective_inversion",  no_argument, 0, 60},
-       {"sp_disable_selective_inversion", no_argument, 0, 61},
-       {"sp_selective_inversion_max_cond", required_argument, 0, 62},
-       // (not 63: that is '?', what getopt returns for another parser's option)
-       {"sp_lossy_codec",               required_argument, 0, 64},
+       {"sp_ptscotch_strategy",         required_argument, 0, 58},
+       {"sp_enable_selective_inversion",  no_argument, 0, 59},
+       {"sp_disable_selective_inversion", no_argument, 0, 60},
+       {"sp_selective_inversion_max_cond", required_argument, 0, 61},
+       {"sp_lossy_codec",               required_argument, 0, 62},
+       // next free ID: 64 (skip 63: that is '?', what getopt returns
+       // for an option meant for another parser)
        {"sp_verbose",                   no_argument, 0, 'v'},
        {"sp_quiet",                     no_argument, 0, 'q'},
        {"help",                         no_argument, 0, 'h'},
@@ -468,15 +470,16 @@ namespace strumpack {
       } break;
       case 56: enable_equilibration(); break;
       case 57: disable_equilibration(); break;
-      case 60: enable_selective_inversion(); break;
-      case 61: disable_selective_inversion(); break;
-      case 62: {
+      case 59: enable_selective_inversion(); break;
+      case 60: disable_selective_inversion(); break;
+      case 61: {
         std::istringstream iss(optarg);
         double c;
         iss >> c;
         set_selective_inversion_max_cond(c);
       } break;
-      case 64: {
+      case 58: { set_ptscotch_strategy(optarg); } break;
+      case 62: {
         std::string s; std::istringstream iss(optarg); iss >> s;
         for (auto& c : s) c = std::toupper(c);
         if (s == "ZFP") set_lossy_codec(LossyCodec::ZFP);
@@ -542,6 +545,9 @@ namespace strumpack {
               << " need to provide the sizes." << std::endl;
     std::cout << "#   --sp_nd_param int (default " << nd_param() << ")"
               << std::endl;
+    std::cout << "#   --sp_ptscotch_strategy string" << std::endl;
+    std::cout << "#          PT-Scotch parallel ordering strategy, to use"
+              << " instead of the one from STRUMPACK." << std::endl;
     std::cout << "#   --sp_nd_planar_levels int (default "
               << nd_planar_levels() << ")" << std::endl;
     std::cout << "#   --sp_nx int (default " << nx() << ")"

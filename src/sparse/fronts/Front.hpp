@@ -440,25 +440,24 @@ namespace strumpack {
                      bool is_root=true, int task_depth=0);
     void permute_CB(const IndexWindow<integer_t>& perm, int task_depth=0);
 
-    int levels() const {
-      int ll = 0, lr = 0;
-      if (lchild_) ll = lchild_->levels();
-      if (rchild_) lr = rchild_->levels();
-      return std::max(ll, lr) + 1;
+    int levels() const { return levels_; }
+    integer_t max_dim_upd() const { return max_dim_upd_; }
+
+    // compute levels() and max_dim_upd() of this front and of all its
+    // descendants, to be called when the tree is complete
+    void setup_subtree_dims() {
+      levels_ = 1;
+      max_dim_upd_ = dim_upd();
+      for (auto ch : {lchild_.get(), rchild_.get()})
+        if (ch) {
+          ch->setup_subtree_dims();
+          levels_ = std::max(levels_, ch->levels_ + 1);
+          max_dim_upd_ = std::max(max_dim_upd_, ch->max_dim_upd_);
+        }
     }
 
     void set_lchild(std::unique_ptr<F_t> ch) { lchild_ = std::move(ch); }
     void set_rchild(std::unique_ptr<F_t> ch) { rchild_ = std::move(ch); }
-
-    // TODO compute this (and levels) once, store it
-    // maybe compute it when setting pointers to the children
-    // create setters/getters for the children
-    integer_t max_dim_upd() const {
-      integer_t max_dupd = dim_upd();
-      if (lchild_) max_dupd = std::max(max_dupd, lchild_->max_dim_upd());
-      if (rchild_) max_dupd = std::max(max_dupd, rchild_->max_dim_upd());
-      return max_dupd;
-    }
 
     virtual int P() const { return 1; }
 
@@ -612,6 +611,8 @@ namespace strumpack {
     integer_t sep_, sep_begin_, sep_end_;
     std::vector<integer_t> upd_;
     std::unique_ptr<F_t> lchild_, rchild_;
+    int levels_ = 0;             // levels in the subtree of this front
+    integer_t max_dim_upd_ = 0;  // largest dim_upd() in this subtree
     bool schur_root_ = false;
 
     // cached result of upd_to_parent, used in the solve phase

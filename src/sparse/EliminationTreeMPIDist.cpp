@@ -135,6 +135,7 @@ namespace strumpack {
     this->root_ = prop_map
       (opts, lupd, ltree_work, dist_upd, dleaf_upd, dtree_work,
        nd_.tree().root(), 0, P_, 0, 0, comm_, 0, dtree_comp);
+    this->root_->setup_subtree_dims();
     MPIComm::control_stop("proportional_mapping");
 
     MPIComm::control_start("block_row_A_to_prop_A");
